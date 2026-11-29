@@ -18,14 +18,15 @@ RTX Lens shows how your GPU, its power connector, and your PSU behave under load
 
 ## Download and install
 
-The monitoring PC requires 64-bit Windows 11 or Windows 10 build 17763 or later. Choose a file from the [latest GitHub release](https://github.com/Codeh4ck/RTXLens/releases/latest).
+The monitoring PC requires 64-bit Windows 11 or Windows 10 build 17763 or later. Windows, Android, and AltStore downloads are available in the [latest GitHub release](https://github.com/Codeh4ck/RTXLens/releases/latest).
 
-| What you want | Release file | How to install |
+| What you want | Download | How to install |
 | --- | --- | --- |
 | Windows desktop app and service | `RTXLens-Setup-<version>-win-x64.exe` | Run setup, approve the Windows administrator prompt, and keep the desktop app selected to configure hardware or record sessions. |
 | Windows installer and Xeneon Edge widget | `RTXLens-win-x64.zip` | Extract the ZIP and run setup. In iCUE, import `rtxlens.icuewidget` and assign it to a Xeneon Edge slot. |
 | Android companion | `RTX-Lens.apk` | Open the APK on your phone and allow installation from that source if Android asks. |
-| iPhone companion | `RTX-Lens.ipa` | Import the unsigned IPA into AltStore Classic to sign and install it with your Apple Account. |
+| iPhone companion | [RTX Lens on the App Store](https://apps.apple.com/app/rtx-lens/id6836926644) | Install from the App Store, then pair with RTX Lens on your PC. |
+| iPhone companion via AltStore | `RTX-Lens-unsigned.ipa` | Download the IPA from the latest GitHub release and import it into AltStore Classic. |
 
 **Upgrading an existing installation?** Exit RTX Lens from its system tray menu and run the new installer. Setup preserves your settings. If you use the widget, import the updated `.icuewidget` file in iCUE as a separate step.
 
@@ -39,14 +40,41 @@ You can exit the desktop app and keep monitoring on the widget or phone. The Win
 
 ## Supported hardware
 
-| Hardware | Where the readings come from | What you can see |
-| --- | --- | --- |
-| Desktop NVIDIA GeForce RTX GPUs | GPU telemetry | Clocks, core voltage, GPU and VRAM usage, temperatures, and fan speeds where reported. Individual pin currents require one of the sources below. |
-| ASUS ROG Astral RTX 5080 and 5090 | GPU side of the power connector | See how current is shared across the connector pins at the graphics card. |
-| Thermal Grizzly WireView Pro II | Inline power monitor at the GPU connector | Per-pin current, voltage and power, plus connector voltage, cable rating, temperatures, and device faults. |
-| MSI MPG Ai1300TS and Ai1600TS | PSU side of each connector | Per-pin currents for both connectors, PSU temperature, and fan status. With an Astral or WireView Pro II, you can compare both ends of the cable. |
+RTX Lens supports per-pin current monitoring on the models below. Desktop NVIDIA GeForce RTX GPUs can also report standard readings such as clocks, core voltage, utilization, temperatures, and fan speeds.
 
-Sensor availability varies by device. All listed hardware has been tested on physical devices, including the MSI Ai1600TS and the WireView Pro II Noctua Edition. A community member tested WireView support.
+### ASUS graphics cards
+
+- ASUS ROG Astral GeForce RTX 5080
+- ASUS ROG Astral GeForce RTX 5080 OC Edition
+- ASUS ROG Astral GeForce RTX 5080 White OC Edition
+- ASUS ROG Astral GeForce RTX 5080 Hatsune Miku OC Edition
+- ASUS ROG Astral GeForce RTX 5090 OC Edition
+- ASUS ROG Astral GeForce RTX 5090 White OC Edition
+- ASUS ROG Astral LC GeForce RTX 5090
+- ASUS ROG Astral LC GeForce RTX 5090 OC Edition
+- ASUS ROG Astral GeForce RTX 5090 BTF OC Edition (both supported board revisions)
+- ASUS ROG Astral GeForce RTX 5090D OC Edition
+- ASUS ROG Matrix Platinum GeForce RTX 5090 (ASUS Graphics Cards 30th Anniversary Edition)
+
+On BTF and Matrix cards, per-pin readings cover the external 16-pin input.
+
+### Cooler Master graphics cards
+
+- Cooler Master GeForce RTX 5090 OEM (ASUS-built)
+
+### Thermal Grizzly monitors
+
+- Thermal Grizzly WireView Pro II, Normal (N) and Reversed (R)
+- Thermal Grizzly WireView Pro II Noctua Edition, Normal (N) and Reversed (R)
+
+WireView Pro II reports per-pin current, voltage, and power, plus connector voltage, cable rating, temperatures, and device faults.
+
+### MSI power supplies
+
+- MSI MPG Ai1300TS PCIE5
+- MSI MPG Ai1600TS PCIE5
+
+These USB-connected power supplies report per-pin current for both GPU connectors, PSU temperature, and fan status. Pair PSU readings with a supported ASUS card or WireView Pro II to compare both ends of the cable.
 
 ## What you can do
 
@@ -61,7 +89,7 @@ Sensor availability varies by device. All listed hardware has been tested on phy
 | Symptom | First check |
 | --- | --- |
 | Desktop app cannot connect | Open Windows **Services** and check that **RTX Lens Service** is running. On a default installation the desktop app connects to `http://localhost:59273/`. |
-| One device or reading is missing | Check the device’s plugin under **Configuration** and see whether another device is reporting. Use the hardware table above to check which device supplies the reading. |
+| One device or reading is missing | Check the device’s plugin under **Configuration** and see whether another device is reporting. Use the hardware list above to check which device supplies the reading. |
 | Xeneon Edge widget is blank | Confirm live readings appear in the desktop app on the same PC, then check that the widget is imported and assigned to a slot in iCUE. |
 
 For a reproducible problem, include the RTX Lens version, Windows build, hardware model, and whether other devices still report. The read-only PowerShell diagnostic collector saves a report to your desktop. [Collect diagnostics](scripts/Collect-RTXLensDiagnostics.ps1) · [Report a bug](https://github.com/Codeh4ck/RTXLens/issues/new?template=bug_report.md) · [Setup and compatibility FAQ](https://rtxlens.com/faq)
