@@ -224,6 +224,26 @@ try {
     assert.match(await page.locator('#panel3 .panel-source').innerText(), /Ai1600TS/);
     assert.equal(await page.locator('#panel2 .metric-switch').isVisible(), false);
 
+    await properties({ ...base, ...largeFonts, panel1: 'msiConnector1', panel2: 'nvidiaStatus', panel3: 'msiConnector2',
+        alwaysShowInternalClocks: true });
+    const gpuSummary = await page.locator('#panel2 .panel-summary').boundingBox();
+    for (const slot of [1, 3]) {
+        const panel = page.locator(`#panel${slot}`);
+        const summary = await panel.locator('.panel-summary').boundingBox();
+        assert.ok(Math.abs(summary.height - gpuSummary.height) < 1,
+            `MSI connector ${slot} summary height ${summary.height} matches GPU Status ${gpuSummary.height}`);
+        assert.ok(await panel.evaluate(node => {
+            const bar = node.querySelector('.pin-track');
+            const height = bar.getBoundingClientRect().height;
+            const metrics = [...node.querySelectorAll('.summary-metric')];
+            for (const tile of metrics) tile.style.paddingBlock = 'calc(var(--space) * .85)';
+            const regularHeight = bar.getBoundingClientRect().height;
+            for (const tile of metrics) tile.style.removeProperty('padding-block');
+            return height > regularHeight;
+        }), `MSI connector ${slot} compact summary gives the bars more height`);
+    }
+    reports.push(await measure('MSI summaries aligned with GPU Status'));
+
     await properties({ ...base, asusMetric: 'V' });
     const voltage = await page.locator('#panel1 .pin-fill').first().evaluate(element => ({ bottom: getComputedStyle(element).bottom,
         fill: parseFloat(element.style.getPropertyValue('--fill')) }));

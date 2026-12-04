@@ -202,6 +202,11 @@
     gap: calc(var(--space) * .5);
 }
 
+.panel[data-psu='true'][data-kind='pins'] .summary-metric {
+    padding-inline: calc(var(--space) * .85);
+}
+
+.panel[data-psu='true'][data-kind='pins'] .summary-metric,
 .widget[data-large-type='true'] .panel[data-gpu-status='true'] .summary-metric {
     padding-block: calc(var(--space) * .45);
 }
