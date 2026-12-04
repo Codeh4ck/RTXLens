@@ -352,6 +352,11 @@ internal sealed class ConfigurationPage : UserControl
 
             section.HeaderActions = actions;
             fields.Children.Add(FanModeRow(msi));
+
+            var hideInactive = Switch("Hide inactive connector", msi, nameof(msi.HideInactiveConnector));
+            ToolTip.SetTip(hideInactive, "When only one connector is drawing current, show it alongside GPU Status.");
+
+            fields.Children.Add(hideInactive);
         }
 
         if (!plugin.IsMsi)

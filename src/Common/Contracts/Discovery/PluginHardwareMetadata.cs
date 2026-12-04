@@ -13,6 +13,7 @@ public sealed record PluginHardwareMetadata(string DisplayName, GpuAssociation A
 public sealed record PinProfileSupport(SensorComponent Component)
 {
     public string[] Connectors { get; init; } = [];
+    public bool SupportsAllConnectors { get; init; }
     public bool UseAutomaticLimits { get; init; }
     public bool SupportsVoltage { get; init; }
     public bool PublishPinLimits { get; init; }
@@ -24,5 +25,6 @@ public sealed record PinProfileSupport(SensorComponent Component)
     public bool SuppliesLegacyProfileDefaults { get; init; }
     public DeviceWarningProfile? DefaultProfile { get; init; }
 
-    public bool AcceptsConnector(string? connector) => Connectors.Length == 0 ? connector is null : connector is not null && Connectors.Contains(connector);
+    public bool AcceptsConnector(string? connector) =>
+        connector is null ? Connectors.Length == 0 || SupportsAllConnectors : Connectors.Contains(connector);
 }

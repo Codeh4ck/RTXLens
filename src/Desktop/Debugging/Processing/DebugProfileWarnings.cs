@@ -19,7 +19,8 @@ internal sealed class DebugProfileWarnings
     public DebugProfileWarnings(DebugPluginViewModel[] plugins)
     {
         _plugins = plugins;
-        _evaluator = new DeviceWarningEvaluator(FindSimulatedHardware);
+        _evaluator = new DeviceWarningEvaluator(FindSimulatedHardware, (pluginId, connector) =>
+            _plugins.Any(plugin => plugin.Id == pluginId && UsesSimulatedPins(plugin, connector)));
     }
 
     public DeviceWarningProfileCatalog? Catalog { get; set; }
@@ -102,7 +103,7 @@ internal sealed class DebugProfileWarnings
     }
 
     private static bool UsesSimulatedPins(DebugPluginViewModel plugin, string? connector) => plugin.IsSimulated
-                                                                                             || plugin.Metrics.Any(metric => metric.Definition.ConnectorId == connector && IsPinOverride(metric));
+                                                                                             || plugin.Metrics.Any(metric => (connector is null || metric.Definition.ConnectorId == connector) && IsPinOverride(metric));
 
     private static bool IsPinOverride(DebugMetricViewModel metric) => metric.Mode != DebugMetricMode.Live
         && metric.Definition.Component is SensorComponent.GpuPin or SensorComponent.PsuPin

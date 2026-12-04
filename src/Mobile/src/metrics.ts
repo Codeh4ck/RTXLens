@@ -1,7 +1,7 @@
 import { pluginNames } from './pluginNames.ts';
 import { AsusId, MsiId, NvidiaId, WireViewId } from './pluginIds.ts';
 import { homePanelKey, type HomePinPanel, type TemperatureUnit } from './mobilePreferences.ts';
-import type { SensorReading } from './protocol';
+import type { SensorFrame, SensorReading } from './protocol';
 
 const hardwareOrder = new Map<string, number>(
   [WireViewId, AsusId, MsiId, NvidiaId].map((id, index) => [id, index]),
@@ -105,11 +105,14 @@ export function gpuConnectorPower(sensors: SensorReading[], selectedKey: string 
 
   if (selectedKey === undefined) {
     const local = connectors.filter(sameAdapter);
-    return local.find(r => r.quality === 'Valid' && r.value !== null && r.identity.pluginId === NvidiaId) ?? local.find(r => r.quality === 'Valid' && r.value !== null);
+    return local.find(r => r.quality === 'Valid' && r.value !== null && r.identity.pluginId === NvidiaId)
+      ?? local.find(r => r.quality === 'Valid' && r.value !== null)
+      ?? (onlyGpu ? connectors.find(r => !sameAdapter(r) && r.identity.pluginId !== NvidiaId && r.identity.pluginId !== AsusId
+        && r.quality === 'Valid' && r.value !== null) : undefined);
   }
 
   const selected = connectors.find(r => r.identity.key === selectedKey);
-  if (!selected) return undefined;
+  if (selected?.quality !== 'Valid' || selected.value === null) return undefined;
 
   if (selected.identity.pluginId === AsusId || selected.identity.pluginId === NvidiaId) return sameAdapter(selected) ? selected : undefined;
   return onlyGpu ? selected : undefined;
@@ -136,6 +139,11 @@ export function powerConnectorGroups(group: MetricGroup, hideIdleMsiConnectors: 
   return hideIdleMsiConnectors && group.source === MsiId
     ? connectors.filter(([id, readings]) => id === null || findMetric(readings, 'PsuConnector', 'Current')?.value !== 0)
     : connectors;
+}
+
+export function pinWarningLimit(limits: SensorFrame['pinLimits'], source: Pick<HomePinPanel, 'pluginId' | 'deviceId' | 'connectorId'>) {
+  return limits.find(limit => limit.pluginId === source.pluginId && limit.deviceId === source.deviceId
+    && (limit.connectorId ?? null) === source.connectorId)?.overcurrentAmperes;
 }
 
 export function pinCurrentSummary(readings: SensorReading[]) {

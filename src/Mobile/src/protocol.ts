@@ -52,7 +52,7 @@ export type SensorFrame = {
   safeguards: SafeguardNotice[];
   reportingSources: number;
   connectorPowerKey: string | null | undefined;
-  pinLimits: { pluginId: string; deviceId: string; overcurrentAmperes: number }[];
+  pinLimits: { pluginId: string; deviceId: string; connectorId?: string; overcurrentAmperes: number }[];
 };
 
 const secretPattern = /^[A-Za-z0-9_-]{43}$/;
@@ -280,7 +280,10 @@ export function decodeFrame(json: string): SensorFrame | null {
     const limit = asObject(value);
     return typeof limit?.pluginId === 'string' && typeof limit.deviceId === 'string'
       && typeof limit.overcurrentAmperes === 'number' && Number.isFinite(limit.overcurrentAmperes) && limit.overcurrentAmperes > 0
-      ? [{ pluginId: limit.pluginId, deviceId: limit.deviceId, overcurrentAmperes: limit.overcurrentAmperes }] : [];
+      ? [{
+        pluginId: limit.pluginId, deviceId: limit.deviceId, overcurrentAmperes: limit.overcurrentAmperes,
+        ...(typeof limit.connectorId === 'string' ? { connectorId: limit.connectorId } : {}),
+      }] : [];
   }) : [];
 
   return {

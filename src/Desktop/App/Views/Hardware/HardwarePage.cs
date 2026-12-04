@@ -33,7 +33,7 @@ internal sealed class HardwarePage : UserControl
                 Readout("FAN MODE", DesktopIcons.Fan, panel.Msi.FanMode, nameof(MetricViewModel.Value), tile: true),
                 Readout("REQUESTED FAN DUTY", DesktopIcons.Fan, panel.Msi.FanDuty, nameof(MetricViewModel.Value), tile: true)));
 
-            body.Children.Add(Columns([.. panel.Msi.Connectors.Select(CreateMsiConnector)]));
+            body.Children.Add(CreateMsiDetails(panel.Msi, shell.Dashboard.GpuStatus));
         }
         else
         {
@@ -255,15 +255,33 @@ internal sealed class HardwarePage : UserControl
     private static Grid CreateConnectorSummary(HardwarePanelViewModel panel, GpuStatusViewModel gpu)
     {
         object source = panel.IsNvidia ? gpu : panel;
+
         var power = Readout("CONNECTOR POWER", "pin", source, nameof(panel.PowerText), tile: true);
+        var fallback = Readout("BOARD POWER", "pin", gpu, nameof(gpu.PowerText), tile: true);
+
+        BindTo(fallback, MetricDisplay.LabelProperty, gpu, nameof(gpu.PowerLabel));
+
+        var powerTile = new Grid { Children = { power, fallback } };
+        if (panel.IsNvidia)
+        {
+            power.IsVisible = false;
+        }
+        else
+        {
+            Watch(powerTile, panel, () =>
+            {
+                power.IsVisible = panel.PowerText != "Unavailable";
+                fallback.IsVisible = !power.IsVisible;
+            }, nameof(panel.PowerText));
+        }
         var current = Readout("TOTAL CURRENT", "overcurrent", source, nameof(panel.CurrentText), tile: true);
         var voltage = Readout("VOLTAGE", "voltage", source, nameof(panel.VoltageText), tile: true);
 
         return panel.IsWireView
             ? AdaptiveCards(width => width >= 1160 ? 6 : width >= 650 ? 3 : 2,
-                Readout(panel.CableRating, tile: true), power, current, voltage,
+                Readout(panel.CableRating, tile: true), powerTile, current, voltage,
                 Readout(panel.FaultStatus, tile: true), Readout(panel.FaultLogStatus, tile: true))
-            : AdaptiveCards(width => width >= 650 ? 3 : 2, power, current, voltage);
+            : AdaptiveCards(width => width >= 650 ? 3 : 2, powerTile, current, voltage);
     }
 
     private static Grid CreateDetails(HardwarePanelViewModel panel, ShellViewModel shell)
@@ -290,6 +308,7 @@ internal sealed class HardwarePage : UserControl
 
         details.SizeChanged += (_, _) => ArrangeDetails();
         Watch(details, panel, ArrangeDetails, nameof(panel.HasPins));
+
         return details;
 
         void ArrangeDetails()
@@ -305,6 +324,45 @@ internal sealed class HardwarePage : UserControl
         }
     }
 
+    private static Grid CreateMsiDetails(MsiPanelViewModel msi, GpuStatusViewModel gpu)
+    {
+        var connectors = msi.Connectors.Select(CreateMsiConnector).ToArray();
+        var status = GpuStatusPanel.Create(gpu, null, isDedicatedTab: false, showPower: true);
+
+        var details = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,*"),
+            RowDefinitions = new RowDefinitions("Auto,Auto"),
+            Children = { connectors[0], connectors[1], status }
+        };
+
+        details.SizeChanged += (_, _) => Arrange();
+        Watch(details, msi, Arrange, nameof(msi.SingleActiveConnector));
+
+        return details;
+
+        void Arrange()
+        {
+            var active = msi.SingleActiveConnector;
+            var wide = details.Bounds.Width >= 960 || active is null;
+
+            connectors[0].IsVisible = active is null || active == msi.Connectors[0].Id;
+            connectors[1].IsVisible = active is null || active == msi.Connectors[1].Id;
+
+            status.IsVisible = active is not null;
+
+            Grid.SetColumn(connectors[1], active is null ? 1 : 0);
+            Grid.SetColumn(status, wide ? 1 : 0);
+            Grid.SetRow(status, wide ? 0 : 1);
+
+            details.ColumnDefinitions[0].Width = new GridLength(wide && active is not null ? 1.55 : 1, GridUnitType.Star);
+            details.ColumnDefinitions[1].Width = wide ? new GridLength(1, GridUnitType.Star) : new GridLength(0);
+
+            details.ColumnSpacing = wide ? 14 : 0;
+            details.RowSpacing = wide ? 0 : 14;
+        }
+    }
+
     private static SectionPanel CreateMsiConnector(MsiConnectorViewModel connector)
     {
         var metrics = Columns(
@@ -313,8 +371,15 @@ internal sealed class HardwarePage : UserControl
 
         metrics.ColumnSpacing = 8;
 
-        var section = DashboardSection(connector.Name, "pin", new StackPanel { Spacing = 12, Children = { metrics, CreatePinChart(connector.Pins) } });
+        var headroom = Caption("CURRENT HEADROOM TO LIMIT");
+        headroom.FontSize = 10;
+        headroom.HorizontalAlignment = HorizontalAlignment.Center;
+
+        BindTo(headroom, IsVisibleProperty, connector, nameof(connector.ShowHeadroom));
+
+        var section = DashboardSection(connector.Name, "pin", new StackPanel { Spacing = 12, Children = { metrics, headroom, CreatePinChart(connector.Pins) } });
         section.ContentMaxWidth = 680;
+
         return section;
     }
 
@@ -388,8 +453,7 @@ internal sealed class HardwarePage : UserControl
         return section;
     }
 
-    private static Border PinStatistic(string label, object source, string path, double fontSize,
-        string? borderBrush = null, string? detail = null)
+    private static Border PinStatistic(string label, object source, string path, double fontSize, string? borderBrush = null, string? detail = null)
     {
         var title = Caption(label);
         title.FontSize = 10;

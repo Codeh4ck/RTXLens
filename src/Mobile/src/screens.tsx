@@ -6,7 +6,7 @@ import { useContext, useState, type ReactNode } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import {
-  boostLimitRows, findMetric, groupMetrics, hardwareTabGroups, isPin, metricLabel, pinCurrentSummary, pinMetrics, pinPanelSources, pinPanelTitle, powerConnectorGroups,
+  boostLimitRows, findMetric, groupMetrics, hardwareTabGroups, isPin, metricLabel, pinCurrentSummary, pinMetrics, pinPanelSources, pinPanelTitle, pinWarningLimit, powerConnectorGroups,
   gpuConnectorPower, gpuDeviceGroups, gpuStatusRows, isGpuPowerReading, sourceName, wireViewFaults, type PinMetric,
 } from './metrics';
 import { homeCards, homePanelKey, type HomeCardId, type HomePanel } from './mobilePreferences';
@@ -18,9 +18,9 @@ import { Card, Icon, Page, PanelList, Selection, useStyles, type IconName, type 
 type TelemetryProps = { frame: SensorFrame | null; live: boolean; connectionCard?: ReactNode };
 
 export function Home({
-  frame, live, connectionCard, remote, demo = false, panels, saveLayout, layoutEnabled, initiallyEditing, onEditingChange, onNavigate,
+  frame, live, connectionCard, remote, demo = false, panels, showPinHeadroom, saveLayout, layoutEnabled, initiallyEditing, onEditingChange, onNavigate,
 }: TelemetryProps & {
-  remote: boolean; demo?: boolean; panels: HomePanel[];
+  remote: boolean; demo?: boolean; panels: HomePanel[]; showPinHeadroom: boolean;
   saveLayout: (panels: HomePanel[]) => Promise<void>; layoutEnabled: boolean; initiallyEditing: boolean; onEditingChange: (editing: boolean) => void;
   onNavigate: (tab: Tab) => void;
 }) {
@@ -36,7 +36,9 @@ export function Home({
 
   const connectorPower = frame?.connectorPowerKey === undefined
     ? powerGroups.map(group => findMetric(group.readings, 'GpuConnector', 'Power')).find(reading => reading !== undefined)
-    : sensors.find(reading => reading.identity.key === frame.connectorPowerKey);
+    : sensors.find(reading => reading.identity.key === frame.connectorPowerKey && reading.quality === 'Valid' && reading.value !== null);
+  const homePower = connectorPower ?? findMetric(gpu, 'GpuBoard', 'Power');
+  const homePowerIsBoard = homePower?.identity.component === 'GpuBoard';
 
   const warningCount = frame?.warnings.filter(warning => warning.phase === 'Active').length ?? 0;
   const tone = live ? warningCount > 0 ? colors.warning : colors.accent : colors.muted;
@@ -45,7 +47,7 @@ export function Home({
   const tiles: Record<Exclude<HomeCardId, 'status'>, { value: string; icon: IconName; tab: Tab }> = {
     gpuUsage: { value: formatReading(findMetric(gpu, 'GpuCore', 'Utilization')), icon: 'activity', tab: 'gpu' },
     coreTemperature: { value: formatReading(findMetric(gpu, 'GpuCore', 'Temperature')), icon: 'temp', tab: 'gpu' },
-    connectorPower: { value: formatReading(connectorPower), icon: 'power', tab: 'power' },
+    connectorPower: { value: formatReading(homePower), icon: 'power', tab: homePowerIsBoard ? 'gpu' : 'power' },
     activeWarnings: { value: String(warningCount), icon: 'warnings', tab: 'warnings' },
   };
 
@@ -64,7 +66,10 @@ export function Home({
   );
 
   function titleFor(panel: HomePanel) {
-    if (panel.kind === 'metric') return homeCards.find(card => card.id === panel.id)?.label ?? panel.id;
+    if (panel.kind === 'metric') {
+      if (panel.id === 'connectorPower' && homePowerIsBoard) return 'Board Power';
+      return homeCards.find(card => card.id === panel.id)?.label ?? panel.id;
+    }
 
     return pinSources.get(homePanelKey(panel))?.title ?? pinPanelTitle(panel);
   }
@@ -78,7 +83,7 @@ export function Home({
   const pinOptions = new Map([...savedPins, ...reportedPins].map(panel => [homePanelKey(panel), panel]));
 
   const options = [
-    ...homeCards.map(card => ({ panel: { kind: 'metric' as const, id: card.id }, title: card.label })),
+    ...homeCards.map(card => ({ panel: { kind: 'metric' as const, id: card.id }, title: titleFor({ kind: 'metric', id: card.id }) })),
     ...[...pinOptions.values()].map(panel => ({ panel, title: titleFor(panel) })),
   ];
 
@@ -97,9 +102,9 @@ export function Home({
       }
 
       const source = pinSources.get(homePanelKey(panel));
-      const limit = frame?.pinLimits.find(limit => limit.pluginId === panel.pluginId && limit.deviceId === panel.deviceId);
+      const limit = pinWarningLimit(frame?.pinLimits ?? [], panel);
 
-      return <HomePinChart title={panelTitle} pins={source?.pins} limit={limit?.overcurrentAmperes} />;
+      return <HomePinChart title={panelTitle} pins={source?.pins} limit={limit} showPinHeadroom={live && showPinHeadroom} />;
     }} />;
 }
 
@@ -112,7 +117,9 @@ function Tile({ title, value, icon, onPress }: { title: string; value: string; i
   );
 }
 
-export function Power({ frame, live, connectionCard, hideIdleMsiConnectors }: TelemetryProps & { hideIdleMsiConnectors: boolean }) {
+export function Power({ frame, live, connectionCard, hideIdleMsiConnectors, showPinHeadroom }: TelemetryProps & {
+  hideIdleMsiConnectors: boolean; showPinHeadroom: boolean;
+}) {
   const local = useThemeStyles(createLocalStyles);
   const [source, setSource] = useState('');
   const [pinMetric, setPinMetric] = useState<PinMetric>('Current');
@@ -137,14 +144,14 @@ export function Power({ frame, live, connectionCard, hideIdleMsiConnectors }: Te
             const pins = readings.filter(isPin);
             const totals = readings.filter(reading => ['GpuConnector', 'PsuConnector'].includes(reading.identity.component));
             const detail = readings.filter(reading => !isPin(reading) && !totals.includes(reading));
-            const limit = frame?.pinLimits.find(limit => limit.pluginId === selected.source && limit.deviceId === readings[0]?.identity.deviceId)?.overcurrentAmperes;
+            const limit = pins.length > 0 ? pinWarningLimit(frame.pinLimits, pins[0].identity) : undefined;
 
             return (
               <View key={id ?? 'default'} style={local.section}>
                 {totals.length > 0 && <Card title={id ? `Connector ${id}` : selected.name} icon="power">
                   <ConnectorSummary readings={totals} />
                 </Card>}
-                {pins.length > 0 && <PinChart pins={pins} metric={pinMetric} limit={limit} onSelect={setPinMetric} />}
+                {pins.length > 0 && <PinChart pins={pins} metric={pinMetric} limit={limit} showPinHeadroom={live && showPinHeadroom} onSelect={setPinMetric} />}
                 {detail.length > 0 && <Card title={totals.length ? 'Device readings' : selected.name} icon="monitor">
                   <PanelList>{detail.map(reading => <Reading key={reading.identity.key} reading={reading} />)}</PanelList>
                 </Card>}
@@ -160,19 +167,21 @@ export function Power({ frame, live, connectionCard, hideIdleMsiConnectors }: Te
   );
 }
 
-function HomePinChart({ title, pins, limit }: { title: string; pins?: SensorReading[]; limit?: number }) {
+function HomePinChart({ title, pins, limit, showPinHeadroom }: {
+  title: string; pins?: SensorReading[]; limit?: number; showPinHeadroom: boolean;
+}) {
   const styles = useStyles();
   const [metric, setMetric] = useState<PinMetric>('Current');
 
-  return pins ? <PinChart title={title} pins={pins} metric={metric} limit={limit} onSelect={setMetric} /> : (
+  return pins ? <PinChart title={title} pins={pins} metric={metric} limit={limit} showPinHeadroom={showPinHeadroom} onSelect={setMetric} /> : (
     <Card title={title} icon="activity">
       <Text style={styles.caption}>No readings from this pin source.</Text>
     </Card>
   );
 }
 
-function PinChart({ title = 'Pin distribution', pins, metric, limit, onSelect }: {
-  title?: string; pins: SensorReading[]; metric: PinMetric; limit?: number; onSelect: (metric: PinMetric) => void;
+function PinChart({ title = 'Pin distribution', pins, metric, limit, showPinHeadroom, onSelect }: {
+  title?: string; pins: SensorReading[]; metric: PinMetric; limit?: number; showPinHeadroom: boolean; onSelect: (metric: PinMetric) => void;
 }) {
   const styles = useStyles();
   const colors = useColors();
@@ -189,6 +198,15 @@ function PinChart({ title = 'Pin distribution', pins, metric, limit, onSelect }:
   const readings = pins.filter(pin => pin.identity.metric === selected).sort((a, b) => (a.identity.channel ?? 0) - (b.identity.channel ?? 0));
   const valid = readings.flatMap(reading => reading.value !== null && reading.quality === 'Valid' ? [reading.value] : []);
   const currentLimit = selected === 'Current' ? limit : undefined;
+  const headroomByPin = new Map<number | null, number>();
+  if (showPinHeadroom && limit !== undefined) {
+    for (const { identity, value, quality } of pins) {
+      if (identity.metric === 'Current' && quality === 'Valid' && value !== null) {
+        headroomByPin.set(identity.channel, limit - value);
+      }
+    }
+  }
+  const hasHeadroom = readings.some(reading => headroomByPin.has(reading.identity.channel));
   const summary = selected === 'Current' ? pinCurrentSummary(readings) : null;
   const ceiling = Math.max(selected === 'Voltage' ? 13 : selected === 'Current' ? 10 : 100, currentLimit ?? 0, ...valid);
 
@@ -202,10 +220,11 @@ function PinChart({ title = 'Pin distribution', pins, metric, limit, onSelect }:
         <PinStat label="PLow" description="Lowest-current pin"
           value={`P${summary.low.channel ?? '?'} · ${number(summary.low.value, 2)} A`} icon="down" />
       </View>}
-      {currentLimit !== undefined && <View style={local.pinLimit} accessible
-        accessibilityLabel={`Configured pin limit, ${number(currentLimit, 2)} amperes`}>
+      {limit !== undefined && (currentLimit !== undefined || hasHeadroom) && <View style={local.pinLimit} accessible
+        accessibilityLabel={`Configured pin limit, ${number(limit, 2)} amperes`}>
         <Icon name="shield" size={14} color={colors.secondary} />
-        <Text style={styles.caption}>Pin limit</Text><Text style={local.statValue}>{number(currentLimit, 2)} A</Text>
+        <Text style={styles.caption}>{hasHeadroom ? 'Headroom to pin limit' : 'Pin limit'}</Text>
+        <Text style={local.statValue}>{number(limit, 2)} A</Text>
       </View>}
       <View style={local.chart}>
         {readings.map(reading => {
@@ -213,8 +232,13 @@ function PinChart({ title = 'Pin distribution', pins, metric, limit, onSelect }:
           const pin = `P${reading.identity.channel ?? '?'}`;
           const formatted = value === null ? 'Unavailable' : formatReading(reading);
           const overLimit = currentLimit !== undefined && value !== null && value >= currentLimit;
+          const headroom = headroomByPin.get(reading.identity.channel);
+          const headroomText = headroom === undefined ? '–' : `${headroom >= 0 ? '+' : ''}${number(headroom, 2)} A`;
+          const description = headroom === undefined ? formatted : `${formatted}, ${headroomText} headroom`;
           return (
-            <View key={reading.identity.key} accessible accessibilityLabel={`${pin}, ${formatted}`} style={local.pin}>
+            <View key={reading.identity.key} accessible accessibilityLabel={`${pin}, ${description}`} style={local.pin}>
+              {hasHeadroom && <Text style={[local.pinHeadroom, headroom !== undefined && (headroom < 0 ? local.exceeded : local.good)]}
+                adjustsFontSizeToFit numberOfLines={1}>{headroomText}</Text>}
               <Text style={[local.pinValue, overLimit && local.exceeded]} adjustsFontSizeToFit numberOfLines={1}>{value === null ? '–' : formatted}</Text>
               <View style={local.track}>
                 {value !== null && <View style={[local.fill, selected === 'Voltage' && local.voltageFill, overLimit && local.overLimit,
@@ -259,7 +283,7 @@ export function Gpu({ frame, live, connectionCard }: TelemetryProps) {
   const gpuPower = readings.filter(isGpuPowerReading);
   const health = gpuStatusRows(readings, formatReading);
   const performance = readings.filter(reading => reading.identity.component === 'GpuPerformance' && !['SupportedClockReasons', 'ClockLimitDuration'].includes(reading.identity.metric));
-  const boardPower = gpuPower.find(r => r.identity.component === 'GpuBoard' && r.identity.metric === 'Power');
+  const boardPower = findMetric(gpuPower, 'GpuBoard', 'Power');
   const enforced = findMetric(gpuPower, 'GpuPowerLimits', 'EnforcedPowerLimit');
   const limits = boostLimitRows(readings);
   const pcie = readings.filter(reading => reading.identity.component === 'GpuPcie');
@@ -275,7 +299,7 @@ export function Gpu({ frame, live, connectionCard }: TelemetryProps) {
         options={groups.map(group => ({ id: group.key, label: group.name }))} onSelect={setSource} />}
       {selected ? (
         <>
-          <GpuOverview rows={health} readings={readings} connectorPower={connectorPower} />
+          <GpuOverview rows={health} readings={readings} power={connectorPower ?? boardPower} />
           {(gpuPower.length > 0 || performance.length > 0) && <Card title="GPU power status" icon="power">
             {boardPower && <BoardPower watts={boardPower} limit={enforced} />}
             <MetricGrid rows={[...gpuPower.filter(r => r !== boardPower), ...performance].map(reading => ({ reading }))} />
@@ -468,6 +492,9 @@ const createLocalStyles = (colors: Colors) => StyleSheet.create({
   chart: { flexDirection: 'row', gap: 6, marginTop: 5 },
   pin: { flex: 1, alignItems: 'center', gap: 6 },
   pinValue: { color: colors.text, fontSize: 12, fontWeight: '700', width: '100%', textAlign: 'center', fontVariant: ['tabular-nums'] },
+  pinHeadroom: { color: colors.muted, backgroundColor: colors.raised, borderColor: colors.line, borderWidth: 1,
+    borderRadius: 6, paddingVertical: 3, paddingHorizontal: 2, width: '100%', textAlign: 'center',
+    fontSize: 11, fontWeight: '700', fontVariant: ['tabular-nums'] },
   track: { backgroundColor: colors.raised, width: '66%', height: 104, borderRadius: 6, overflow: 'hidden', justifyContent: 'flex-end' },
   fill: { backgroundColor: colors.secondary, borderRadius: 4 },
   voltageFill: { backgroundColor: colors.tertiary },

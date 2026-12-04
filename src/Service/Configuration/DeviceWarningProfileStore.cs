@@ -28,8 +28,20 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
         lock (_gate)
         {
             var defaults = automatic?.GpuModel == "5080" ? SettingsProfile.Rtx5080 : SettingsProfile.Rtx5090;
-            return new([.. Load()], [.. _targets], ConnectorWarningLimits.From(defaults),
-                ConnectorWarningLimits.From(automatic ?? defaults), defaults.GpuModel, configuration.Warnings.Defaults) { Sources = hardware.PinSources() };
+
+            var profiles = Load()
+                .Where(profile => hardware.Find(profile.PluginId)?.PinProfiles is not { Connectors.Length: > 0 } support
+                                  || support.DefaultProfile?.Id != profile.Id
+                                  || _targets.Any(target => target.PluginId == profile.PluginId && (profile.DeviceId is null || target.DeviceId == profile.DeviceId)));
+
+            return new(
+                [.. profiles],
+                [.. _targets],
+                ConnectorWarningLimits.From(defaults),
+                ConnectorWarningLimits.From(automatic ?? defaults),
+                defaults.GpuModel,
+                configuration.Warnings.Defaults
+            ) { Sources = hardware.PinSources() };
         }
     }
 
@@ -45,11 +57,15 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
     {
         lock (_gate)
         {
+            var reporting = snapshot.Plugins
+                .Where(plugin => plugin.State == PluginState.Ready)
+                .Select(plugin => plugin.PluginId).ToHashSet(StringComparer.Ordinal);
+
             _targets =
             [
                 .. snapshot.Sensors
                     .Select(sensor => sensor.Identity)
-                    .Where(identity => hardware.Find(identity.PluginId)?.PinProfiles?.Component == identity.Component)
+                    .Where(identity => reporting.Contains(identity.PluginId) && hardware.Find(identity.PluginId)?.PinProfiles?.Component == identity.Component)
                     .Select(identity => new WarningProfileTarget(identity.PluginId, identity.DeviceId, identity.DeviceId))
                     .Distinct()
                     .OrderBy(target => target.DeviceId, StringComparer.Ordinal)
@@ -123,12 +139,23 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
             }
 
             using var document = JsonDocument.Parse(File.ReadAllText(PathOnDisk));
-            var saved = document.RootElement.ValueKind == JsonValueKind.Array ? document.RootElement.EnumerateArray().Select(ReadProfile).ToArray() : null;
+
+            var legacy = document.RootElement.ValueKind == JsonValueKind.Array;
+            var entries = legacy
+                ? document.RootElement
+                : document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("profiles", out var profiles)
+                    ? profiles
+                    : default;
+
+            var saved = entries.ValueKind == JsonValueKind.Array ? entries.EnumerateArray().Select(ReadProfile).ToArray() : null;
 
             if (saved is { Length: <= MaximumProfiles } && saved.All(profile => profile.IsValid() && (hardware.Find(profile.PluginId) is null || ValidTarget(profile))) &&
                 saved.Select(profile => profile.Id).Distinct(StringComparer.Ordinal).Count() == saved.Length)
             {
-                return _profiles = saved;
+                return _profiles = legacy
+                    ? [.. saved, .. hardware.DefaultProfiles.Where(profile => profile.Id != hardware.LegacyProfileDefaults?.Id
+                        && saved.All(existing => existing.Id != profile.Id)).Take(MaximumProfiles - saved.Length)]
+                    : saved;
             }
 
             logger.LogActivity(LogLevel.Warning, "protection.profiles-invalid", "Configuration", "The service ignored invalid device warning profiles.", eventViewer: true);
@@ -142,8 +169,9 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
     }
 
     private bool ValidTarget(DeviceWarningProfile profile) =>
-        profile.IsValid() && hardware.Find(profile.PluginId)?.PinProfiles is { } support && support.AcceptsConnector(profile.ConnectorId)
-        && (Guid.TryParseExact(profile.Id, "N", out _) || hardware.DefaultProfiles.Any(defaultProfile => defaultProfile.Id == profile.Id));
+        profile.IsValid() && hardware.Find(profile.PluginId)?.PinProfiles is { } support
+        && support.AcceptsConnector(profile.ConnectorId)
+        && (Guid.TryParseExact(profile.Id, "N", out _) || support.DefaultProfile?.Id == profile.Id);
 
     public DeviceWarningProfile ReadProfile(JsonElement element)
     {
@@ -168,7 +196,8 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
     private void Write(DeviceWarningProfile[] profiles)
     {
         Directory.CreateDirectory(settings.DirectoryPath);
-        SettingsProfileStore.WriteAtomically(PathOnDisk, JsonSerializer.Serialize(profiles, AppJsonContext.Default.DeviceWarningProfileArray));
+        var json = JsonSerializer.Serialize(profiles, AppJsonContext.Default.DeviceWarningProfileArray);
+        SettingsProfileStore.WriteAtomically(PathOnDisk, "{\"profiles\":" + json + "}");
 
         _profiles = profiles;
     }

@@ -483,7 +483,7 @@ function MobilePreview({ appearance, saveAppearance }: { appearance: Appearance;
         onNotificationClosed={() => setNotificationLink(previous => previous && { ...previous, incident: null })} />} />;
   } else if (tab === 'power') {
     content = <Power frame={showTelemetry ? frame : null} live={live} connectionCard={live ? undefined : connectionCard}
-      hideIdleMsiConnectors={preferences.display.hideIdleMsiConnectors} />;
+      hideIdleMsiConnectors={preferences.display.hideIdleMsiConnectors} showPinHeadroom={preferences.display.showPinHeadroom} />;
   } else if (tab === 'gpu') {
     content = <Gpu frame={showTelemetry ? frame : null} live={live} connectionCard={live ? undefined : connectionCard} />;
   } else if (!showTelemetry && !editingHome) {
@@ -491,7 +491,7 @@ function MobilePreview({ appearance, saveAppearance }: { appearance: Appearance;
   } else {
     content = <Home frame={frame} live={live} remote={destination?.route === 'remote'} onNavigate={navigate}
       connectionCard={live || editingHome ? undefined : connectionCard}
-      panels={preferences.display.homePanels} layoutEnabled={preferencesLoaded} initiallyEditing={editingHome}
+      panels={preferences.display.homePanels} showPinHeadroom={preferences.display.showPinHeadroom} layoutEnabled={preferencesLoaded} initiallyEditing={editingHome}
       onEditingChange={setEditingHome}
       saveLayout={homePanels => preferences.saveDisplay({ ...preferences.display, homePanels })} />;
   }

@@ -129,7 +129,7 @@ export class PanelView {
                 element.querySelector('.chart-axis')!.remove();
             }
 
-            if (psu || !settings.enabled(chartSettings.Spread)) {
+            if (!settings.enabled(chartSettings.Spread)) {
                 element.querySelector('.spread-badge')!.remove();
             }
 
@@ -141,7 +141,7 @@ export class PanelView {
                 element.querySelector('.metric-switch')!.remove();
             }
 
-            if (psu && !settings.enabled(chartSettings.Peak)) {
+            if (psu && !settings.enabled(chartSettings.Peak) && !settings.enabled(chartSettings.Spread)) {
                 element.querySelector('.chart-caption')!.remove();
             }
         }
@@ -247,7 +247,7 @@ export class PanelView {
             pin.innerHTML =
                 '<span class="headroom"></span><b class="pin-value"></b><div class="pin-track"><div class="pin-fill"></div><div class="peak-marker"></div><span class="overflow-marker" aria-label="Outside display range">!</span></div><span class="pin-label"></span><span class="psu-comparison"></span>';
 
-            if (psu || !settings.enabled(chartSettings.Headroom)) {
+            if (!settings.enabled(chartSettings.Headroom)) {
                 pin.querySelector('.headroom')!.remove();
             }
 
@@ -315,7 +315,6 @@ export class PanelView {
         this.element.dataset.plugin = data.pluginId;
         this.element.dataset.hero = String(this.settings.enabled(`panel${this.slot}Hero`));
         this.element.dataset.summary = String(data.summary.length > 0);
-        this.element.dataset.peak = String(this.settings.enabled(chartSettings.Peak));
         this.writeMetrics(this.summary, data.summary);
 
         if (data.kind === 'pins') {
@@ -375,6 +374,7 @@ export class PanelView {
 
     private renderPins(data: PanelData): void {
         this.spread?.set(data.spread);
+        this.element.dataset.hasHeadroom = String(data.pins.some(pin => pin.headroomValue !== null));
 
         if (this.nodes['highest-pin']) {
             setText(this.nodes['highest-pin'], data.highestPin);
@@ -386,7 +386,7 @@ export class PanelView {
 
         this.tickNodes.forEach((node, index) => setText(node, data.axis[index] ?? ''));
 
-        const signature = `${data.identity}/${data.axisUnit}/${data.axis.join('/')}`;
+        const signature = `${data.identity}/${data.axisUnit}/${data.axis.join('/')}/${data.limitLabel}/${data.comparisonLabel}`;
 
         if (signature !== this.signature) {
             this.signature = signature;

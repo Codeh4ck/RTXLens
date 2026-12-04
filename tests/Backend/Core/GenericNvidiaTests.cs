@@ -25,7 +25,7 @@ internal static class GenericNvidiaTests
         runner.Run(ReadsFreshGpuValuesAtEveryScheduledPoll);
         runner.Run(PreservesSelectedIdentityWhenEnumerationChanges);
         runner.Run(MapsSingleAndMultipleFansByCoolerIdWithoutInventingDuty);
-        runner.Run(MapsCoreVoltageAndHotspotWithoutPublishingBoardPower);
+        runner.Run(MapsCoreVoltageHotspotAndBoardPower);
         runner.Run(StreamsNvmlDiagnosticsForTheSelectedGpu);
         runner.Run(ReadsCrossbarAndSystemByNativeDomainIndex);
         runner.Run(StreamsIndependentDomainClocksWithTheirMeasurementTime);
@@ -248,13 +248,15 @@ internal static class GenericNvidiaTests
         TestAssert.Equal<double?>(0, readings.Single().Value);
     }
 
-    private static void MapsCoreVoltageAndHotspotWithoutPublishingBoardPower()
+    private static void MapsCoreVoltageHotspotAndBoardPower()
     {
         var readings = GenericNvidiaSnapshotMapper.Create(Sample([
             new("GPU Core Voltage", SensorType.Voltage, 0, 0.925f),
             new("GPU Hot Spot", SensorType.Temperature, 2, 75),
-            new("GPU Package", SensorType.Power, 0, 400)]));
-        TestAssert.Equal(2, readings.Length);
+            new("GPU Board", SensorType.Power, 0, 400)]));
+        TestAssert.Equal(3, readings.Length);
+        TestAssert.Equal<double?>(400, readings.Single(reading => reading.Identity.Component == SensorComponent.GpuBoard).Value);
+        TestAssert.False(readings.Any(reading => reading.Identity.Component == SensorComponent.GpuConnector), "Board power remains a separate metric.");
         TestAssert.Equal(SensorUnit.Volts, readings.Single(reading => reading.Identity.Component == SensorComponent.GpuCore).Unit);
         TestAssert.Equal<double?>(75, readings.Single(reading => reading.Identity.Component == SensorComponent.GpuHotspot).Value);
     }
@@ -363,7 +365,7 @@ internal static class GenericNvidiaTests
         var stopped = new[] { sensors[0], sensors[1] with { Value = 0 } };
         TestAssert.False(GenericNvidiaSnapshotMapper.Create(Sample(stopped)).Any(reading => reading.Identity.Metric == SensorMetric.Voltage),
             "Zero connector current must not produce voltage from a division by zero.");
-        var board = new[] { new NvidiaSensor("GPU Package", SensorType.Power, 0, 400), sensors[1] };
+        var board = new[] { new NvidiaSensor("GPU Board", SensorType.Power, 0, 400), sensors[1] };
         TestAssert.False(GenericNvidiaSnapshotMapper.Create(Sample(board)).Any(reading => reading.Identity.Metric == SensorMetric.Voltage),
             "Board power must never be used to derive connector voltage.");
         sensors = [.. sensors, .. Enumerable.Range(1, 6).Select(pin => new NvidiaSensor($"12VHPWR Pin {pin}", SensorType.Voltage, pin, 12))];

@@ -73,7 +73,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             if (power is not null && _support.CanQuery((handle, "nvmlDeviceGetPowerUsage", 0))
                 && _support.Nvml((handle, "nvmlDeviceGetPowerUsage", 0), power(handle, out var milliwatts)))
             {
-                sensors.Add(new("GPU Package", SensorType.Power, 0, milliwatts / 1000f));
+                sensors.Add(new("GPU Board", SensorType.Power, 0, milliwatts / 1000f));
             }
 
             var utilization = api.Get<NvmlApi.GetUtilization>("nvmlDeviceGetUtilizationRates");

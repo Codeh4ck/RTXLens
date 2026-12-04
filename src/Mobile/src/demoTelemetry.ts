@@ -86,7 +86,10 @@ export function demoFrame(now: number, incidents: Incident[]): SensorFrame {
     warnings: active.map(item => ({ title: item.title, detail: item.detail, pluginId: item.source, phase: 'Active',
       icon: demoAlerts.find(alert => alert.source === item.source)!.icon, episodeId: item.id, startedAt: item.startedAt, notificationSequence: 0 })),
     warningInstance: 'local-demo', notificationsEnabled: false, simulationWarnings: [], safeguards: [],
-    pinLimits: [WireViewId, AsusId, MsiId].map(pluginId => ({ pluginId, deviceId: 'demo-' + pluginId, overcurrentAmperes: 9.2 })),
+    pinLimits: [
+      ...[WireViewId, AsusId].map(pluginId => ({ pluginId, deviceId: 'demo-' + pluginId, overcurrentAmperes: 9.2 })),
+      ...['1', '2'].map(connectorId => ({ pluginId: MsiId, deviceId: 'demo-' + MsiId, connectorId, overcurrentAmperes: 9.2 })),
+    ],
   };
 }
 

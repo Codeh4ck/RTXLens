@@ -24,6 +24,7 @@ public sealed class GpuStatusViewModel : ObservableObject
     public string GpuUsageText { get; private set => Set(ref field, value); } = "-";
     public string CoreVoltageText { get; private set => Set(ref field, value); } = "-";
     public string PowerText { get; private set => Set(ref field, value); } = "Unavailable";
+    public string PowerLabel { get; private set => Set(ref field, value); } = "Connector Power";
     public string CurrentText { get; private set => Set(ref field, value); } = "Unavailable";
     public string VoltageText { get; private set => Set(ref field, value); } = "Unavailable";
     public string BoardPowerText { get; private set; } = "Unavailable";
@@ -117,7 +118,12 @@ public sealed class GpuStatusViewModel : ObservableObject
 
         var electricalAge = options.ElectricalSource == "WireView" ? configuration?.Configuration.Plugins.GetValueOrDefault(WireViewIdentity.Id)?.StaleAfterMs ?? 5000 : _staleAfterMs;
 
-        PowerText = Format(Input(SensorMetric.Power), "W", 1);
+        var connectorPower = Input(SensorMetric.Power);
+        var boardPower = readings.FirstOrDefault(reading => reading.Identity is { Component: SensorComponent.GpuBoard, Metric: SensorMetric.Power } && Valid(reading))?.Value;
+
+        PowerLabel = connectorPower is null && boardPower is not null ? "Board Power" : "Connector Power";
+        PowerText = Format(connectorPower ?? boardPower, "W", 1);
+
         CurrentText = Format(Input(SensorMetric.Current), "A", 2);
         VoltageText = Format(Input(SensorMetric.Voltage), "V", 2);
 
@@ -275,6 +281,7 @@ public sealed class GpuStatusViewModel : ObservableObject
         _lastObservedAt = null;
         PowerText = CurrentText = VoltageText = "Unavailable";
         GpuUsageText = CoreVoltageText = "-";
+        PowerLabel = "Connector Power";
         BoardPowerText = VramFreeText = "Unavailable";
         HasCrossbarClock = HasSystemClock = false;
         MemoryChipTemperatures = [];

@@ -1,5 +1,6 @@
 using RTXLens.Contracts.Enums;
 using RTXLens.Contracts.Sensors;
+using RTXLens.Contracts.Warnings;
 using RTXLens.Presentation.Infrastructure;
 using RTXLens.Presentation.Settings;
 
@@ -13,20 +14,28 @@ public sealed class MsiPanelViewModel : ObservableObject
     public MetricViewModel FanSpeed { get; } = new("PSU fan");
     public MetricViewModel FanMode { get; } = new("Fan mode");
     public MetricViewModel FanDuty { get; } = new("Requested fan duty");
+    public bool HideInactiveConnector { get; set; }
+    public string? SingleActiveConnector { get; private set => Set(ref field, value); }
+
     public bool ShowPeakHold
     {
         get;
         private set => Set(ref field, value);
     }
 
-    public void Update(SensorReading[] readings, AppPreferences preferences, DateTimeOffset now, int staleAfterMs, bool updateDetails = true)
+    public void Update(SensorReading[] readings, AppPreferences preferences, DateTimeOffset now, int staleAfterMs, bool updateDetails = true, PinWarningLimit[]? limits = null)
     {
-        var valid = readings.Where(reading => reading is { Quality: ReadingQuality.Valid, Value: { } value } && double.IsFinite(value)
-            && now - reading.ObservedAt <= TimeSpan.FromMilliseconds(staleAfterMs)).ToArray();
+        var valid = readings
+            .Where(reading => reading is { Quality: ReadingQuality.Valid, Value: { } value }
+                              && double.IsFinite(value)
+                              && now - reading.ObservedAt <= TimeSpan.FromMilliseconds(staleAfterMs))
+            .ToArray();
+
         if (valid.Select(reading => reading.Identity.DeviceId).Distinct().Skip(1).Any())
         {
             valid = [];
         }
+
         var device = valid.FirstOrDefault()?.Identity.DeviceId;
         if (device != _device)
         {
@@ -37,16 +46,26 @@ public sealed class MsiPanelViewModel : ObservableObject
 
             _device = device;
         }
+
         ShowPeakHold = preferences.ShowPeakHold;
+
         foreach (var connector in Connectors)
         {
-            connector.Update(valid, preferences, updateDetails);
+            var limit = limits?
+                .FirstOrDefault(item => item.PluginId == Plugins.Msi.Contracts.MsiIdentity.Id && item.DeviceId == device && item.ConnectorId == connector.Id)?.OvercurrentAmperes;
+
+            connector.Update(valid, preferences, updateDetails, limit);
         }
 
         if (!updateDetails)
         {
             return;
         }
+
+        SingleActiveConnector = HideInactiveConnector
+            && Connectors.Count(connector => connector.AllPinsAtZero) == 1
+            ? Connectors.FirstOrDefault(connector => connector.HasCurrent)?.Id
+            : null;
 
         var temperature = Value(SensorMetric.Temperature);
         if (temperature is not null && preferences.Fahrenheit)

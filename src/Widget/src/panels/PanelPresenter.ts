@@ -184,10 +184,13 @@ export class PanelPresenter {
                 : this.store.value(electricalPlugin, electricalDevice, 'GpuConnector', metric, now, 1);
         };
         const power = electrical('Power');
+        const gpuPlugin = pluginId === WireViewId ? NvidiaId : pluginId;
+        const gpuDevice = gpuPlugin === pluginId ? deviceId : this.store.device(gpuPlugin, '', now);
+        const boardPower = power === null ? this.store.value(gpuPlugin, gpuDevice, 'GpuBoard', 'Power', now) : null;
         const current = electrical('Current');
         const voltage = electrical('Voltage');
         return [
-            metric('power', 'Power', this.format.value(power, 'W'), '12vhpwr'),
+            metric('power', boardPower === null ? 'Power' : 'Board Power', this.format.value(power ?? boardPower, 'W'), '12vhpwr'),
             metric('current', 'Total current', this.format.value(current, 'A'), 'pin'),
             metric('voltage', 'Voltage', this.format.value(voltage, 'V'), 'voltage')
         ];
@@ -295,11 +298,11 @@ export class PanelPresenter {
         const profile = !isPsu && binding.deviceId && binding.deviceId === associatedDevice ? active?.profile : undefined;
         const publishedLimits = this.store.snapshot?.pinWarningLimits;
         const profileLimit = publishedLimits
-            ? publishedLimits.find(item => item.pluginId === binding.pluginId && item.deviceId === binding.deviceId)?.overcurrentAmperes
+            ? publishedLimits.find(item => item.pluginId === binding.pluginId && item.deviceId === binding.deviceId
+                && (item.connectorId ?? null) === binding.connectorId)?.overcurrentAmperes
             : !isWire || profile?.useWireViewOvercurrentFallback ? profile?.overcurrentAmperes : undefined;
-        const deviceLimit = isWire || !publishedLimits ? this.store.limit(binding.pluginId, binding.deviceId) : null;
-        const limit = isPsu ? null
-            : profileLimit === undefined ? deviceLimit
+        const deviceLimit = !isPsu && (isWire || !publishedLimits) ? this.store.limit(binding.pluginId, binding.deviceId) : null;
+        const limit = profileLimit === undefined ? deviceLimit
             : deviceLimit === null ? profileLimit : Math.min(profileLimit, deviceLimit);
         const cable = this.store.value(binding.pluginId, binding.deviceId, 'GpuConnector', 'PowerCapability', now, 1);
         const profileFallback = this.settings.enabled('overridePowerFallback') ? undefined : profile?.powerFallbackPerPin;
@@ -328,10 +331,8 @@ export class PanelPresenter {
             );
         }
 
-        data.limitLabel = isPsu
-            ? 'PSU-side current'
-            : limit === null
-              ? 'Protection limit unavailable'
+        data.limitLabel = limit === null
+              ? isPsu ? 'PSU-side current' : 'Protection limit unavailable'
               : `Headroom to ${this.format.value(limit, 'A')} ${limit === profileLimit ? 'profile' : isWire ? 'device' : 'service'} limit`;
         data.comparisonLabel = comparison
             ? `PSU C${connector} · current beneath P1-P6` +
@@ -382,7 +383,7 @@ export class PanelPresenter {
             };
         });
 
-        if (!this.settings.enabled(chartSettings.Spread) || isPsu) {
+        if (!this.settings.enabled(chartSettings.Spread)) {
             return;
         }
 

@@ -181,7 +181,7 @@ public sealed class DashboardViewModel : ObservableObject
 
         Raise(nameof(WarningSummary));
 
-        if (updateDetails && detailPanelId != MsiIdentity.Id)
+        if (updateDetails && (detailPanelId != MsiIdentity.Id || Panels.Any(panel => panel.IsMsi && panel.Msi.HideInactiveConnector)))
         {
             GpuStatus.Apply(snapshot, _configuration, preferences, now);
         }
@@ -333,6 +333,11 @@ public sealed class DashboardViewModel : ObservableObject
             panel.Enabled = settings.Enabled;
 
             panel.Configure(settings.StaleAfterMs, panel.IsAsus ? options?.WireOvercurrentAmperageThreshold ?? 9.2 : null);
+
+            if (panel.IsMsi)
+            {
+                panel.Msi.HideInactiveConnector = settings.Options?.Deserialize(ClientJsonContext.Default.MsiOptions)?.HideInactiveConnector == true;
+            }
         }
     }
 }

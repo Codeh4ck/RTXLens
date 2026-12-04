@@ -341,6 +341,11 @@ internal static class AvaloniaSettingsParityTests
             TestAssert.True(saveProfile.IsEnabled && saveProfile.Classes.Contains("unsaved-profile"), "Changing Enabled should start the cue.");
             enabled.IsChecked = true;
             TestAssert.True(!saveProfile.IsEnabled && !saveProfile.Classes.Contains("unsaved-profile"), "Reverting the edit should stop the cue.");
+            TestAssert.True(connector.Items.Contains("All connectors"), "Custom MSI profiles should offer both connectors.");
+            connector.SelectedItem = "All connectors";
+            Click("Save profile configuration");
+            PumpUntil(() => fixture.WarningProfiles.Single().ConnectorId is null && !saveProfile.IsEnabled);
+            TestAssert.Equal("All connectors", connector.SelectedItem as string);
             Capture(window, screenshots, "warning-profiles.png");
 
             window.Width = 720;

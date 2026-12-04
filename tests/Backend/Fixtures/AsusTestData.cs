@@ -24,7 +24,7 @@ internal static class AsusTestData
             Reading("GPU Memory Free", SensorType.SmallData, 16384),
             Reading("GPU Memory Used", SensorType.SmallData, 16384),
             Reading("GPU Memory", SensorType.Load, 50),
-            Reading("GPU Package", SensorType.Power, connectorPower + 20),
+            Reading("GPU Board", SensorType.Power, connectorPower + 20),
             Reading("12VHPWR Connector", SensorType.Power, connectorPower),
             Reading("12VHPWR Connector", SensorType.Current, 37.5f)
         };

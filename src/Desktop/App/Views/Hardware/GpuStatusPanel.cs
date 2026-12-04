@@ -16,7 +16,7 @@ namespace RTXLens.App.Views.Hardware;
 
 internal static class GpuStatusPanel
 {
-    public static SectionPanel Create(GpuStatusViewModel gpu, HardwarePanelViewModel? wireView, bool isDedicatedTab, bool captured = false)
+    public static SectionPanel Create(GpuStatusViewModel gpu, HardwarePanelViewModel? wireView, bool isDedicatedTab, bool captured = false, bool showPower = false)
     {
         var device = Caption();
         BindTo(device, TextBlock.TextProperty, gpu, nameof(gpu.DeviceText));
@@ -37,11 +37,9 @@ internal static class GpuStatusPanel
         {
             usage.IsVisible = IsReported(gpu.GpuUsageText);
             voltage.IsVisible = IsReported(gpu.CoreVoltageText);
-            clocks.IsVisible = IsReported(gpu.CoreClock.Value) || IsReported(gpu.MemoryClock.Value)
-                || gpu.HasCrossbarClock || gpu.HasSystemClock;
+            clocks.IsVisible = IsReported(gpu.CoreClock.Value) || IsReported(gpu.MemoryClock.Value) || gpu.HasCrossbarClock || gpu.HasSystemClock;
             vram.IsVisible = gpu.HasVramUsage;
-            temperatures.IsVisible = IsReported(gpu.CoreTemperature.Value) || IsReported(gpu.MemoryTemperature.Value)
-                || gpu.HasHotspotTemperature;
+            temperatures.IsVisible = IsReported(gpu.CoreTemperature.Value) || IsReported(gpu.MemoryTemperature.Value) || gpu.HasHotspotTemperature;
             fans.IsVisible = IsReported(gpu.Fan1.Value) || IsReported(gpu.Fan2.Value);
 
             if (IsReported(gpu.BoardPowerText))
@@ -57,6 +55,14 @@ internal static class GpuStatusPanel
             }
 
             return DashboardSection("GPU status", "vcore", readings);
+        }
+
+        if (showPower)
+        {
+            var label = new TextBlock { FontSize = 15, FontWeight = FontWeight.SemiBold };
+
+            BindTo(label, TextBlock.TextProperty, gpu, nameof(gpu.PowerLabel));
+            readings.Children.Insert(readings.Children.IndexOf(voltage), Inset(ReadingRow(label, Reading(gpu, nameof(gpu.PowerText))), 44));
         }
 
         if (wireView is not null)
