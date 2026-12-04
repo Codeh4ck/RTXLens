@@ -40,6 +40,22 @@ test('GPU status uses backend profile sources and does not fall back locally whe
     store.update(frame);
     assert.equal(presenter.present(binding, Date.parse(frame.timestamp)).summary[0].text, '-');
     assert.equal(presenter.present(binding, Date.parse(frame.timestamp) + 5001).summary[1].text, '-');
+
+    const board = parseSnapshot({
+        ...fixture(),
+        timestamp: frame.timestamp,
+        sensors: [{
+            ...power,
+            identity: { pluginId: binding.pluginId, deviceId: binding.deviceId, component: 'GpuBoard', metric: 'Power', channel: null, connectorId: null },
+            value: 380
+        }]
+    }).sensors[0];
+    store.update({ ...frame, sensors: [...frame.sensors, board] });
+    const fallback = presenter.present(binding, Date.parse(frame.timestamp)).summary;
+    assert.equal(fallback[0].label, 'Board Power');
+    assert.match(fallback[0].text, /380/);
+    assert.equal(fallback[2].text, '-');
+    assert.equal(presenter.present(binding, Date.parse(frame.timestamp) + 5001).summary[0].text, '-');
 });
 
 test('5080 profile scales an associated WireView chart and marks readings above 6 A', () => {

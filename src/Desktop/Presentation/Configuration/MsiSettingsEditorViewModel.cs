@@ -14,6 +14,8 @@ public sealed class MsiSettingsEditorViewModel : EditableObject
     private double _fanDuty;
     private double _responseDelay;
 
+    public bool HideInactiveConnector { get; set => Edit(ref field, value); }
+
     public ObservableCollection<MsiFanCurvePointViewModel> CurvePoints { get; } = [];
     public double ResponseDelaySeconds { get => _responseDelay; set => Edit(ref _responseDelay, value); }
     public bool CanAddCurvePoint => CurvePoints.Count < 6;
@@ -62,6 +64,7 @@ public sealed class MsiSettingsEditorViewModel : EditableObject
 
     public MsiSettingsEditorViewModel(MsiOptions options)
     {
+        HideInactiveConnector = options.HideInactiveConnector;
         _fanMode = (int)options.FanControl;
         _fanDuty = options.FanDutyPercent;
         _responseDelay = options.FanCurve.ResponseDelaySeconds;
@@ -115,6 +118,7 @@ public sealed class MsiSettingsEditorViewModel : EditableObject
         var options = new MsiOptions
         {
             DevicePath = SelectedDevice.Id,
+            HideInactiveConnector = HideInactiveConnector,
             FanControl = (MsiFanControl)FanModeIndex,
             FanDutyPercent = NumericInput.Integer(FanDutyPercent, "MSI fan duty"),
             FanCurve = BuildCurve()
@@ -204,6 +208,7 @@ public sealed class MsiSettingsEditorViewModel : EditableObject
     }
 
     public bool Matches(MsiOptions options) => SelectedDevice.Id == options.DevicePath
+                                               && HideInactiveConnector == options.HideInactiveConnector
                                                && FanModeIndex == (int)options.FanControl && Math.Abs(FanDutyPercent - options.FanDutyPercent) < 0.0001
                                                && double.IsFinite(ResponseDelaySeconds) && ResponseDelaySeconds == options.FanCurve.ResponseDelaySeconds
                                                && CurvePoints.Count == options.FanCurve.Points.Length

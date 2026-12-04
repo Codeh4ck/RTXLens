@@ -299,7 +299,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
 
         if (IsMsi)
         {
-            Msi.Update(readings, preferences, now, _staleAfterMs, updateDetails);
+            Msi.Update(readings, preferences, now, _staleAfterMs, updateDetails, snapshot.PinWarningLimits);
             return;
         }
 

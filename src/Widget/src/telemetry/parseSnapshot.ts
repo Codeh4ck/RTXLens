@@ -141,6 +141,7 @@ export function parseSnapshot(value: unknown): SensorSnapshot {
         || value.pinWarningLimits.some(limit => !isRecord(limit)
             || typeof limit.pluginId !== 'string'
             || typeof limit.deviceId !== 'string'
+            || !(limit.connectorId == null || typeof limit.connectorId === 'string')
             || typeof limit.overcurrentAmperes !== 'number'
             || !Number.isFinite(limit.overcurrentAmperes)
             || limit.overcurrentAmperes <= 0)

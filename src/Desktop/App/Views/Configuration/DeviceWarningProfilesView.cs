@@ -26,6 +26,8 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
         _source.SelectedIndex >= 0 && _source.SelectedIndex < _sources.Length ? _sources[_source.SelectedIndex] : null;
 
     private PinProfileSupport? SelectedSupport => SelectedSource?.Value.PinProfiles;
+    private bool CanSelectAllConnectors => SelectedSupport is { Connectors.Length: > 0 } support
+        && (support.SupportsAllConnectors || _draft is { } draft && draft.Id == support.DefaultProfile?.Id);
 
     private readonly ComboBox _profiles = new()
     {
@@ -92,7 +94,14 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
                     return;
                 }
 
-                var draft = new DeviceWarningProfile { PluginId = source, Id = Guid.NewGuid().ToString("N"), Name = name };
+                var connector = _sources.FirstOrDefault(item => item.Key == source).Value?.PinProfiles?.Connectors.FirstOrDefault();
+                var draft = new DeviceWarningProfile
+                {
+                    PluginId = source,
+                    Id = Guid.NewGuid().ToString("N"),
+                    Name = name,
+                    ConnectorId = connector
+                };
                 _profiles.ItemsSource = _catalog!.Profiles.Append(draft).Select(profile => new ProfileOption(profile)).ToArray();
                 _profiles.SelectedIndex = _profiles.ItemCount - 1;
                 Report(null);
@@ -339,7 +348,7 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
         _profiles.ItemsSource = options;
         _profiles.SelectedItem = selected;
         _loading = false;
-        
+
         ShowDraft(selected?.Profile);
         Report(null);
     }
@@ -406,7 +415,7 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
         try
         {
             PopulateDevices(saved?.DeviceId);
-            PopulateConnectors(saved?.ConnectorId);
+            PopulateConnectors(saved is null ? SelectedSupport?.Connectors.FirstOrDefault() : saved.ConnectorId);
             PopulatePowerTargets(saved?.PowerReduction);
             if (_useDefaults.IsChecked == true)
             {
@@ -458,8 +467,15 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
     private void PopulateConnectors(string? selected)
     {
         var connectors = SelectedSupport?.Connectors ?? [];
-        _connector.ItemsSource = connectors.Select(id => $"Connector {id}").ToArray();
-        _connector.SelectedIndex = connectors.Length == 0 ? -1 : Math.Max(0, Array.IndexOf(connectors, selected));
+        var choices = connectors.Select(id => $"Connector {id}");
+
+        _connector.ItemsSource = (CanSelectAllConnectors && connectors.Length > 0 ? choices.Prepend("All connectors") : choices).ToArray();
+
+        _connector.SelectedIndex = connectors.Length == 0
+            ? -1
+            : CanSelectAllConnectors
+                ? Array.IndexOf(connectors, selected) + 1
+                : Math.Max(0, Array.IndexOf(connectors, selected));
     }
 
     private void PopulateDevices(string? selectedId)
@@ -502,7 +518,7 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
         {
             PluginId = pluginId,
             DeviceId = string.IsNullOrEmpty(device) ? null : device,
-            ConnectorId = SelectedSupport?.Connectors.ElementAtOrDefault(_connector.SelectedIndex),
+            ConnectorId = SelectedSupport?.Connectors.ElementAtOrDefault(_connector.SelectedIndex - (CanSelectAllConnectors ? 1 : 0)),
             Enabled = _enabled.IsChecked == true,
             Limits = limits,
             NotificationPolicy = _overridePolicy.IsChecked == true ? _policy.Build() : null,

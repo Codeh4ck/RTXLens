@@ -76,7 +76,7 @@ export function ConnectorSummary({ readings }: { readings: SensorReading[] }) {
   </>;
 }
 
-export function GpuOverview({ rows, readings, connectorPower }: { rows: Row[]; readings: SensorReading[]; connectorPower?: SensorReading }) {
+export function GpuOverview({ rows, readings, power }: { rows: Row[]; readings: SensorReading[]; power?: SensorReading }) {
   const local = useThemeStyles(styles);
   const colors = useColors();
   const { formatReading } = useContext(ReadingFormatContext);
@@ -90,7 +90,7 @@ export function GpuOverview({ rows, readings, connectorPower }: { rows: Row[]; r
   const memoryValue = used != null && memory ? memory.value ?? formatReading(memory.reading) : undefined;
   const electrical: Row[] = [];
 
-  if (connectorPower) electrical.push({ reading: connectorPower, label: 'Connector power' });
+  if (power) electrical.push({ reading: power, label: power.identity.component === 'GpuBoard' ? 'Board Power' : 'Connector power' });
   if (voltage) electrical.push(voltage);
 
   const percent = usage?.reading.quality === 'Valid' ? usage.reading.value : null;

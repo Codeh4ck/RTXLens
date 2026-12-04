@@ -55,12 +55,12 @@ function DemoScreens({ active, exit, appearance, saveAppearance }: {
   let content;
   switch (tab) {
     case 'home':
-      content = <Home demo frame={frame} live remote={false} panels={display.homePanels} layoutEnabled initiallyEditing={editing}
+      content = <Home demo frame={frame} live remote={false} panels={display.homePanels} showPinHeadroom={display.showPinHeadroom} layoutEnabled initiallyEditing={editing}
         onEditingChange={setEditing} saveLayout={async homePanels => setDisplay(previous => ({ ...previous, homePanels }))}
         onNavigate={setTab} />;
       break;
     case 'power':
-      content = <Power frame={frame} live hideIdleMsiConnectors={display.hideIdleMsiConnectors} />;
+      content = <Power frame={frame} live hideIdleMsiConnectors={display.hideIdleMsiConnectors} showPinHeadroom={display.showPinHeadroom} />;
       break;
     case 'gpu':
       content = <Gpu frame={frame} live />;

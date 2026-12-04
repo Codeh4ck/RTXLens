@@ -6,5 +6,10 @@ public sealed record WarningObservation(string PluginId, string DeviceId, string
     public string? ConnectorId { get; init; }
     public WarningThreshold? Threshold { get; init; }
 
-    public string Id => PluginId + "/" + Uri.EscapeDataString(DeviceId) + "/" + TypeId + (ProfileId is null ? "" : "/" + Uri.EscapeDataString(ProfileId));
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IncludeConnectorInId { get; init; }
+
+    public string Id => PluginId + "/" + Uri.EscapeDataString(DeviceId) + "/" + TypeId
+        + (ProfileId is null ? "" : "/" + Uri.EscapeDataString(ProfileId))
+        + (IncludeConnectorInId && ConnectorId != null ? "/" + Uri.EscapeDataString(ConnectorId) : "");
 }

@@ -10,6 +10,31 @@ export async function verifyBars(page, base, properties, setFrame, output) {
     const height = () => fill.evaluate(element => ({ actual: element.getBoundingClientRect().height / element.parentElement.getBoundingClientRect().height * 100,
         target: parseFloat(element.style.getPropertyValue('--fill')), duration: getComputedStyle(element).transitionDuration }));
     try {
+        await properties({ ...base, panel1: 'msiConnector1', panel2: 'msiConnector2', showPeak: false, precision: '2' });
+        const firstHeadroom = page.locator('#panel1 .headroom').first();
+        const secondHeadroom = page.locator('#panel2 .headroom').first();
+        assert.equal(await firstHeadroom.isVisible(), false, 'MSI headroom needs a limit for the connector');
+        assert.equal(await page.locator('#panel1 .spread-badge').isVisible(), true, 'MSI spread is shown independently of peak hold');
+        assert.match(await page.locator('#panel1 .spread-value').innerText(), /0\.37/);
+        assert.equal(await page.locator('#panel1 .highest-pin').innerText(), 'P2');
+        assert.equal(await page.locator('#panel1 .lowest-pin').innerText(), 'P1');
+
+        const msiLimits = [6, 8].map((overcurrentAmperes, index) => ({
+            pluginId: 'msi-psu', deviceId: 'hid#vid_0db0&pid_808c#fixture', connectorId: String(index + 1), overcurrentAmperes
+        }));
+        setFrame(frame => ({ ...frame, pinWarningLimits: msiLimits }));
+        await secondHeadroom.waitFor({ state: 'visible' });
+        assert.match(await firstHeadroom.innerText(), /\+0\.21/);
+        assert.match(await secondHeadroom.innerText(), /\+8\.00/);
+        assert.equal(await page.locator('#panel1 .pin').nth(1).getAttribute('data-negative'), 'true');
+
+        setFrame(frame => ({ ...frame, pinWarningLimits: [msiLimits[0]] }));
+        await secondHeadroom.waitFor({ state: 'hidden' });
+        assert.equal(await firstHeadroom.isVisible(), true);
+        await properties({ ...base, panel1: 'msiConnector1', showHeadroom: false, showSpread: false, showPeak: false });
+        assert.equal(await firstHeadroom.count(), 0);
+        assert.equal(await page.locator('#panel1 .spread-badge').count(), 0);
+
         setFrame(current(.4));
         for (const [precision, expected] of [['0', '0'], ['1', '0.4'], ['2', '0.40'], [2, '0.40']]) {
             await properties({ ...base, precision, panel3: 'msiConnector1' });

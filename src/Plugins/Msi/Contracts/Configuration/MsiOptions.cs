@@ -17,6 +17,7 @@ public sealed record MsiOptions
     }
 
     public string? DevicePath { get; init; }
+    public bool HideInactiveConnector { get; init; }
     public MsiFanControl FanControl { get; init; } = MsiFanControl.Unmanaged;
     public int FanDutyPercent { get; init; } = 50;
 

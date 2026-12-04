@@ -327,7 +327,7 @@ try {
     }));
     assert.ok(chart.bar>330,`Chart should use the available height with larger pin values: ${JSON.stringify(chart)}`);
     await page.screenshot({path:join(output,'XL-H-simplified.png')});
-    await properties({...base,panel1:'msiConnector1',showPeak:false});
+    await properties({...base,panel1:'msiConnector1',showPeak:false,showSpread:false});
     assert.equal(await page.locator('#panel1 .headroom').first().isVisible(),false);
     assert.equal(await page.locator('#panel1 .chart-caption').isVisible(),false);
     assert.ok(await page.locator('#panel1 .pin-track').first().evaluate(element=>element.clientHeight)>320);

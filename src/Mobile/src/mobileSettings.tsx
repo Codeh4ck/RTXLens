@@ -362,6 +362,14 @@ export function DisplaySettings({ value, busy, save }: {
         </View>
         <Text style={styles.caption}>{number(17500, 0, value.useGrouping)} MHz</Text>
       </Card>
+      <Card title="Pin charts" icon="activity">
+        <View style={styles.row}>
+          <Text style={[styles.text, { flex: 1 }]}>Show current headroom</Text>
+          <Switch accessibilityLabel="Show current headroom" value={value.showPinHeadroom} disabled={busy}
+            trackColor={{ true: colors.accentSurface, false: colors.line }}
+            onValueChange={showPinHeadroom => void change({ ...value, showPinHeadroom })} />
+        </View>
+      </Card>
       <Card title="MSI PSU" icon="power">
         <View style={styles.row}>
           <Text style={[styles.text, { flex: 1 }]}>Hide connectors with zero current</Text>

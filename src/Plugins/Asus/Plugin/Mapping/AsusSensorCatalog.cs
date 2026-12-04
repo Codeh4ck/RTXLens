@@ -27,7 +27,7 @@ public static class AsusSensorCatalog
             new("GPU Memory Free", SensorType.SmallData, "VRAM Free", SensorComponent.GpuMemory, SensorMetric.MemoryFree),
             new("GPU Memory Used", SensorType.SmallData, "VRAM Used", SensorComponent.GpuMemory, SensorMetric.MemoryUsed),
             new("GPU Memory", SensorType.Load, "VRAM Usage", SensorComponent.GpuMemory, SensorMetric.Utilization),
-            new("GPU Package", SensorType.Power, "GPU Power Draw", SensorComponent.GpuBoard, SensorMetric.Power),
+            new("GPU Board", SensorType.Power, "GPU Board Power", SensorComponent.GpuBoard, SensorMetric.Power),
             new("12VHPWR Connector", SensorType.Power, "Total Power", SensorComponent.GpuConnector, SensorMetric.Power, 1),
             new("12VHPWR Connector", SensorType.Current, "Total Current", SensorComponent.GpuConnector, SensorMetric.Current, 1)
         };

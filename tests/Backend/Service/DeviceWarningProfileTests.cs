@@ -37,10 +37,12 @@ internal static class DeviceWarningProfileTests
         await runner.RunAsync(PreservesLegacyProfileDefaultsAsync);
         await runner.RunAsync(DiscoversAnUnfamiliarPinSourceAsync);
         runner.Run(ProfilesUseIndependentSourcesAndReminderPolicies);
+        runner.Run(MsiDefaultTracksBothConnectorsAndYieldsToCustomLimits);
         runner.Run(Uses5080ActivationAndRequiresFreshSustainedSamples);
         runner.Run(ShutdownRequiresContinuousWarningAndSurvivesReboot);
         runner.Run(RetriesReasonPersistenceAndHonorsCommandOutcome);
         await runner.RunAsync(PersistsProfilesThroughLocalDesktopApiAsync);
+        runner.Run(MsiCustomProfileMonitorsBothConnectorsIndependently);
     }
 
     private static void LoadsLegacyAndUnavailableSourcesFromDisk()
@@ -65,7 +67,15 @@ internal static class DeviceWarningProfileTests
             TestAssert.Equal(Astral with { Enabled = false }, saved.Single(profile => profile.Id == "automatic-astral"));
             TestAssert.Equal("uninstalled-device", saved.Single(profile => profile.Id == missingId).PluginId);
             store.Save(Msi);
-            TestAssert.Equal(3, Open().Catalog(null, Configuration()).Profiles.Length);
+            var reopened = Open();
+            TestAssert.Equal(3, reopened.Catalog(null, Configuration()).Profiles.Length);
+            reopened.Evaluate(Frame(0, 0, 0, 0), _ => { });
+            var msi = reopened.Catalog(null, Configuration()).Profiles.Single(profile => profile.Id == "automatic-msi");
+            TestAssert.True(msi.Enabled, "The default is enabled when the PSU is reporting.");
+            reopened.Delete(msi.Id);
+            var afterDelete = Open();
+            afterDelete.Evaluate(Frame(0, 0, 0, 0), _ => { });
+            TestAssert.False(afterDelete.Catalog(null, Configuration()).Profiles.Any(profile => profile.Id == msi.Id), "A removed default stays removed after restart.");
         }
         finally
         {
@@ -188,11 +198,67 @@ internal static class DeviceWarningProfileTests
             var snapshot = Frame(seconds, astral, psu, wire);
             var result = evaluator.Evaluate(snapshot, configuration, profiles, SettingsProfile.Rtx5080);
 
-            TestAssert.Equal(2, result.Snapshot.PinWarningLimits!.Length);
+            TestAssert.Equal(3, result.Snapshot.PinWarningLimits!.Length);
             TestAssert.Equal(6d, result.Snapshot.PinWarningLimits[0].OvercurrentAmperes);
             return warnings.Evaluate(result.Snapshot, configuration, snapshot.Timestamp, result.Warnings,
                 observation => TestHardwareCatalog.Installed.UsePluginWarning(observation.PluginId, observation.TypeId));
         }
+    }
+
+    private static void MsiDefaultTracksBothConnectorsAndYieldsToCustomLimits()
+    {
+        var evaluator = new DeviceWarningEvaluator(TestHardwareCatalog.Installed.Find);
+        var automatic = TestHardwareCatalog.Installed.Find("msi-psu")!.PinProfiles!.DefaultProfile!;
+        var configuration = Configuration();
+        var profile = SettingsProfile.Rtx5080;
+
+        Evaluate(0, automatic);
+        var result = Evaluate(3, automatic);
+        var warnings = result.Warnings.Where(item => item.Observation.Active).Select(item => item.Observation).ToArray();
+        TestAssert.Equal(2, warnings.Length);
+        TestAssert.Equal(2, warnings.Select(warning => warning.Id).Distinct().Count());
+        TestAssert.True(warnings.All(warning => warning.ProfileId == automatic.Id), "Both warnings belong to the same default profile.");
+
+        var custom = Msi with { Limits = ConnectorWarningLimits.From(profile) with { OvercurrentAmperes = 8 } };
+        result = Evaluate(4, automatic, custom);
+        TestAssert.Equal(6d, result.Snapshot.PinWarningLimits!.Single(limit => limit.ConnectorId == "1").OvercurrentAmperes);
+        TestAssert.Equal(8d, result.Snapshot.PinWarningLimits!.Single(limit => limit.ConnectorId == "2").OvercurrentAmperes);
+        TestAssert.True(result.Warnings.All(warning => warning.Observation.ConnectorId != "2" || warning.Observation.ProfileId == custom.Id), "The custom profile replaces the default for connector 2.");
+
+        var offline = Frame(5, 0, 7, 0);
+        offline = offline with { Plugins = [.. offline.Plugins.Where(plugin => plugin.PluginId != "msi-psu")] };
+        result = evaluator.Evaluate(offline, configuration, [automatic], profile);
+        TestAssert.Equal(0, result.Snapshot.PinWarningLimits!.Length);
+        TestAssert.False(result.Warnings.Any(warning => warning.Observation.Active), "Stale readings cannot produce active warnings.");
+
+        DeviceWarningEvaluation Evaluate(int seconds, params DeviceWarningProfile[] profiles)
+            => evaluator.Evaluate(Frame(seconds, 0, 7, 0), configuration, profiles, profile);
+    }
+
+    private static void MsiCustomProfileMonitorsBothConnectorsIndependently()
+    {
+        var evaluator = new DeviceWarningEvaluator(TestHardwareCatalog.Installed.Find);
+        var configuration = Configuration();
+        var gpu = SettingsProfile.Rtx5080;
+        var both = Msi with { ConnectorId = null, Limits = ConnectorWarningLimits.From(gpu) with { OvercurrentAmperes = 7 } };
+        var defaultProfile = TestHardwareCatalog.Installed.Find("msi-psu")!.PinProfiles!.DefaultProfile!;
+
+        Evaluate(0, 7.5, defaultProfile, both);
+        var result = Evaluate(3, 7.5, defaultProfile, both);
+        var warnings = result.Warnings.Where(item => item.Observation.Active).Select(item => item.Observation).ToArray();
+        TestAssert.Equal(2, warnings.Length);
+        TestAssert.Equal(2, warnings.Select(warning => warning.Id).Distinct().Count());
+        TestAssert.True(result.Warnings.All(warning => warning.Observation.ProfileId == both.Id), "The all-connectors profile takes precedence on both connectors.");
+        TestAssert.Equal(2, result.Snapshot.PinWarningLimits!.Length);
+        TestAssert.True(result.Snapshot.PinWarningLimits.All(limit => limit.OvercurrentAmperes == 7), "Both connectors publish the custom limit.");
+
+        result = Evaluate(4, 1, both);
+        var remaining = result.Warnings.Single(item => item.Observation.Active).Observation;
+        TestAssert.Equal("1", remaining.ConnectorId);
+        TestAssert.Equal(warnings.Single(warning => warning.ConnectorId == "1").Id, remaining.Id);
+
+        DeviceWarningEvaluation Evaluate(int seconds, double connector2, params DeviceWarningProfile[] profiles)
+            => evaluator.Evaluate(Frame(seconds, 0, connector2, 0), configuration, profiles, gpu);
     }
 
     private static void Uses5080ActivationAndRequiresFreshSustainedSamples()
@@ -330,6 +396,11 @@ internal static class DeviceWarningProfileTests
         var saved = await api.GetDeviceWarningProfilesAsync(token);
         TestAssert.Equal(Msi, saved.Profiles.Single(profile => profile.Id == Msi.Id));
         TestAssert.Equal(2, saved.Profiles.Count(profile => profile.Enabled));
+
+        var both = Msi with { ConnectorId = null };
+        await api.SaveDeviceWarningProfileAsync(both, token);
+        saved = await api.GetDeviceWarningProfilesAsync(token);
+        TestAssert.Equal(both, saved.Profiles.Single(profile => profile.Id == both.Id));
 
         using var crossOrigin = new HttpRequestMessage(HttpMethod.Delete, $"warning-profiles/{Msi.Id}");
         crossOrigin.Headers.Add("Origin", "https://example.com");

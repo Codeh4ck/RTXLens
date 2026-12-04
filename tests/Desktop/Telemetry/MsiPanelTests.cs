@@ -5,6 +5,7 @@ using RTXLens.Contracts.Discovery;
 using RTXLens.Contracts.Enums;
 using RTXLens.Contracts.Health;
 using RTXLens.Contracts.Sensors;
+using RTXLens.Contracts.Warnings;
 using RTXLens.Plugins.Msi.Contracts.Configuration;
 using RTXLens.Presentation.Configuration;
 using RTXLens.Presentation.Settings;
@@ -44,7 +45,16 @@ internal static class MsiPanelTests
         TestAssert.Equal<double?>(0, panel.Msi.Connectors[1].Pins[0].Current);
         TestAssert.Equal("A", panel.Msi.Connectors[0].Pins[0].Unit);
         TestAssert.False(panel.Msi.Connectors[0].Pins[0].ShowHeadroom, "No unverified protection headroom should be displayed.");
+        panel.Msi.HideInactiveConnector = true;
+        panel.Apply(frame with
+        {
+            PinWarningLimits = [new PinWarningLimit("msi-psu", "psu", 6) { ConnectorId = "1" }]
+        }, new AppPreferences(), now);
+        TestAssert.Equal("1", panel.Msi.SingleActiveConnector);
+        TestAssert.True(panel.Msi.Connectors[0].Pins[0].ShowHeadroom, "Headroom uses the published limit for connector 1.");
+        TestAssert.False(panel.Msi.Connectors[1].Pins[0].ShowHeadroom, "Connector 2 has no published limit.");
         panel.MarkDisconnected(new AppPreferences());
+        TestAssert.Equal(null, panel.Msi.SingleActiveConnector);
         TestAssert.True(panel.Msi.Connectors.All(connector => connector.Pins.All(pin => pin.Current is null)), "Disconnect must clear both connectors.");
     }
 

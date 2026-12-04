@@ -17,6 +17,7 @@ public static class GenericNvidiaSnapshotMapper
                 Add(SensorComponent.GpuMemoryChip, SensorMetric.Temperature, sensor.Value, sensor.Index);
                 continue;
             }
+
             var definition = (sensor.Name, sensor.Type) switch
             {
                 ("GPU Core", SensorType.Clock) => (SensorComponent.GpuCore, SensorMetric.Clock),
@@ -25,6 +26,7 @@ public static class GenericNvidiaSnapshotMapper
                 ("GPU Memory Junction", SensorType.Temperature) => (SensorComponent.GpuMemory, SensorMetric.Temperature),
                 ("GPU Hot Spot", SensorType.Temperature) => (SensorComponent.GpuHotspot, SensorMetric.Temperature),
                 ("GPU Core Voltage", SensorType.Voltage) => (SensorComponent.GpuCore, SensorMetric.Voltage),
+                ("GPU Board", SensorType.Power) => (SensorComponent.GpuBoard, SensorMetric.Power),
                 ("GPU Core", SensorType.Load) => (SensorComponent.GpuCore, SensorMetric.Utilization),
                 ("GPU Memory", SensorType.Load) => (SensorComponent.GpuMemory, SensorMetric.Utilization),
                 ("GPU Memory Used", SensorType.SmallData) => (SensorComponent.GpuMemory, SensorMetric.MemoryUsed),

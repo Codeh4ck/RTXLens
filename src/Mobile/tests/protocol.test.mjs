@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { decodeFrame, decodePairingCode, decodeSavedComputer, requestPairing } from '../src/protocol.ts';
-import { number, boostLimitRows, gpuConnectorPower, gpuDeviceGroups, gpuStatusRows, groupMetrics, hardwareTabGroups, metricLabel, formatReading, pinCurrentSummary, pinPanelSources, powerConnectorGroups, wireViewFaults } from '../src/metrics.ts';
+import { number, boostLimitRows, gpuConnectorPower, gpuDeviceGroups, gpuStatusRows, groupMetrics, hardwareTabGroups, metricLabel, formatReading, pinCurrentSummary, pinPanelSources, pinWarningLimit, powerConnectorGroups, wireViewFaults } from '../src/metrics.ts';
 import { destinations, localProbeTimeout, localSwitchAddress, retryDelay, selectConnectionIssue, sessionResult } from '../src/connection.ts';
 import { decodeIncident, decodeIncidentPage, warningNotificationIncident } from '../src/incidentProtocol.ts';
 import {
@@ -222,11 +222,16 @@ test('keeps default Home cards and restores custom selections including an empty
   assert.deepEqual(decodeDisplayPreferences('{"layoutVersion":2,"homePanels":[]}').homePanels, []);
   assert.deepEqual(decodeDisplayPreferences('{}'), defaultDisplayPreferences);
   assert.deepEqual(decodeDisplayPreferences('{"visibleHomeCards":[],"hideIdleMsiConnectors":true}'), {
-    homePanels: [{ kind: 'metric', id: 'status' }], hideIdleMsiConnectors: true, useGrouping: false,
+    homePanels: [{ kind: 'metric', id: 'status' }], hideIdleMsiConnectors: true, useGrouping: false, showPinHeadroom: true,
   });
   assert.deepEqual(decodeDisplayPreferences('{"visibleHomeCards":["activeWarnings","coreTemperature","missing","activeWarnings"]}'), {
-    homePanels: [{ kind: 'metric', id: 'status' }, { kind: 'metric', id: 'coreTemperature' }, { kind: 'metric', id: 'activeWarnings' }], hideIdleMsiConnectors: false, useGrouping: false,
+    homePanels: [{ kind: 'metric', id: 'status' }, { kind: 'metric', id: 'coreTemperature' }, { kind: 'metric', id: 'activeWarnings' }], hideIdleMsiConnectors: false, useGrouping: false, showPinHeadroom: true,
   });
+});
+
+test('restores the saved pin headroom preference and defaults existing installations to on', () => {
+  assert.equal(decodeDisplayPreferences('{}').showPinHeadroom, true);
+  assert.equal(decodeDisplayPreferences('{"showPinHeadroom":false}').showPinHeadroom, false);
 });
 
 test('restores reordered metric and pin panels even when the pin source is unavailable', () => {
@@ -419,6 +424,25 @@ test('round-trips custom colors through the picker including grayscale and red a
   }
   assert.equal(hsvToHex({ hue: 0, saturation: 1, brightness: 1 }), '#FF0000');
   assert.equal(hsvToHex({ hue: 360, saturation: 1, brightness: 1 }), '#FF0000');
+});
+
+test('uses the service pin limit for the exact plugin, device, and connector', () => {
+  const msi = { pluginId: 'msi-psu', deviceId: 'psu1' };
+  const wireView = { pluginId: 'wireview-pro2', deviceId: 'wire1' };
+  const frame = decodeFrame(JSON.stringify({
+    schemaVersion: 1, sequence: 1, timestamp: new Date().toISOString(), sensors: [],
+    pinWarningLimits: [
+      { ...msi, connectorId: '2', overcurrentAmperes: 8 },
+      { ...msi, connectorId: '1', overcurrentAmperes: 6 },
+      { ...wireView, overcurrentAmperes: 9.2 },
+    ],
+  }));
+
+  assert.equal(pinWarningLimit(frame.pinLimits, { ...msi, connectorId: '1' }), 6);
+  assert.equal(pinWarningLimit(frame.pinLimits, { ...msi, connectorId: '2' }), 8);
+  assert.equal(pinWarningLimit(frame.pinLimits, { ...msi, connectorId: '3' }), undefined);
+  assert.equal(pinWarningLimit(frame.pinLimits, { ...msi, deviceId: 'psu2', connectorId: '1' }), undefined);
+  assert.equal(pinWarningLimit(frame.pinLimits, { ...wireView, connectorId: null }), 9.2);
 });
 
 test('uses valid pin currents for the spread and reports their channels', () => {
