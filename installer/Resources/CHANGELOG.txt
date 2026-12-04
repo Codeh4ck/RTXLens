@@ -1,3 +1,9 @@
+1.2.3 - MSI PSU monitoring and GPU board power
+- Show NVIDIA Board Power in desktop GPU Status and the iCUE widget when connector power is unavailable.
+- Add a default MSI PSU warning profile when a supported PSU reports data. Custom profiles can cover either connector or both, with independent warnings for each connector.
+- Show per-pin current headroom on MSI charts using each connector's warning limit. The widget also shows the current spread and highest and lowest pins.
+- Add an option to hide an inactive MSI connector and display GPU Status beside the active connector.
+
 1.2.2 - Warning history and GPU protection
 - The desktop Warnings tab shows active warnings and searchable history, with captured pin readings, warning thresholds, and GPU statistics.
 - Clear completed warning records from the Warning History toolbar on the desktop. The change is reflected on paired phones.
