@@ -886,6 +886,15 @@ internal static class AvaloniaDashboardTests
             TestAssert.Equal(WindowState.Normal, window.WindowState);
             Dispatcher.UIThread.RunJobs();
 
+            var fpsBadge = window.FindControl<Border>("ForegroundFrameRateBadge")!;
+            TestAssert.True(fpsBadge.IsVisible, "The FPS badge is visible by default.");
+            shell.SetPreferences(shell.Preferences with { ShowFpsCounter = false });
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.False(fpsBadge.IsVisible, "Applying the FPS preference should hide the badge.");
+            shell.SetPreferences(shell.Preferences with { ShowFpsCounter = true });
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.True(fpsBadge.IsVisible, "The badge should reappear when FPS is re-enabled.");
+
             var astralCards = Sections();
             var pins = astralCards.Single(panel => Equals(panel.Header, "Pin distribution"));
             var status = astralCards.Single(panel => Equals(panel.Header, "GPU status"));

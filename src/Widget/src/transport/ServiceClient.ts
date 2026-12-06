@@ -28,6 +28,9 @@ export class ServiceClient {
     private limitAttemptRevision = -1;
     private limitBusy = false;
     private port = 0;
+    private fpsRequest: AbortController | null = null;
+    private fpsPollAt = 0;
+    frameRate: { value: number; isDisplayRefreshRate: boolean } | null = null;
 
     private readonly profilesChanged?: (profiles: WidgetProfiles, preview: WidgetWarningPreview | null) => void;
 
@@ -60,6 +63,7 @@ export class ServiceClient {
     }
 
     stop(): void {
+        this.stopFrameRate();
         this.generation++;
         this.clearFrameCheck();
         this.controller.abort();
@@ -82,11 +86,60 @@ export class ServiceClient {
     setSuspended(suspended: boolean): void {
         if (this.suspended === suspended) return;
         this.suspended = suspended;
+        if (suspended) this.stopFrameRate();
         this.clearFrameCheck();
         if (!suspended && this.socket) {
             this.lastProgressAt = performance.now();
             this.scheduleFrameCheck();
         }
+    }
+
+    updateFrameRate(visible: boolean, now: number): number {
+        if (!visible || !this.api || this.suspended || this.store.connection !== 'live') {
+            this.stopFrameRate();
+            return Infinity;
+        }
+
+        if (!this.fpsRequest && now >= this.fpsPollAt) {
+            void this.requestFrameRate(this.api);
+        }
+
+        return this.fpsRequest ? Infinity : this.fpsPollAt;
+    }
+
+    private async requestFrameRate(api: ReadOnlyApi): Promise<void> {
+        const request = new AbortController();
+        this.fpsRequest = request;
+        let reading: ServiceClient['frameRate'] = null;
+        let delay = 1000;
+
+        try {
+            const result = await api.get(serviceRoutes.WidgetFrameRate, request.signal);
+            if (result && typeof result === 'object' && 'value' in result && typeof result.value === 'number' &&
+                Number.isFinite(result.value) && result.value > 0) {
+                reading = {
+                    value: result.value,
+                    isDisplayRefreshRate: 'isDisplayRefreshRate' in result && result.isDisplayRefreshRate === true
+                };
+            }
+        } catch {
+            // Older services may omit this optional endpoint.
+            delay = 4000;
+        }
+
+        if (this.fpsRequest === request) {
+            this.frameRate = reading;
+            this.fpsPollAt = Date.now() + delay;
+            this.fpsRequest = null;
+            this.changed();
+        }
+    }
+
+    private stopFrameRate(): void {
+        this.fpsRequest?.abort();
+        this.fpsRequest = null;
+        this.frameRate = null;
+        this.fpsPollAt = 0;
     }
 
     private clearFrameCheck(): void {

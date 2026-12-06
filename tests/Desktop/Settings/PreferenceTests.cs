@@ -89,10 +89,17 @@ internal static class PreferenceTests
         try
         {
             var store = new PreferencesStore(path);
+            TestAssert.True(store.Load().ShowFpsCounter, "Fresh preferences should enable the FPS counter.");
             var value = new AppPreferences { Theme = AppTheme.Light, StartMinimized = true, ShowWireViewPsuCurrent = true,
-                WireViewPsuConnector = 2, ShowAsusPsuCurrent = true, AsusPsuConnector = 1, ShowInternalClocksOnGpuStatusPanels = true };
+                WireViewPsuConnector = 2, ShowAsusPsuCurrent = true, AsusPsuConnector = 1, ShowInternalClocksOnGpuStatusPanels = true, ShowFpsCounter = false };
             await store.SaveAsync(value);
             TestAssert.Equal(value, store.Load());
+
+            var legacy = JsonNode.Parse(await File.ReadAllTextAsync(path))!.AsObject();
+            legacy.Remove("showFpsCounter");
+            await File.WriteAllTextAsync(path, legacy.ToJsonString());
+            TestAssert.True(store.Load().ShowFpsCounter, "Preferences from earlier versions should enable the FPS counter.");
+
             await File.WriteAllTextAsync(path, "null");
             TestAssert.Equal(new AppPreferences(), store.Load());
             TestAssert.True(store.LastError is not null, "Null preferences must be reported.");

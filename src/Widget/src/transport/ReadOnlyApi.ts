@@ -1,5 +1,8 @@
 import { serviceRoutes } from './serviceRoutes.ts';
-const paths = new Set<string>([serviceRoutes.Health, serviceRoutes.Plugins, serviceRoutes.Configuration, serviceRoutes.WireViewConfiguration]);
+const paths = new Set<string>([
+    serviceRoutes.Health, serviceRoutes.Plugins, serviceRoutes.Configuration,
+    serviceRoutes.WireViewConfiguration, serviceRoutes.WidgetFrameRate
+]);
 
 export class ReadOnlyApi {
     readonly baseUrl: string;

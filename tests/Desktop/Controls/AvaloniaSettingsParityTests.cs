@@ -102,6 +102,9 @@ internal static class AvaloniaSettingsParityTests
             PumpUntil(() => appearance.Primary == ultraviolet.Light.Primary);
             colorMode.SelectedItem = "Dark";
 
+            TestAssert.True(shell.Preferences.ShowFpsCounter, "The FPS counter setting defaults to on.");
+            SetToggle("Show FPS counter", false);
+
             var newColor = Colors.Orange;
             scale.SetCurrentValue(NumericUpDown.ValueProperty, 1.2m);
             primary.Color = newColor;
@@ -123,6 +126,7 @@ internal static class AvaloniaSettingsParityTests
             TestAssert.Equal(ultraviolet.Light.Primary, appearance.Primary);
             TestAssert.Equal(1d, store.Load().TextScale);
             TestAssert.False(shell.Preferences.CloseToTray, "Desktop behavior should remain unchanged before Apply.");
+            TestAssert.True(shell.Preferences.ShowFpsCounter, "FPS visibility should remain enabled until Apply succeeds.");
 
             address.Text = "http://localhost:5000";
             var previousApi = shell.Api;
@@ -133,6 +137,7 @@ internal static class AvaloniaSettingsParityTests
             TestAssert.Equal(1.2, store.Load().TextScale);
             TestAssert.Equal(14 * 1.2, (double)Application.Current!.Resources["DesktopFontSize"]!);
             TestAssert.True(store.Load().CloseToTray, "Desktop behavior should persist after Apply.");
+            TestAssert.False(store.Load().ShowFpsCounter, "The FPS counter setting should persist after Apply.");
 
             OpenTab("Appearance", settingsTabs);
             scale.SetCurrentValue(NumericUpDown.ValueProperty, 1m);
@@ -200,11 +205,16 @@ internal static class AvaloniaSettingsParityTests
             var panelOne = panels.Single(panel => Equals(panel.Header, "Panel 1"));
             var sourcePicker = panelOne.GetVisualDescendants().OfType<ComboBox>().Single();
             var hero = panelOne.GetVisualDescendants().OfType<ToggleSwitch>().Single();
+            var titleInput = panelOne.GetVisualDescendants().OfType<TextBox>()
+                .Single(box => AutomationProperties.GetName(box) == "Custom panel title (optional)");
             foreach (var item in sourcePicker.Items.OfType<WidgetSettingOption>())
             {
                 sourcePicker.SelectedItem = item;
                 TestAssert.Equal(item.Key is not ("asusPins" or "wireviewPins" or "off"), hero.IsEffectivelyEnabled);
                 TestAssert.True(hero.IsVisible, "Summary control stays visible.");
+                var pinPanel = item.Key is "autoPins" or "wireviewPins" or "asusPins" or "msiConnector1" or "msiConnector2";
+                TestAssert.Equal(pinPanel ? 25 : 2000, titleInput.MaxLength);
+                TestAssert.Equal(pinPanel ? "Pin Distribution" : null, titleInput.PlaceholderText);
             }
             sourcePicker.SelectedIndex = 0;
             var widgetHeader = (StackPanel)panels.Single(panel => Equals(panel.Header, "Widget profile")).HeaderActions!;
@@ -220,6 +230,14 @@ internal static class AvaloniaSettingsParityTests
             Click("Delete", window.OwnedWindows.Single());
             PumpUntil(() => !shell.Configuration.Widget.ProfileNames.Contains("Recording"));
             OpenTab("Readings and alerts", widgetTabs);
+            var fpsView = window.GetVisualDescendants().OfType<ComboBox>()
+                .Single(box => AutomationProperties.GetName(box) == "Show FPS on");
+            TestAssert.False(fpsView.IsEffectivelyEnabled, "FPS is disabled by default on the widget.");
+            SetToggle("Show FPS counter", true);
+            TestAssert.True(fpsView.IsEffectivelyEnabled, "Enabling FPS should enable its view selector.");
+            fpsView.SelectedItem = fpsView.Items.OfType<WidgetSettingOption>().Single(option => option.Key == "asus-astral");
+            TestAssert.Equal("asus-astral", shell.Configuration.Widget.Value("Default", WidgetSettingDefinition.ById["widgetFpsView"]));
+            SetToggle("Show FPS counter", false);
             SetToggle("Hide fans and show Crossbar and System clocks", true);
             foreach (var title in new[] { "Show reported fan duty after RPM", "Show Crossbar clock", "Show System clock" })
             {

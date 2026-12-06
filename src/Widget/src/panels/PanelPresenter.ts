@@ -58,7 +58,8 @@ export class PanelPresenter {
             pluginId,
             kind: binding.kind,
             title: this.panelTitle(binding),
-            source: (binding.automatic ? 'Auto · ' : '') + this.sourceName(pluginId, deviceId),
+            source: (binding.automatic ? 'Auto · ' : '') + this.sourceName(pluginId, deviceId) +
+                (isPsu && binding.kind === 'pins' ? ` · Connector ${connectorId}` : ''),
             state,
             gpuUsage: '',
             coreVoltage: '',
@@ -134,7 +135,7 @@ export class PanelPresenter {
 
     private panelTitle(binding: PanelBinding): string {
         if (binding.kind === 'pins') {
-            return binding.pluginId === MsiId ? `PSU connector ${binding.connectorId}` : 'Pin distribution';
+            return 'Pin Distribution';
         }
         if (binding.pluginId === MsiId) return 'PSU status';
         return binding.pluginId === WireViewId ? 'Temperatures and faults' : 'GPU status';

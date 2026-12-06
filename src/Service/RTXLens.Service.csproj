@@ -10,6 +10,9 @@
         <PackageReference Include="MailKit" />
         <Compile Include="../Common/SafeguardReporting/*.cs" Link="SafeguardReporting/%(Filename)%(Extension)" />
         <PackageReference Include="System.Security.Cryptography.ProtectedData" />
+        <Content Include="../../.dist/prerequisites/PresentMon/PresentMon.exe;../../.dist/prerequisites/PresentMon/LICENSE.txt"
+                 Condition="Exists('../../.dist/prerequisites/PresentMon/PresentMon.exe') and Exists('../../.dist/prerequisites/PresentMon/LICENSE.txt')"
+                 Link="PresentMon/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
         <Content Include="../../assets/PawnIO/*" Link="PawnIO/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
         <Content Include="../../scripts/afterburner/*.ps1" Link="SafeguardScripts/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
         <ProjectReference Include="../Core/RTXLens.Core.csproj" />

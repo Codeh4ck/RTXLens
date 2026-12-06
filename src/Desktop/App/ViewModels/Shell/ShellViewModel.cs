@@ -1,5 +1,9 @@
 using RTXLens.Plugins.Msi.Contracts;
 using RTXLens.Plugins.WireView.Contracts;
+using System.Diagnostics;
+using System.Globalization;
+using System.Net;
+using RTXLens.Contracts.Monitoring;
 using Avalonia;
 using Avalonia.Threading;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -31,6 +35,10 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     private Task _connectionTask = Task.CompletedTask;
     private readonly CancellationTokenSource _stop = new();
     private readonly DispatcherTimer _displayTimer;
+    private readonly DispatcherTimer _frameRateTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly int _desktopSession = GetDesktopSession();
+    private bool _readingFrameRate;
+    private bool _frameRateVisible = true;
     private SensorSnapshot? _displayedSnapshot;
     private DateTimeOffset _nextFreshnessCheck;
     private bool _connected;
@@ -76,6 +84,14 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     [ObservableProperty]
     public partial string OperationStatus { get; private set; } = "Live monitoring";
 
+    public bool ShowFpsCounter => Preferences.ShowFpsCounter;
+
+    [ObservableProperty]
+    public partial string ForegroundFrameRate { get; private set; } = "—";
+
+    [ObservableProperty]
+    public partial string ForegroundFrameRateDescription { get; private set; } = "Foreground frames per second";
+
     [ObservableProperty]
     public partial bool IsBusy { get; private set; }
 
@@ -83,6 +99,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     {
         _store = store;
         _createHttpClient = createHttpClient ?? (address => new HttpClient { BaseAddress = address, Timeout = TimeSpan.FromSeconds(8) });
+
         Appearance = appearance;
         Preferences = store.Load();
 
@@ -98,6 +115,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
         _displayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
         _displayTimer.Tick += (_, _) => RefreshPresentation();
+        _frameRateTimer.Tick += async (_, _) => await RefreshForegroundFrameRateAsync();
     }
 
     private void Connect(string address)
@@ -105,6 +123,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         StopConnection();
 
         _connectionStop = CancellationTokenSource.CreateLinkedTokenSource(StopToken);
+
         _http = _createHttpClient(new Uri(address));
         _liveApi = new MonitoringApiClient(_http);
         _liveCatalog = null;
@@ -123,6 +142,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         session.StatusChanged += status => Post(session, () =>
         {
             var newlyConnected = status.Connected && !_connected;
+
             _connected = status.Connected;
             _liveConnection = status.Message;
 
@@ -136,6 +156,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
             if (!status.Connected)
             {
                 _displayedSnapshot = null;
+                UpdateForegroundFrameRate(null);
                 Dashboard.Disconnect(Preferences);
             }
             else if (newlyConnected)
@@ -279,6 +300,8 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         _started = true;
         _displayTimer.Start();
 
+        UpdateFrameRatePolling();
+
         StartConnection();
 
         if (OperatingSystem.IsWindows())
@@ -348,6 +371,9 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     public void SetVisible(bool visible)
     {
+        _frameRateVisible = visible;
+        UpdateFrameRatePolling();
+
         if (visible)
         {
             _displayTimer.Start();
@@ -357,6 +383,88 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             _displayTimer.Stop();
         }
+    }
+
+    private void UpdateFrameRatePolling()
+    {
+        if (_started && !_disposed && _frameRateVisible && ShowFpsCounter)
+        {
+            _frameRateTimer.Start();
+        }
+        else
+        {
+            _frameRateTimer.Stop();
+            UpdateForegroundFrameRate(null);
+        }
+    }
+
+    private static int GetDesktopSession()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return 0;
+        }
+
+        using var process = Process.GetCurrentProcess();
+        return process.SessionId;
+    }
+
+    private async Task RefreshForegroundFrameRateAsync()
+    {
+        if (!_frameRateTimer.IsEnabled || _readingFrameRate)
+        {
+            return;
+        }
+
+        if (_desktopSession <= 0 || !_connected || _connectionStop is not { } connection || _http.BaseAddress is not { IsLoopback: true })
+        {
+            UpdateForegroundFrameRate(null);
+            return;
+        }
+
+        _readingFrameRate = true;
+
+        double? value = null;
+        var isDisplayRefreshRate = false;
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(connection.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+
+            using var response = await _http.GetAsync($"{ServiceRoutes.ForegroundFrameRate}/{_desktopSession}?includeDisplay=true", timeout.Token);
+
+            if (response.StatusCode == HttpStatusCode.OK)
+            {
+                var body = await response.Content.ReadAsStringAsync(timeout.Token);
+                if (double.TryParse(body, NumberStyles.Float, CultureInfo.InvariantCulture, out var fps) && double.IsFinite(fps) && fps > 0)
+                {
+                    value = fps;
+                    isDisplayRefreshRate = response.Headers.TryGetValues(ServiceRoutes.ForegroundFrameRateUnitHeader, out var units)
+                                           && units.Contains("Hz", StringComparer.OrdinalIgnoreCase);
+                }
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or ObjectDisposedException)
+        {
+        }
+        finally
+        {
+            _readingFrameRate = false;
+
+            if (!_disposed && _frameRateTimer.IsEnabled && ReferenceEquals(connection, _connectionStop))
+            {
+                UpdateForegroundFrameRate(value, isDisplayRefreshRate);
+            }
+        }
+    }
+
+    private void UpdateForegroundFrameRate(double? value, bool isDisplayRefreshRate = false)
+    {
+        ForegroundFrameRate = value?.ToString("0", CultureInfo.CurrentCulture) ?? "—";
+        ForegroundFrameRateDescription = isDisplayRefreshRate
+            ? $"Display refresh rate fallback ({ForegroundFrameRate} Hz)"
+            : "Foreground frames per second";
     }
 
     public void RefreshPresentation(bool force = false)
@@ -411,12 +519,21 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     public void SetPreferences(AppPreferences preferences)
     {
+        var fpsVisibilityChanged = preferences.ShowFpsCounter != Preferences.ShowFpsCounter;
         Preferences = preferences;
+
+        if (fpsVisibilityChanged)
+        {
+            OnPropertyChanged(nameof(ShowFpsCounter));
+            UpdateFrameRatePolling();
+        }
 
         Updates.Configure(preferences.AutomaticallyCheckForUpdates, preferences.UpdateFrequency);
         Appearance.SetTheme(preferences.Theme);
+
         ApplyVisualPreferences(preferences);
         PreferencesChanged?.Invoke(preferences);
+
         RefreshPresentation(force: true);
     }
 
@@ -476,7 +593,9 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         _disposed = true;
+
         _displayTimer.Stop();
+        _frameRateTimer.Stop();
 
 #if TELEMETRY_DEBUG
         StopSimulation();

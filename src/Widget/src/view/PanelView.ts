@@ -13,6 +13,7 @@ const template = `
         <div class="panel-actions"><span class="gpu-usage" aria-label="GPU usage"><span>GPU</span><b class="gpu-usage-value"></b></span><span class="core-voltage" aria-label="GPU core voltage">C. VLT <b class="core-voltage-value"></b></span>
             <span class="status-pill" role="status"></span>
             <b class="widget-clock" title="Local system time" hidden></b>
+            <b class="widget-fps" title="Foreground frames per second" hidden></b>
             <nav class="page-controls" aria-label="Hidden panels"><button type="button" class="previous-panel" aria-label="Previous panel">‹</button><button type="button" class="next-panel" aria-label="Next panel">›</button></nav></div>
     </header>
     <div class="panel-summary"></div>
@@ -151,6 +152,7 @@ export class PanelView {
 
         for (const name of [
             'widget-clock',
+            'widget-fps',
             'panel-title',
             'panel-source',
             'gpu-usage',
@@ -279,13 +281,19 @@ export class PanelView {
             .forEach((button) => button.addEventListener('click', () => metricChanged(slot, button.dataset.metric!)));
     }
 
-    render(data: PanelData, localTime: string): void {
+    render(data: PanelData, localTime: string, fps = '', fpsIsDisplayRefreshRate = false): void {
         if (getComputedStyle(this.element).display === 'none') {
             return;
         }
 
         const customTitle = this.settings.text(`panel${this.slot}Title`).trim();
-        setText(this.nodes['panel-title']!, customTitle || data.title);
+        const title = data.kind === 'pins' && customTitle.length > 25
+            ? Array.from(customTitle).slice(0, 25).join('').trimEnd()
+            : customTitle;
+        const heading = this.nodes['panel-title']!;
+        const panelTitle = title || data.title;
+        setText(heading, panelTitle);
+        if (heading.title !== panelTitle) heading.title = panelTitle;
 
         if (this.nodes['panel-source']) {
             setText(this.nodes['panel-source'], data.source);
@@ -294,6 +302,14 @@ export class PanelView {
         const clock = this.nodes['widget-clock']!;
         clock.hidden = !localTime;
         if (localTime) setText(clock, localTime);
+
+        const fpsBadge = this.nodes['widget-fps']!;
+        fpsBadge.hidden = !fps;
+        if (fps) {
+            setText(fpsBadge, fps);
+            const description = fpsIsDisplayRefreshRate ? 'Display refresh rate fallback' : 'Foreground frames per second';
+            if (fpsBadge.title !== description) fpsBadge.title = description;
+        }
 
         this.usage?.set(data.gpuUsage);
         this.coreVoltage?.set(data.coreVoltage);

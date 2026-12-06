@@ -33,6 +33,11 @@ public sealed class PreferencesStore(string path)
             value = value with { AutomaticallyCheckForUpdates = true };
         }
 
+        if (!document.RootElement.TryGetProperty("showFpsCounter", out _))
+        {
+            value = value with { ShowFpsCounter = true };
+        }
+
         value.Validate();
         return value;
     }

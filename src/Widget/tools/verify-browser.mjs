@@ -55,7 +55,8 @@ async function measure(name) {
         for (const element of document.querySelectorAll('.panel,.metric-value,.row-value,.row-label,.pin-value,.headroom,.psu-comparison,.panel-title,.status-pill,.spread-badge,.chart-axis span,.gpu-usage,.core-voltage,.gpu-card')) {
             if (!visible(element)) continue;
             const bounds = element.getBoundingClientRect();
-            if (element.scrollWidth > element.clientWidth + 2 || element.scrollHeight > element.clientHeight + 2
+            const intentionalEllipsis = element.matches('.panel-title') && getComputedStyle(element).textOverflow === 'ellipsis';
+            if ((!intentionalEllipsis && element.scrollWidth > element.clientWidth + 2) || element.scrollHeight > element.clientHeight + 2
                 || bounds.left < -1 || bounds.right > innerWidth + 1 || bounds.bottom > innerHeight + 1) {
                 overflow.push({ selector: element.className, text: element.textContent.slice(0, 70), width: element.clientWidth,
                     scrollWidth: element.scrollWidth, height: element.clientHeight, scrollHeight: element.scrollHeight });
@@ -80,6 +81,7 @@ await page.route('**/*', async route => {
     let value;
     if (url.pathname === '/health') value = { status: 'ok' };
     if (url.pathname === '/plugins') value = pluginCatalog;
+    if (url.pathname === '/foreground-fps/widget') value = { value: 144, isDisplayRefreshRate: false };
     if (url.pathname === '/configuration' && configurationError) return route.fulfill({ status: 503, headers: { 'Access-Control-Allow-Origin': '*' } });
     if (url.pathname === '/configuration') value = metadata;
     if (url.pathname === '/plugins/wireview-pro2/device/config') value = { friendlyName: 'WireView Pro II', wireOcpFaultThresholdA: 9.2 };
@@ -110,7 +112,37 @@ try {
     }
     await properties({ ...base, showWidgetClock: true, widgetClockView: 'msi-psu' });
     assert.equal(await headerClock.isVisible(), false);
+
+    const fpsBadge = page.locator('#panel1 .widget-fps');
+    const customTitle = 'Asus ROG RTX 5090 Astral OC';
+    await page.setViewportSize({ width: 696, height: 416 });
+    for (const [view, panel1] of [['wireview-pro2', 'wireviewPins'], ['asus-astral', 'asusPins'],
+            ['msi-psu', 'msiConnector1'], ['msi-psu', 'msiConnector2']]) {
+        const selected = { ...base, panel1, panel2: 'nvidiaStatus', showWidgetClock: true,
+            widgetClockView: view, widgetClockFormat: '12h', showWidgetFps: true, widgetFpsView: view };
+        await properties(selected);
+        assert.equal(await page.locator('#panel1 .panel-title').textContent(), 'Pin Distribution', panel1);
+        await page.waitForFunction(() => document.querySelector('#panel1 .widget-fps').textContent === '144 FPS');
+        await properties({ ...selected, panel1Title: customTitle });
+        const title = page.locator('#panel1 .panel-title');
+        assert.equal(await title.textContent(), customTitle.slice(0, 25).trimEnd());
+        assert.equal(await title.evaluate(node => getComputedStyle(node).whiteSpace), 'nowrap');
+        const clock = await headerClock.boundingBox();
+        const badge = await fpsBadge.boundingBox();
+        const arrows = await page.locator('#panel1 .page-controls').boundingBox();
+        assert.ok(clock && badge && arrows && badge.x >= clock.x + clock.width - 1 &&
+            badge.x + badge.width <= arrows.x + 1, panel1 + ' FPS sits between the clock and arrows');
+        reports.push(await measure(panel1 + ' with FPS and a long title'));
+    }
+    await page.setViewportSize({ width: 1688, height: 696 });
+    await properties({ ...base, panel1: 'asusPins', panel2: 'msiConnector2',
+        showWidgetClock: true, widgetClockView: 'asus-astral', showWidgetFps: true, widgetFpsView: 'msi-psu' });
+    assert.equal(await fpsBadge.isVisible(), false);
+    assert.ok(await page.locator('#panel2 .widget-fps').isVisible());
+    assert.match(await page.locator('#panel2 .panel-source').innerText(), /Connector 2/);
+
     await properties(base);
+    assert.equal(await fpsBadge.isVisible(), false);
     assert.equal(await headerClock.isVisible(), false);
     await verifyGpuStatus(page, base, properties, async value => { transform = value; for (const socket of sockets) send(socket); });
     metadata = { ...metadata, revision: 8, configuration: { ...metadata.configuration, widget: { profiles: {

@@ -58,9 +58,12 @@ internal sealed partial class NotifierApp : Application
         var desktop = (IClassicDesktopStyleApplicationLifetime)ApplicationLifetime!;
         desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
+        var foreground = OperatingSystem.IsWindows() ? new ForegroundWindowReporter() : null;
+
         desktop.Exit += (_, _) =>
         {
             _stop.Cancel();
+            foreground?.Dispose();
             _watcher?.Dispose();
             _reload.Stop();
             _previewTimeout?.Dispose();
@@ -87,6 +90,11 @@ internal sealed partial class NotifierApp : Application
 
             _previewSignal = ThreadPool.RegisterWaitForSingleObject(_previewEvent,
                 (_, _) => Dispatcher.UIThread.Post(async void () => { await LoadSettingsAsync(); Preview(); }), null, -1, false);
+
+            if (foreground is not null)
+            {
+                _ = foreground.RunAsync(() => _prefs.ServiceAddress, _stop.Token);
+            }
 
             await ListenAsync();
         });
