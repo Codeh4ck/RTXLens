@@ -14,6 +14,7 @@ internal static class PerformanceRecordingTests
         runner.Run(TemperaturesIncludeReportedWireViewSensors);
         runner.Run(ClearRemovesSessionDataAndRetainsLiveSelections);
         runner.Run(GpuMetricsRetainSourcesUnitsAndReportedFans);
+        runner.Run(RecordsOnlyMeasuredForegroundFpsAndPreservesGaps);
         runner.Run(RecordsGpuDiagnosticsPerPhysicalCard);
         runner.Run(BulkSelectionIsScopedAndNotifiesOnce);
         runner.Run(MsiSelectorsHideUnusedConnectorsAndKeepRecordedHistory);
@@ -68,6 +69,54 @@ internal static class PerformanceRecordingTests
         TestAssert.True(session.Series.All(series => series.Trace.Category == "Temperatures"), "Bulk temperature selection must retain its category.");
         TestAssert.Equal(4, session.Series.Count(series => series.Trace.Group == "Device temperatures"));
         AssertSameSamples(session, PerformanceRecordingFile.Deserialize(PerformanceHtmlExporter.Export(session)));
+    }
+
+    private static void RecordsOnlyMeasuredForegroundFpsAndPreservesGaps()
+    {
+        var clock = new RecordingClock();
+        var recorder = Create(clock);
+        recorder.AcceptForegroundFrameRate(null, available: true);
+        var option = recorder.ReadFrame(null, new Dictionary<string, int>()).Series.Single();
+        TestAssert.True(option.Available, "FPS recording should be selectable before a foreground app starts presenting frames.");
+        TestAssert.Equal("Foreground FPS", option.Trace.Label);
+        TestAssert.Equal("Frame rate", option.Trace.Category);
+        TestAssert.Equal("Frame rate", option.Trace.PlotGroup);
+        TestAssert.Equal("FPS", option.Trace.Unit);
+        recorder.Select(option.Trace.Key, true);
+        recorder.Start();
+        TestAssert.True(recorder.IsRecordingForegroundFrameRate, "A selected FPS recording needs background polling.");
+
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(142, available: true);
+        clock.Advance(1);
+        recorder.Accept(Frame(clock, 1));
+        recorder.SetConfiguration(new ServiceConfiguration());
+        recorder.AcceptForegroundFrameRate(144, available: true);
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(null, available: true);
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(null, available: true);
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(150, available: true);
+
+        TestAssert.Equal<double?>(null, recorder.ReadHover(
+            recorder.ReadFrame(null, new Dictionary<string, int>()).SessionId, 1, 4).Values[option.Trace.Key]);
+
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(null, available: false);
+        TestAssert.True(recorder.IsRecordingForegroundFrameRate, "Temporary unavailability must keep polling until the service recovers.");
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(151, available: true);
+        recorder.Stop();
+
+        var recording = recorder.CompletedSession();
+        TestAssert.Equal(4L, recording.SampleCount);
+        PerformanceSample[] expected = [new(1, 142), new(2, 144), new(2, null), new(5, 150), new(5, null), new(7, 151)];
+        TestAssert.True(recording.Series.Single().Samples.SequenceEqual(expected),
+            "Only measured frame rates should be logged, with gaps for fallback readings and service loss.");
+        TestAssert.False(recorder.IsRecordingForegroundFrameRate, "A completed recording does not need FPS polling.");
+        AssertSameSamples(recording, PerformanceRecordingFile.Deserialize(PerformanceRecordingFile.Serialize(recording)));
+        AssertSameSamples(recording, PerformanceRecordingFile.Deserialize(PerformanceHtmlExporter.Export(recording)));
     }
 
     private static void ClearRemovesSessionDataAndRetainsLiveSelections()
@@ -696,11 +745,11 @@ internal static class PerformanceRecordingTests
             new(new("asus-astral", "gpu0", SensorComponent.GpuConnector, SensorMetric.Power, 1), SensorUnit.Watts, 100 + sequence, observedAt),
             new(new("wireview-pro2", "com3", SensorComponent.GpuConnector, SensorMetric.Power, 1), SensorUnit.Watts, 110 + sequence, observedAt),
             new(new("generic-nvidia", "gpu0", SensorComponent.GpuCore, SensorMetric.Voltage), SensorUnit.Volts, 0.85, observedAt),
-            new(new("generic-nvidia", "gpu0", SensorComponent.GpuCore, SensorMetric.Temperature), SensorUnit.Celsius, 40 + sequence / 10d, observedAt)
+            new(new("generic-nvidia", "gpu0", SensorComponent.GpuCore, SensorMetric.Temperature), SensorUnit.Celsius, 40 + (sequence / 10d), observedAt)
         };
         for (var pin = 1; pin <= 6; pin++)
         {
-            sensors.Add(new(new("asus-astral", "gpu0", SensorComponent.GpuPin, SensorMetric.Current, pin), SensorUnit.Amperes, 1 + pin / 10d + sequence / 100d, observedAt));
+            sensors.Add(new(new("asus-astral", "gpu0", SensorComponent.GpuPin, SensorMetric.Current, pin), SensorUnit.Amperes, 1 + (pin / 10d) + (sequence / 100d), observedAt));
         }
 
         return new(1, sequence, now, [.. sensors],

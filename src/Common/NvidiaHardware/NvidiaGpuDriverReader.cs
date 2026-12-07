@@ -51,7 +51,7 @@ internal sealed unsafe class NvidiaGpuDriverReader(NvidiaIdentityReader api)
             var coolers = new List<(uint Id, uint Rpm, uint Duty)>();
             for (var i = 0; i < fans[1]; i++)
             {
-                var item = fans[(10 + 13 * i)..];
+                var item = fans[(10 + (13 * i))..];
                 coolers.Add((item[0], item[1], item[4]));
             }
 
@@ -74,7 +74,7 @@ internal sealed unsafe class NvidiaGpuDriverReader(NvidiaIdentityReader api)
             result.Add(new("GPU Fan 1", SensorType.Fan, 1, rpm));
 
             // The tachometer supplies one RPM without a cooler ID. Pair duty only for a single cooler.
-            Span<uint> settings = stackalloc uint[2 + 20 * 12];
+            Span<uint> settings = stackalloc uint[2 + (20 * 12)];
             if (QuerySettings(_coolerSettings, handle, 7, settings) && settings[1] == 1 && settings[8] <= 100)
             {
                 result.Add(new("GPU Fan 1", SensorType.Control, 1, settings[8]));
@@ -175,7 +175,7 @@ internal sealed unsafe class NvidiaGpuDriverReader(NvidiaIdentityReader api)
     {
         if (!result.Any(sensor => sensor is { Type: SensorType.Load, Name: "GPU Core" }))
         {
-            Span<uint> load = stackalloc uint[2 + 8 * 2];
+            Span<uint> load = stackalloc uint[2 + (8 * 2)];
             if (Query(_pstates, handle, load, 1) && (load[2] & 1) != 0 && load[3] <= 100)
             {
                 result.Add(new("GPU Core", SensorType.Load, 0, load[3]));

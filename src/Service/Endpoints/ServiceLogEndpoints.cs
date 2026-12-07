@@ -124,6 +124,6 @@ internal static class ServiceLogEndpoints
         return context.Connection.RemoteIpAddress is { } remote && IPAddress.IsLoopback(remote)
             && !request.Headers.ContainsKey("Origin") && !request.Headers.ContainsKey("Sec-Fetch-Site")
             && (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
-                || IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address));
+                || (IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address)));
     }
 }

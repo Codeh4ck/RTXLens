@@ -14,6 +14,6 @@ public sealed record PluginSettings
 
     public bool HasSameValues(PluginSettings other) => Enabled == other.Enabled && AutomaticallyDisabled == other.AutomaticallyDisabled
         && PollIntervalMs == other.PollIntervalMs && StaleAfterMs == other.StaleAfterMs
-        && (Options is null && other.Options is null
-            || Options is { } options && other.Options is { } otherOptions && JsonElement.DeepEquals(options, otherOptions));
+        && ((Options is null && other.Options is null)
+            || (Options is { } options && other.Options is { } otherOptions && JsonElement.DeepEquals(options, otherOptions)));
 }

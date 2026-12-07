@@ -259,7 +259,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
         _lastSuccess = health?.LastSuccessAt;
         State = health?.State.ToString() ?? "Unavailable";
         Message = health?.Message ?? (State == "Ready" ? "Receiving telemetry" : State);
-        if (!Enabled || health?.State != PluginState.Ready || _lastSuccess is { } success && now - success > TimeSpan.FromMilliseconds(_staleAfterMs))
+        if (!Enabled || health?.State != PluginState.Ready || (_lastSuccess is { } success && now - success > TimeSpan.FromMilliseconds(_staleAfterMs)))
         {
             if (health?.State == PluginState.Ready)
             {

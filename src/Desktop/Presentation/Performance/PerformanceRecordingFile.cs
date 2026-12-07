@@ -11,8 +11,7 @@ public static class PerformanceRecordingFile
     public static string Serialize(PerformanceChartFrame session)
     {
         Validate(session);
-        return JsonSerializer.Serialize(new PerformanceRecordingDocument(1, session),
-            PerformanceChartJsonContext.Default.PerformanceRecordingDocument);
+        return JsonSerializer.Serialize(new PerformanceRecordingDocument(1, session), PerformanceChartJsonContext.Default.PerformanceRecordingDocument);
     }
 
     public static PerformanceChartFrame Deserialize(string contents)
@@ -29,6 +28,7 @@ public static class PerformanceRecordingFile
             {
                 var match = Regex.Match(json, """<script\b[^>]*\bid\s*=\s*(["'])session-data\1[^>]*>(?<data>[\s\S]*?)</script\s*>""",
                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
+
                 if (!match.Success)
                 {
                     throw new InvalidDataException("The HTML file does not contain an RTX Lens recording.");
@@ -39,6 +39,7 @@ public static class PerformanceRecordingFile
 
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
+
             if (root.ValueKind != JsonValueKind.Object)
             {
                 throw new InvalidDataException("The file does not contain an RTX Lens recording.");
@@ -84,15 +85,17 @@ public static class PerformanceRecordingFile
 
         if (session.GpuDetails is not { Length: <= 256 } details
             || details.Any(detail => detail is null || string.IsNullOrWhiteSpace(detail.DeviceId) || detail.DeviceId.Length > 512
-                || !PerformanceGpuDetail.Supports(detail.Metric) || !double.IsFinite(detail.Value) || detail.Value < 0)
+                                     || !PerformanceGpuDetail.Supports(detail.Metric) || !double.IsFinite(detail.Value) || detail.Value < 0)
             || details.DistinctBy(detail => (detail.DeviceId, detail.Metric)).Count() != details.Length)
         {
             throw new InvalidDataException("The recording contains invalid GPU capabilities.");
         }
 
         var keys = new HashSet<string>(StringComparer.Ordinal);
+
         long count = 0;
         long points = 0;
+
         foreach (var series in session.Series)
         {
             if (series?.Trace is not { Identity: { } identity } trace
@@ -103,13 +106,15 @@ public static class PerformanceRecordingFile
                 || string.IsNullOrWhiteSpace(identity.DeviceId) || identity.DeviceId.Length > 512
                 || identity.ConnectorId?.Length > 128 || trace.DeviceId != identity.DeviceId
                 || trace.Key != identity.Key || !keys.Add(trace.Key)
-                || trace.Color is not { Length: 7 } color || color[0] != '#' || !color.Skip(1).All(char.IsAsciiHexDigit))
+                || trace.Color is not ['#', _, _, _, _, _, _] color || !color.Skip(1).All(char.IsAsciiHexDigit))
             {
                 throw new InvalidDataException("The recording contains an invalid trace.");
             }
 
-            var definition = PerformanceTrace.Create(new(identity, Contracts.Sensors.SensorUnits.For(identity.Metric), 0,
-                session.StartedAt.Value), trace.Source, 0);
+            var definition = PerformanceTrace
+                .Create(new(identity, Contracts.Sensors.SensorUnits.For(identity.Metric), 0, session.StartedAt.Value),
+                    trace.Source, 0);
+
             if (definition is null || definition.Group != trace.Group || definition.Unit != trace.Unit)
             {
                 throw new InvalidDataException("The recording contains an unsupported metric or unit.");
@@ -119,14 +124,16 @@ public static class PerformanceRecordingFile
             foreach (var sample in series.Samples)
             {
                 points++;
+
                 if (points > 4_000_000 || !double.IsFinite(sample.Seconds) || sample.Seconds < 0
                     || sample.Seconds < previous || sample.Seconds > session.DurationSeconds + 0.1
-                    || sample.Value is { } value && !double.IsFinite(value))
+                    || (sample.Value is { } value && !double.IsFinite(value)))
                 {
                     throw new InvalidDataException("The recording contains invalid or excessive samples.");
                 }
 
                 previous = sample.Seconds;
+
                 if (sample.Value is not null)
                 {
                     count++;

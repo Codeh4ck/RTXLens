@@ -475,7 +475,7 @@ public sealed class SimpleCurveControl : XyPlot
 
         var roundedIndex = Math.Round((clamped - axis.Minimum) / step, MidpointRounding.AwayFromZero);
         var index = Math.Clamp(roundedIndex, minimumIndex, maximumIndex);
-        return Math.Clamp(axis.Minimum + index * step, limits.Minimum, limits.Maximum);
+        return Math.Clamp(axis.Minimum + (index * step), limits.Minimum, limits.Maximum);
     }
 
     private static (double Minimum, double Maximum) BoundsFor(XyRange range) => (range.Minimum, range.Maximum);
@@ -486,7 +486,7 @@ public sealed class SimpleCurveControl : XyPlot
     {
         var x = first.X - second.X;
         var y = first.Y - second.Y;
-        return x * x + y * y;
+        return (x * x) + (y * y);
     }
 
     private static bool IsFinite(Point point) => double.IsFinite(point.X) && double.IsFinite(point.Y);

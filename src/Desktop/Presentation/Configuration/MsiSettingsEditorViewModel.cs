@@ -161,7 +161,7 @@ public sealed class MsiSettingsEditorViewModel : EditableObject
         var left = CurvePoints[Math.Max(0, index - 1)];
         var right = CurvePoints[Math.Min(CurvePoints.Count - 1, index)];
         var interpolated = left.TemperatureC == right.TemperatureC ? left.DutyPercent
-            : left.DutyPercent + (temp - left.TemperatureC) / (right.TemperatureC - left.TemperatureC) * (right.DutyPercent - left.DutyPercent);
+            : left.DutyPercent + ((temp - left.TemperatureC) / (right.TemperatureC - left.TemperatureC) * (right.DutyPercent - left.DutyPercent));
         var value = Math.Clamp(Math.Round(duty ?? interpolated, MidpointRounding.AwayFromZero), 0, 100);
 
         if (!double.IsFinite(value))

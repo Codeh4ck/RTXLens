@@ -424,7 +424,16 @@ internal sealed class PerformancePage : UserControl
                 _sources.Children.Add(quickSelection);
             }
 
-            foreach (var category in series.GroupBy(item => item.Trace.Category).OrderBy(group => group.Key == "Temperatures"))
+            var categories = series.GroupBy(item => item.Trace.Category).OrderBy(group => group.Key == "Temperatures").ToList();
+            var frameRate = categories.Find(group => group.Key == PerformanceTrace.FrameRateCategory);
+
+            if (frameRate is not null && categories.Exists(group => group.Key == "GPU metrics"))
+            {
+                categories.Remove(frameRate);
+                categories.Insert(categories.FindIndex(group => group.Key == "GPU metrics") + 1, frameRate);
+            }
+
+            foreach (var category in categories)
             {
                 var group = new StackPanel { Spacing = 4 };
                 group.Children.Add(BulkSelection("Select all", [.. category.Select(item => item.Trace.Key)]));
@@ -435,6 +444,7 @@ internal sealed class PerformancePage : UserControl
                 foreach (var item in category)
                 {
                     var key = item.Trace.Key;
+
                     var swatch = new Border
                     {
                         Width = 8,
@@ -457,7 +467,6 @@ internal sealed class PerformancePage : UserControl
                     Grid.SetColumn(label, 1);
 
                     var input = new CheckBox { Content = row, IsChecked = item.Selected };
-
                     AutomationProperties.SetName(input, item.Trace.Label);
 
                     input.IsCheckedChanged += (_, _) =>

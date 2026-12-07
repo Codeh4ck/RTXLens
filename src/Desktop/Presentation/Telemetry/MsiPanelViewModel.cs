@@ -70,7 +70,7 @@ public sealed class MsiPanelViewModel : ObservableObject
         var temperature = Value(SensorMetric.Temperature);
         if (temperature is not null && preferences.Fahrenheit)
         {
-            temperature = temperature * 9 / 5 + 32;
+            temperature = (temperature * 9 / 5) + 32;
         }
 
         Temperature.Value = Format(temperature, preferences.Fahrenheit ? "°F" : "°C");

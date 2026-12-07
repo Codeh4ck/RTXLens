@@ -9,6 +9,13 @@ namespace RTXLens.Presentation.Performance;
 public sealed record PerformanceTrace(string Key, string Group, string Label, string Source, string DeviceId,
     string Unit, string Color, SensorIdentity Identity)
 {
+    public const string FrameRateCategory = "Frame rate";
+
+    internal static SensorIdentity ForegroundFrameRateIdentity { get; } =
+        new("foreground-fps", "desktop", SensorComponent.Desktop, SensorMetric.FrameRate);
+
+    internal bool IsForegroundFrameRate => Identity == ForegroundFrameRateIdentity;
+
     public string Category => Identity.Component switch
     {
         SensorComponent.GpuFan => "Fans",
@@ -29,7 +36,7 @@ public sealed record PerformanceTrace(string Key, string Group, string Label, st
         SensorMetric.PerformanceState => $"P{value:0}",
         SensorMetric.LinkGeneration => GpuDiagnosticsViewModel.FormatLink(value, null),
         SensorMetric.LinkWidth => $"×{value:0}",
-        SensorMetric.ActiveClockReasons => value == 1 ? "Active" : "Inactive",
+        SensorMetric.ActiveClockReasons => Math.Abs(value - 1) < 0.001 ? "Active" : "Inactive",
         _ => $"{value:0.##} {Unit}".TrimEnd()
     };
 
@@ -47,6 +54,7 @@ public sealed record PerformanceTrace(string Key, string Group, string Label, st
         var identity = reading.Identity;
         var group = (identity.Component, identity.Metric) switch
         {
+            (SensorComponent.Desktop, SensorMetric.FrameRate) when identity == ForegroundFrameRateIdentity => FrameRateCategory,
             (SensorComponent.GpuPin or SensorComponent.PsuPin, SensorMetric.Current) => "Pin current",
             (SensorComponent.GpuConnector or SensorComponent.PsuConnector, SensorMetric.Current) => "Total current",
             (SensorComponent.GpuConnector or SensorComponent.PsuConnector, SensorMetric.Power) => "Connector power",
@@ -95,6 +103,7 @@ public sealed record PerformanceTrace(string Key, string Group, string Label, st
             SensorUnit.Megahertz => "MHz",
             SensorUnit.Megabytes => "GB",
             SensorUnit.Rpm => "RPM",
+            SensorUnit.FramesPerSecond => "FPS",
             SensorUnit.Percent => "%",
             SensorUnit.BytesPerSecond => "MiB/s",
             SensorUnit.MegabitsPerSecond => "GT/s per lane",
@@ -141,17 +150,20 @@ public sealed record PerformanceTrace(string Key, string Group, string Label, st
             metric += " (NVIDIA)";
         }
 
-        return new(identity.Key, group, $"{source}{connector} · {metric}", source, identity.DeviceId, unit, ColorFor(colorIndex), identity);
+        var label = identity == ForegroundFrameRateIdentity ? "Foreground FPS" : $"{source}{connector} · {metric}";
+        return new(identity.Key, group, label, source, identity.DeviceId, unit, ColorFor(colorIndex), identity);
     }
 
     private static bool KnownReason(int? channel) => channel is > 0 && Enum.IsDefined((NvidiaClockReason)channel.Value);
 
     private static string ColorFor(int index)
     {
-        var hue = (170 + index * 137.507764) % 360 / 60;
+        var hue = (170 + (index * 137.507764)) % 360 / 60;
+
         const double chroma = 0.65;
         const double minimum = 0.25;
-        var secondary = chroma * (1 - Math.Abs(hue % 2 - 1));
+
+        var secondary = chroma * (1 - Math.Abs((hue % 2) - 1));
         var (red, green, blue) = (int)hue switch
         {
             0 => (chroma, secondary, 0d),

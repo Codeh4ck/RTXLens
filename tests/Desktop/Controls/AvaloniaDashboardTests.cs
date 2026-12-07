@@ -947,7 +947,14 @@ internal static class AvaloniaDashboardTests
             LoadRecording(shell.Recorder, frame);
             Navigate("Performance Chart");
             var charts = window.GetVisualDescendants().OfType<XyLineChart>().ToArray();
-            TestAssert.Equal(2, charts.Length);
+            TestAssert.Equal(4, charts.Length);
+            var categories = window.GetVisualDescendants().OfType<Expander>().Select(panel => panel.Tag).ToArray();
+            var gpuMetrics = Array.IndexOf(categories, "GPU metrics");
+            TestAssert.True(gpuMetrics >= 0 && Equals(categories.ElementAtOrDefault(gpuMetrics + 1), "Frame rate"),
+                "Frame rate should appear immediately below GPU metrics.");
+            var fpsChart = Sections().Single(panel => Equals(panel.Header, "Frame rate"))
+                .GetVisualDescendants().OfType<XyLineChart>().Single();
+            TestAssert.Equal("144 FPS", fpsChart.YAxis.Formatter!(144));
             TestAssert.True(charts.All(chart => chart.ShowLegendValues), "Every performance chart should show legend values.");
             TestAssert.False(window.GetVisualDescendants().OfType<ToggleSwitch>()
                 .Any(toggle => Equals(toggle.OffContent, "Include values in legend")), "Legend values should not require a toggle.");
@@ -1002,27 +1009,45 @@ internal static class AvaloniaDashboardTests
 
     private static void LoadRecording(PerformanceRecorder recorder, SensorSnapshot frame)
     {
-        var readings = frame.Sensors.Where(reading => reading.Identity.Component == SensorComponent.GpuPin
-            || reading.Identity is { Component: SensorComponent.GpuConnector, Metric: SensorMetric.Power });
-        var series = readings.Where(reading => reading.Identity.PluginId is "asus-astral" or "wireview-pro2")
+        var readings = frame.Sensors.Where(reading => reading.Identity.PluginId is "asus-astral" or "wireview-pro2"
+            && (reading.Identity.Component == SensorComponent.GpuPin
+                || reading.Identity is { Component: SensorComponent.GpuConnector, Metric: SensorMetric.Power }));
+        var series = readings
+            .Concat(frame.Sensors.Where(reading => reading.Identity is
+                { PluginId: "generic-nvidia", Component: SensorComponent.GpuCore, Metric: SensorMetric.Voltage }).Take(1))
             .Select((reading, index) =>
             {
-                var source = reading.Identity.PluginId == "asus-astral" ? "ROG Astral" : "WireView Pro II";
+                var source = reading.Identity.PluginId switch
+                {
+                    "asus-astral" => "ROG Astral",
+                    "wireview-pro2" => "WireView Pro II",
+                    _ => "NVIDIA"
+                };
                 var trace = PerformanceTrace.Create(reading, source, index)!;
                 var samples = Enumerable.Range(0, 61).Select(second =>
                 {
                     var load = Math.Clamp((second - 10) / 6d, 0, 1) * Math.Clamp((53 - second) / 6d, 0, 1);
-                    var peak = trace.Unit == "A" ? 7.6 + index * 0.08 : 510 + index * 15;
-                    var baseReading = trace.Unit == "A" ? 0.8 : 45;
-                    var value = baseReading + load * (peak - baseReading + Math.Sin(second * 0.6 + index) * peak * 0.012);
+                    var (baseReading, peak) = trace.Unit switch
+                    {
+                        "A" => (0.8, 7.6 + (index * 0.08)),
+                        "mV" => (765, 1000),
+                        _ => (45, 510 + (index * 15))
+                    };
+                    var value = baseReading + (load * (peak - baseReading + (Math.Sin((second * 0.6) + index) * peak * 0.012)));
                     return new PerformanceSample(second, value);
                 }).ToArray();
 
                 return new PerformanceSeries(trace, true, true, 0, samples.Length, samples);
-            }).ToArray();
+            }).ToList();
+
+        recorder.AcceptForegroundFrameRate(null, available: true);
+        var fpsTrace = recorder.ReadFrame(null, new Dictionary<string, int>()).Series
+            .Single(item => item.Trace.Category == PerformanceTrace.FrameRateCategory).Trace;
+        PerformanceSample[] fpsSamples = [new(12, 144), new(27, 128), new(50, 142)];
+        series.Add(new PerformanceSeries(fpsTrace, true, true, 0, fpsSamples.Length, fpsSamples));
 
         recorder.Import(new PerformanceChartFrame("fixture", frame.Timestamp, 60, false,
-            series.Sum(item => item.Count), "Recording complete.", series));
+            series.Sum(item => item.Count), "Recording complete.", [.. series]));
     }
 
     private static SensorSnapshot DashboardFixture(ShellViewModel shell)
@@ -1057,10 +1082,10 @@ internal static class AvaloniaDashboardTests
 
         for (var pin = 1; pin <= 6; pin++)
         {
-            Add(astral, SensorComponent.GpuPin, SensorMetric.Current, 0.65 + pin * 0.01, pin);
+            Add(astral, SensorComponent.GpuPin, SensorMetric.Current, 0.65 + (pin * 0.01), pin);
             Add(wireView, SensorComponent.GpuPin, SensorMetric.Current, 6, pin);
             Add(msi, SensorComponent.PsuPin, SensorMetric.Current, 0, pin, "1");
-            Add(msi, SensorComponent.PsuPin, SensorMetric.Current, 0.56 + pin * 0.01, pin, "2");
+            Add(msi, SensorComponent.PsuPin, SensorMetric.Current, 0.56 + (pin * 0.01), pin, "2");
         }
 
         Add(wireView, SensorComponent.GpuConnector, SensorMetric.PowerCapability, 600, 1);

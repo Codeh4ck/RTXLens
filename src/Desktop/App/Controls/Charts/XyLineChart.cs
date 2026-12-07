@@ -103,11 +103,11 @@ public sealed class XyLineChart : XyPlot
 
         var view = DisplayedX;
         var range = XAxis.Range;
-        var center = view.Clamp(anchor ?? (view.Minimum + view.Span / 2));
+        var center = view.Clamp(anchor ?? (view.Minimum + (view.Span / 2)));
         var relative = (center - view.Minimum) / view.Span;
         var span = Math.Clamp(view.Span / factor, Math.Max(double.Epsilon, range.Span / 1_000_000), range.Span);
 
-        Navigate(center - span * relative, span);
+        Navigate(center - (span * relative), span);
     }
 
     /// <summary>Moves the viewport by a fraction of its current width.</summary>
@@ -116,7 +116,7 @@ public sealed class XyLineChart : XyPlot
         if (double.IsFinite(fraction) && fraction != 0)
         {
             var view = DisplayedX;
-            Navigate(view.Minimum + view.Span * fraction, view.Span);
+            Navigate(view.Minimum + (view.Span * fraction), view.Span);
         }
     }
 
@@ -167,7 +167,7 @@ public sealed class XyLineChart : XyPlot
             var distance = _panOrigin.X - position.X;
             if (Math.Abs(distance) >= 3 || DisplayedX != initial)
             {
-                Navigate(initial.Minimum + distance / _panWidth * initial.Span, initial.Span);
+                Navigate(initial.Minimum + (distance / _panWidth * initial.Span), initial.Span);
                 SetHover(null);
                 e.Handled = true;
                 return;
@@ -303,7 +303,7 @@ public sealed class XyLineChart : XyPlot
             var label = XyPlotLayout.Text(series.Label, AxisBrush);
             var valueWidth = ShowLegendValues ? Math.Max(ValueLabel(series, YAxis.Range.Minimum).Width,
                 ValueLabel(series, YAxis.Range.Maximum).Width) + 13 : 0;
-            label.MaxTextWidth = Math.Max(1, availableWidth - 2 * margin - valueWidth - 30);
+            label.MaxTextWidth = Math.Max(1, availableWidth - (2 * margin) - valueWidth - 30);
             label.Trimming = TextTrimming.CharacterEllipsis;
             var width = label.Width + valueWidth + 30;
 

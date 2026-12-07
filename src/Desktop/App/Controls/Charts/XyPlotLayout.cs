@@ -30,8 +30,8 @@ internal sealed class XyPlotLayout
         var maxYLabel = _verticalTicks.Length == 0 ? 0 : _verticalTicks.Max(tick => tick.Text.Width);
         var firstXLabel = Text(xAxis.Format(X.Minimum), labelBrush).Width;
         var lastXLabel = Text(xAxis.Format(X.Maximum), labelBrush).Width;
-        var left = Math.Max(Padding + maxYLabel + TickGap, firstXLabel / 2 + Padding);
-        var right = Math.Max(Padding, lastXLabel / 2 + Padding);
+        var left = Math.Max(Padding + maxYLabel + TickGap, (firstXLabel / 2) + Padding);
+        var right = Math.Max(Padding, (lastXLabel / 2) + Padding);
         var width = Math.Max(0, size.Width - left - right);
 
         var preferredXLabels = Math.Max(firstXLabel, lastXLabel) + 20;
@@ -47,14 +47,14 @@ internal sealed class XyPlotLayout
 
     public bool IsDrawable => Plot is { Width: >= 1, Height: >= 1 };
 
-    public double ToScreenX(double x) => Plot.Left + (x - X.Minimum) / X.Span * Plot.Width;
-    public double ToScreenY(double y) => Plot.Bottom - (y - Y.Minimum) / Y.Span * Plot.Height;
+    public double ToScreenX(double x) => Plot.Left + ((x - X.Minimum) / X.Span * Plot.Width);
+    public double ToScreenY(double y) => Plot.Bottom - ((y - Y.Minimum) / Y.Span * Plot.Height);
 
     public Point ToScreen(Point point) => new(ToScreenX(point.X), ToScreenY(point.Y));
 
     public Point ToData(Point position) => new(
-        X.Minimum + Math.Clamp((position.X - Plot.Left) / Plot.Width, 0, 1) * X.Span,
-        Y.Minimum + Math.Clamp((Plot.Bottom - position.Y) / Plot.Height, 0, 1) * Y.Span);
+        X.Minimum + (Math.Clamp((position.X - Plot.Left) / Plot.Width, 0, 1) * X.Span),
+        Y.Minimum + (Math.Clamp((Plot.Bottom - position.Y) / Plot.Height, 0, 1) * Y.Span));
 
     public void DrawAxes(DrawingContext context, IBrush gridBrush)
     {
@@ -64,14 +64,14 @@ internal sealed class XyPlotLayout
         {
             var y = ToScreenY(tick.Value);
             context.DrawLine(pen, new Point(Plot.Left, y), new Point(Plot.Right, y));
-            context.DrawText(tick.Text, new Point(Plot.Left - TickGap - tick.Text.Width, y - tick.Text.Height / 2));
+            context.DrawText(tick.Text, new Point(Plot.Left - TickGap - tick.Text.Width, y - (tick.Text.Height / 2)));
         }
 
         foreach (var tick in HorizontalTicks)
         {
             var x = ToScreenX(tick.Value);
             context.DrawLine(pen, new Point(x, Plot.Top), new Point(x, Plot.Bottom));
-            context.DrawText(tick.Text, new Point(x - tick.Text.Width / 2, Plot.Bottom + TickGap));
+            context.DrawText(tick.Text, new Point(x - (tick.Text.Width / 2), Plot.Bottom + TickGap));
         }
 
         if (_verticalTitle is not null)
@@ -81,7 +81,7 @@ internal sealed class XyPlotLayout
 
         if (_horizontalTitle is not null)
         {
-            var x = Plot.Center.X - _horizontalTitle.Width / 2;
+            var x = Plot.Center.X - (_horizontalTitle.Width / 2);
             context.DrawText(_horizontalTitle, new Point(x, Plot.Bottom + 27));
         }
     }
@@ -95,7 +95,7 @@ internal sealed class XyPlotLayout
 
     private static AxisTick[] CreateTicks(XyAxis axis, XyRange range, double extent, double minimumSpacing, IBrush brush)
     {
-        var maximumCount = (int)Math.Clamp(extent / minimumSpacing + 1, 2, 21);
+        var maximumCount = (int)Math.Clamp((extent / minimumSpacing) + 1, 2, 21);
         var intervals = Math.Clamp(axis.TickCount, 2, 21) - 1;
         if (axis.TickGranularity is double granularity and > 0 and < double.PositiveInfinity)
         {
@@ -112,7 +112,7 @@ internal sealed class XyPlotLayout
                 break;
             }
 
-            var value = range.Minimum + range.Span * ((double)index / intervals);
+            var value = range.Minimum + (range.Span * ((double)index / intervals));
             ticks.Add(new AxisTick(value, Text(axis.Format(value), brush)));
         }
 

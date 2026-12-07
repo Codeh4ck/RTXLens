@@ -59,7 +59,7 @@ internal sealed class MsiFanCurveController
             var lower = points[index - 1];
             var fraction = (temperatureC - lower.TemperatureC) / (upper.TemperatureC - lower.TemperatureC);
 
-            return (int)Math.Round(lower.DutyPercent + fraction * (upper.DutyPercent - lower.DutyPercent), MidpointRounding.AwayFromZero);
+            return (int)Math.Round(lower.DutyPercent + (fraction * (upper.DutyPercent - lower.DutyPercent)), MidpointRounding.AwayFromZero);
         }
 
         return points[^1].DutyPercent;

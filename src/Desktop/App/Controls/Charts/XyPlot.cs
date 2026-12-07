@@ -180,7 +180,7 @@ public abstract class XyPlot : Control
             return;
         }
 
-        var contentWidth = Math.Max(1, Bounds.Width - 2 * padding);
+        var contentWidth = Math.Max(1, Bounds.Width - (2 * padding));
         if (title is not null)
         {
             FitText(title, contentWidth);
@@ -189,11 +189,11 @@ public abstract class XyPlot : Control
         var headingHeight = title is null ? 0 : title.Height + headingGap;
         var titleWidth = title?.Width ?? 0;
         var rowHeight = rows.Max(row => Math.Max(row.Label.Height, row.Value.Height)) + 5;
-        var availableHeight = Bounds.Height - 2 * padding - headingHeight;
+        var availableHeight = Bounds.Height - (2 * padding) - headingHeight;
         var maximumRows = Math.Max(1, (int)(availableHeight / rowHeight));
         var columns = (count + maximumRows - 1) / maximumRows;
         var rowsPerColumn = (count + columns - 1) / columns;
-        var maximumColumnWidth = Math.Max(1, (contentWidth - (columns - 1) * columnGap) / columns);
+        var maximumColumnWidth = Math.Max(1, (contentWidth - ((columns - 1) * columnGap)) / columns);
         var valueWidth = Math.Max(minimumValueWidth, rows.Max(row => row.Value.Width));
         var labelWidth = rows.Max(row => row.Label.Width);
 
@@ -202,8 +202,8 @@ public abstract class XyPlot : Control
         var visibleValueWidth = Math.Min(valueWidth, Math.Max(1, columnWidth - labelOffset - valueGap));
         var visibleLabelWidth = Math.Max(1, columnWidth - labelOffset - valueGap - visibleValueWidth);
 
-        var width = Math.Max(titleWidth, columns * columnWidth + (columns - 1) * columnGap) + 2 * padding;
-        var height = 2 * padding + headingHeight + rowsPerColumn * rowHeight - 5;
+        var width = Math.Max(titleWidth, (columns * columnWidth) + ((columns - 1) * columnGap)) + (2 * padding);
+        var height = (2 * padding) + headingHeight + (rowsPerColumn * rowHeight) - 5;
         var bounds = PlaceReadout(anchor, new Size(width, height));
 
         using var viewportClip = context.PushClip(new Rect(Bounds.Size));
@@ -216,9 +216,9 @@ public abstract class XyPlot : Control
         for (var index = 0; index < count; index++)
         {
             var row = rows[index];
-            var x = bounds.X + padding + index / rowsPerColumn * (columnWidth + columnGap);
-            var y = bounds.Y + padding + headingHeight + index % rowsPerColumn * rowHeight;
-            var centerY = y + (rowHeight - 5) / 2;
+            var x = bounds.X + padding + (index / rowsPerColumn * (columnWidth + columnGap));
+            var y = bounds.Y + padding + headingHeight + (index % rowsPerColumn * rowHeight);
+            var centerY = y + ((rowHeight - 5) / 2);
 
             FitText(row.Label, visibleLabelWidth);
             FitText(row.Value, visibleValueWidth);
@@ -228,12 +228,12 @@ public abstract class XyPlot : Control
             }
             else
             {
-                context.DrawEllipse(ReadoutForeground, null, new Point(x + swatchWidth / 2, centerY), 2, 2);
+                context.DrawEllipse(ReadoutForeground, null, new Point(x + (swatchWidth / 2), centerY), 2, 2);
             }
 
 
-            context.DrawText(row.Label, new Point(x + labelOffset, centerY - row.Label.Height / 2));
-            context.DrawText(row.Value, new Point(x + columnWidth - row.Value.Width, centerY - row.Value.Height / 2));
+            context.DrawText(row.Label, new Point(x + labelOffset, centerY - (row.Label.Height / 2)));
+            context.DrawText(row.Value, new Point(x + columnWidth - row.Value.Width, centerY - (row.Value.Height / 2)));
         }
     }
 

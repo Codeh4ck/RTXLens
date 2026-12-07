@@ -39,5 +39,6 @@ public enum SensorMetric
     DefaultPowerLimit,
     EnforcedPowerLimit,
     MinimumPowerLimit,
-    MaximumPowerLimit
+    MaximumPowerLimit,
+    FrameRate
 }

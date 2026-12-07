@@ -83,7 +83,7 @@ public sealed class UpdateViewModel : ObservableObject
         var due = _startup || _state.LastSuccessfulCheck is null || _state.LastSuccessfulCheck > now
             || NextCheck(_state.LastSuccessfulCheck.Value, _frequency) <= now;
 
-        if (!manual && (!_enabled || !due || !_startup && _lastAttempt is not null && now - _lastAttempt < TimeSpan.FromMinutes(10)))
+        if (!manual && (!_enabled || !due || (!_startup && _lastAttempt is not null && now - _lastAttempt < TimeSpan.FromMinutes(10))))
         {
             RefreshAvailable();
             return;

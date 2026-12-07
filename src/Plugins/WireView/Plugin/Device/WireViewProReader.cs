@@ -51,6 +51,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
     private readonly ILogger<WireViewPlugin> logger;
     private readonly Func<List<string>> _discover;
     private readonly Func<string, IWireViewPort> _createPort;
+
     private IWireViewPort? _port;
 
     public WireViewProReader(ILogger<WireViewPlugin> logger)
@@ -492,7 +493,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
         for (var i = 0; i < 6; i++)
         {
-            var @base = OffReadings + i * PsSize;
+            var @base = OffReadings + (i * PsSize);
             voltage[i] = ReadI16(b, @base + PsVoltage) / 1000.0; // mV → V
             current[i] = ReadU32(b, @base + PsCurrent) / 1000.0; // mA → A
             power[i] = voltage[i] * current[i];
@@ -575,9 +576,9 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         };
     }
 
-    private static short ReadI16(byte[] b, int o) => (short)(b[o] | b[o + 1] << 8);
-    private static ushort ReadU16(byte[] b, int o) => (ushort)(b[o] | b[o + 1] << 8);
-    private static uint ReadU32(byte[] b, int o) => (uint)(b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24);
+    private static short ReadI16(byte[] b, int o) => (short)(b[o] | (b[o + 1] << 8));
+    private static ushort ReadU16(byte[] b, int o) => (ushort)(b[o] | (b[o + 1] << 8));
+    private static uint ReadU32(byte[] b, int o) => (uint)(b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24));
 
     private List<string> FindComPorts()
     {

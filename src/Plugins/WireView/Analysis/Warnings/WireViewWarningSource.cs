@@ -11,6 +11,7 @@ namespace RTXLens.Plugins.WireView.Analysis.Warnings;
 public sealed class WireViewWarningSource : IWarningSource
 {
     public string PluginId => WireViewIdentity.Id;
+
     public IReadOnlyList<WarningDefinition> Definitions => [
         new(WireViewWarningIds.Overtemperature, PluginId, "Overtemperature", "temperature") { LegacyIds = ["WireViewOvertemperature"] },
         new(WireViewWarningIds.Overcurrent, PluginId, "Total overcurrent", "current") { LegacyIds = ["WireViewOvercurrent"] },
@@ -20,6 +21,7 @@ public sealed class WireViewWarningSource : IWarningSource
         new(WireViewWarningIds.Imbalance, PluginId, "Current imbalance", "imbalance") { LegacyIds = ["WireViewImbalance"] },
         new(WireViewWarningIds.UnknownFault, PluginId, "Unrecognized device fault", "warning") { LegacyIds = ["WireViewUnknownFault"] },
     ];
+
     public WarningObservation[] Observe(SensorSnapshot snapshot, PluginSettings settings)
     {
         if (!settings.Enabled || !snapshot.Plugins.Any(health => health.PluginId == PluginId && health.State == PluginState.Ready))
@@ -29,9 +31,13 @@ public sealed class WireViewWarningSource : IWarningSource
 
         var observations = new List<WarningObservation>();
 
-        var statuses = snapshot.Sensors.Where(reading => reading.Identity.PluginId == PluginId && reading.Identity.Metric == SensorMetric.FaultStatus
-            && reading is { Quality: ReadingQuality.Valid, Value: { } value } && double.IsFinite(value)
-            && snapshot.Timestamp - reading.ObservedAt <= TimeSpan.FromMilliseconds(settings.StaleAfterMs));
+        var statuses = snapshot.Sensors
+            .Where(reading => reading.Identity.PluginId == PluginId && reading.Identity.Metric == SensorMetric.FaultStatus
+                                                                    && reading is { Quality: ReadingQuality.Valid, Value: { } value } &&
+                                                                    double.IsFinite(value)
+                                                                    && snapshot.Timestamp - reading.ObservedAt <=
+                                                                    TimeSpan.FromMilliseconds(settings.StaleAfterMs))
+            .ToArray();
 
         foreach (var reading in statuses)
         {
@@ -49,7 +55,7 @@ public sealed class WireViewWarningSource : IWarningSource
             void Fault(string typeId, ushort mask) => observations.Add(new WarningObservation(PluginId, reading.Identity.DeviceId, typeId,
                 true, (flags & mask) != 0, "Reported by WireView Pro II firmware."));
         }
-        
+
         var currentPins = snapshot.Sensors.Where(reading => reading.Identity.PluginId == PluginId
             && reading.Identity is { Component: SensorComponent.GpuPin, Metric: SensorMetric.Current }).ToArray();
 
@@ -59,9 +65,11 @@ public sealed class WireViewWarningSource : IWarningSource
             var active = snapshot.SettingsProfile is { Profile.UseWireViewOvercurrentFallback: true } applied && applied.WireViewDeviceId == deviceId;
             var alert = active ? snapshot.Alerts.FirstOrDefault(item => item.PluginId == PluginId && item.DeviceId == deviceId
                 && item.Kind == WireViewWarningIds.ProfilePinOvercurrent) : null;
+
             var complete = !active || currentPins.Count(reading => reading.Identity.DeviceId == deviceId
                 && reading is { Quality: ReadingQuality.Valid, Value: >= 0 }
                 && snapshot.Timestamp - reading.ObservedAt <= TimeSpan.FromMilliseconds(settings.StaleAfterMs)) == 6;
+
             var detail = alert is null ? "" : string.Join(" / ", alert.Pins.Select(pin => $"P{pin.Channel}: {pin.CurrentA:0.##} A"));
 
             observations.Add(new WarningObservation(PluginId, deviceId, WireViewWarningIds.ProfilePinOvercurrent,

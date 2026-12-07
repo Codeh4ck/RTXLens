@@ -81,7 +81,7 @@ internal static class WireViewDeviceEndpoints
             if (context.Connection.RemoteIpAddress is not { } remote || !IPAddress.IsLoopback(remote)
                 || context.Request.Headers.ContainsKey("Origin") || context.Request.Headers.ContainsKey("Sec-Fetch-Site")
                 || !(host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
-                    || IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address)))
+                    || (IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address))))
             {
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
@@ -90,13 +90,16 @@ internal static class WireViewDeviceEndpoints
             {
                 var changes = ReadWriteRequest(body);
                 var applied = await WireViewAccess.ExecuteAsync(runtime, plugin => plugin.Reader.ApplyConfig(changes), token);
+
                 logger.LogActivity(LogLevel.Information, "wireview.config-applied", ActivitySource, "Device settings saved and verified.");
+
                 return Results.Json(applied, WireViewJsonContext.Default.DeviceConfig);
             }
             catch (Exception error) when (error is IOException or TimeoutException or UnauthorizedAccessException)
             {
                 logger.LogActivity(LogLevel.Warning, "wireview.config-write-unverified", ActivitySource,
                     "Could not verify the device settings write. Refresh the device settings before retrying.", exception: error);
+
                 return Results.Json(new ErrorResponse("Could not verify the WireView settings. Refresh before trying again."),
                     WireViewJsonContext.Default.ErrorResponse, statusCode: StatusCodes.Status502BadGateway);
             }

@@ -66,13 +66,13 @@ public sealed class RangeMarkerTrack : Control
 
         if (ActivePosition is { } active && double.IsFinite(active))
         {
-            var x = inset + width * Math.Clamp(active, 0, 1);
+            var x = inset + (width * Math.Clamp(active, 0, 1));
             context.DrawRectangle(ActiveBrush, null, new Rect(x - 1.5, middle - 7, 3, 9), 1.5, 1.5);
         }
 
         if (ReferencePosition is { } reference && double.IsFinite(reference) && ReferenceBrush is { } brush)
         {
-            var x = inset + width * Math.Clamp(reference, 0, 1);
+            var x = inset + (width * Math.Clamp(reference, 0, 1));
             context.DrawEllipse(null, new Pen(brush, 1.5), new Point(x, middle + 3), 3, 3);
         }
     }

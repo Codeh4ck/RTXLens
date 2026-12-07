@@ -157,7 +157,7 @@ internal static class PsuComparisonTests
             for (var pin = 1; pin <= 6; pin++)
             {
                 sensors.Add(new SensorReading(new SensorIdentity("msi-psu", "psu", SensorComponent.PsuPin, SensorMetric.Current,
-                    pin, connector.ToString(CultureInfo.InvariantCulture)), SensorUnit.Amperes, connector + pin * 0.125, now));
+                    pin, connector.ToString(CultureInfo.InvariantCulture)), SensorUnit.Amperes, connector + (pin * 0.125), now));
             }
         }
 

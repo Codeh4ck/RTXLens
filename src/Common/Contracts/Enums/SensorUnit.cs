@@ -15,5 +15,6 @@ public enum SensorUnit
     BytesPerSecond,
     Seconds,
     Count,
-    MegabitsPerSecond
+    MegabitsPerSecond,
+    FramesPerSecond
 }

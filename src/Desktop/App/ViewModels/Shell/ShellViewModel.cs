@@ -79,6 +79,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     public AppPreferences Preferences { get; private set; }
     public bool ShowHardware { get; set; } = true;
     public bool ShowConfiguration { get; set; }
+    public bool ShowPerformanceChart { get; set; }
     public bool ShowFanCurve { get; set; }
 
     [ObservableProperty]
@@ -156,7 +157,10 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
             if (!status.Connected)
             {
                 _displayedSnapshot = null;
+
                 UpdateForegroundFrameRate(null);
+                Recorder.AcceptForegroundFrameRate(null, available: false);
+
                 Dashboard.Disconnect(Preferences);
             }
             else if (newlyConnected)
@@ -300,7 +304,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         _started = true;
         _displayTimer.Start();
 
-        UpdateFrameRatePolling();
+        _frameRateTimer.Start();
 
         StartConnection();
 
@@ -353,6 +357,8 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
             _ = ReleaseConnectionAsync(_connectionTask, stop, _http);
             _connectionStop = null;
+
+            Recorder.AcceptForegroundFrameRate(null, available: false);
         }
     }
 
@@ -372,7 +378,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     public void SetVisible(bool visible)
     {
         _frameRateVisible = visible;
-        UpdateFrameRatePolling();
+        ClearHiddenFrameRate();
 
         if (visible)
         {
@@ -385,15 +391,10 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void UpdateFrameRatePolling()
+    private void ClearHiddenFrameRate()
     {
-        if (_started && !_disposed && _frameRateVisible && ShowFpsCounter)
+        if (!_frameRateVisible || !ShowFpsCounter)
         {
-            _frameRateTimer.Start();
-        }
-        else
-        {
-            _frameRateTimer.Stop();
             UpdateForegroundFrameRate(null);
         }
     }
@@ -411,7 +412,10 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     private async Task RefreshForegroundFrameRateAsync()
     {
-        if (!_frameRateTimer.IsEnabled || _readingFrameRate)
+        var displayFps = _frameRateVisible && ShowFpsCounter;
+        var chartNeedsFps = !IsSimulation && ((_frameRateVisible && ShowPerformanceChart) || Recorder.IsRecordingForegroundFrameRate);
+
+        if (_readingFrameRate || (!displayFps && !chartNeedsFps))
         {
             return;
         }
@@ -426,6 +430,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
         double? value = null;
         var isDisplayRefreshRate = false;
+        var available = false;
 
         try
         {
@@ -434,11 +439,13 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
             using var response = await _http.GetAsync($"{ServiceRoutes.ForegroundFrameRate}/{_desktopSession}?includeDisplay=true", timeout.Token);
 
+            available = response.StatusCode == HttpStatusCode.NoContent;
             if (response.StatusCode == HttpStatusCode.OK)
             {
                 var body = await response.Content.ReadAsStringAsync(timeout.Token);
                 if (double.TryParse(body, NumberStyles.Float, CultureInfo.InvariantCulture, out var fps) && double.IsFinite(fps) && fps > 0)
                 {
+                    available = true;
                     value = fps;
                     isDisplayRefreshRate = response.Headers.TryGetValues(ServiceRoutes.ForegroundFrameRateUnitHeader, out var units)
                                            && units.Contains("Hz", StringComparer.OrdinalIgnoreCase);
@@ -452,9 +459,17 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             _readingFrameRate = false;
 
-            if (!_disposed && _frameRateTimer.IsEnabled && ReferenceEquals(connection, _connectionStop))
+            if (!_disposed && _connected && ReferenceEquals(connection, _connectionStop))
             {
-                UpdateForegroundFrameRate(value, isDisplayRefreshRate);
+                if (_frameRateVisible && ShowFpsCounter)
+                {
+                    UpdateForegroundFrameRate(value, isDisplayRefreshRate);
+                }
+
+                if (!IsSimulation)
+                {
+                    Recorder.AcceptForegroundFrameRate(isDisplayRefreshRate ? null : value, available);
+                }
             }
         }
     }
@@ -525,7 +540,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         if (fpsVisibilityChanged)
         {
             OnPropertyChanged(nameof(ShowFpsCounter));
-            UpdateFrameRatePolling();
+            ClearHiddenFrameRate();
         }
 
         Updates.Configure(preferences.AutomaticallyCheckForUpdates, preferences.UpdateFrequency);

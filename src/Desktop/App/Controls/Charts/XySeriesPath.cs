@@ -77,7 +77,7 @@ internal static class XySeriesPath
 
         while (low < high)
         {
-            var middle = low + (high - low) / 2;
+            var middle = low + ((high - low) / 2);
             if (samples[middle].X < value)
             {
                 low = middle + 1;
@@ -98,7 +98,7 @@ internal static class XySeriesPath
 
         while (low < high)
         {
-            var middle = low + (high - low) / 2;
+            var middle = low + ((high - low) / 2);
             if (samples[middle].X <= value)
             {
                 low = middle + 1;

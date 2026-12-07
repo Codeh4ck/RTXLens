@@ -175,7 +175,7 @@ internal static class GenericNvidiaTests
 
     private static void DecodesDriverTemperaturesForEachSupportedGeneration()
     {
-        uint[] channels = [0, 38 * 256 + 128, 46 * 256, 0, 0, 0, 0, 57 * 256, 0, 69 * 256];
+        uint[] channels = [0, (38 * 256) + 128, 46 * 256, 0, 0, 0, 0, 57 * 256, 0, 69 * 256];
         foreach (var (model, primaryName, junction) in new[]
         {
             ("RTX 2080 Ti", "GPU Hot Spot", 69), ("RTX 3080", "GPU Hot Spot", 69),

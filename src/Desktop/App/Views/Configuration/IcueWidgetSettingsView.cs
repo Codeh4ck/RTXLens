@@ -456,7 +456,8 @@ internal sealed class IcueWidgetSettingsView : UserControl
         var values = new Dictionary<string, string>
         {
             ["temperatureUnit"] = preferences.Fahrenheit ? "°F" : "°C",
-            ["asusMetric"] = pinMetric, ["wireviewMetric"] = pinMetric,
+            ["asusMetric"] = pinMetric,
+            ["wireviewMetric"] = pinMetric,
             ["showPeak"] = preferences.ShowPeakHold ? "true" : "false",
             ["showHeadroom"] = preferences.ShowHeadroom ? "true" : "false",
             ["asusCompare"] = preferences.ShowAsusPsuCurrent ? "true" : "false",

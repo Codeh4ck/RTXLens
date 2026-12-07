@@ -53,7 +53,7 @@ internal static class WarningProfileEndpoints
 
         profiles.MapPost("/debug-power", (DebugPowerFrame frame, HttpContext context, DebugPowerSimulation simulation) =>
         {
-            if (!IsLocalClient(context.Request) || context.Connection.RemoteIpAddress is { } remote && !IPAddress.IsLoopback(remote))
+            if (!IsLocalClient(context.Request) || (context.Connection.RemoteIpAddress is { } remote && !IPAddress.IsLoopback(remote)))
             {
                 return Results.StatusCode(StatusCodes.Status403Forbidden);
             }
@@ -112,6 +112,6 @@ internal static class WarningProfileEndpoints
         var host = request.Host.Host.Trim('[', ']');
         return !request.Headers.ContainsKey("Origin") && !request.Headers.ContainsKey("Sec-Fetch-Site")
             && (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
-                || IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address));
+                || (IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address)));
     }
 }
