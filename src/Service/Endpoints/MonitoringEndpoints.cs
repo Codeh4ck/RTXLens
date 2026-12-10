@@ -44,6 +44,22 @@ internal static class MonitoringEndpoints
                 return Results.Text(reading.Value.ToString("R", CultureInfo.InvariantCulture));
             });
 
+        app.MapGet("/" + ServiceRoutes.FramePacing + "/{session:int:min(1)}",
+            (int session, Guid capture, Guid? instance, long? after, bool? flush, HttpContext context, ForegroundFrameRate frameRate) =>
+            {
+                if (!IsLocalDesktop(context))
+                {
+                    return Results.StatusCode(StatusCodes.Status403Forbidden);
+                }
+
+                if (capture == Guid.Empty || after is < 0)
+                {
+                    return Results.BadRequest();
+                }
+
+                return Results.Json(frameRate.ReadPacing(session, capture, instance, after ?? 0, flush == true), AppJsonContext.Default.FramePacingPage);
+            });
+
         app.MapPost("/" + ServiceRoutes.ForegroundFrameRate + "/{session:int:min(1)}/{pid:int:min(0)}",
             (int session, int pid, int? displayHz, HttpContext context, ForegroundFrameRate frameRate) =>
             {

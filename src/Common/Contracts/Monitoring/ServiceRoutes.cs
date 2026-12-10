@@ -12,6 +12,7 @@ public static class ServiceRoutes
     public const string WarningHistory = "warnings/history";
     public const string WarningStream = "warnings/stream";
     public const string ForegroundFrameRate = "foreground-fps";
+    public const string FramePacing = "frame-pacing";
     public const string WidgetFrameRate = "foreground-fps/widget";
     public const string ForegroundFrameRateUnitHeader = "X-RTXLens-Frame-Rate-Unit";
     public const string Sensors = "sensors";

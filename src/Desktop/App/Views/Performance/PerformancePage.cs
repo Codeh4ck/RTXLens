@@ -21,6 +21,8 @@ internal sealed class PerformancePage : UserControl
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly StackPanel _sources = new() { Spacing = 8 };
     private readonly StackPanel _plots = new() { Spacing = 10 };
+    private TextBlock? _frameRateEmpty;
+    private TextBlock? _frameTimeEmpty;
     private readonly Dictionary<string, XyLineChart> _charts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CheckBox> _selectors = new(StringComparer.Ordinal);
     private readonly List<(CheckBox CheckBox, string[] Keys)> _bulkSelectors = [];
@@ -44,15 +46,17 @@ internal sealed class PerformancePage : UserControl
     private bool _updating;
     private int _dirty = 1;
 
-    public PerformancePage(PerformanceRecorder recorder)
+    public PerformancePage(PerformanceRecorder recorder, Func<Task>? stopRecording = null)
     {
         _recorder = recorder;
         _importAlert = Alert(dismiss: DismissImportAlert);
         _start = ActionButton("New recording", "chart-record", recorder.Start);
-        _stop = ActionButton("Stop recording", "chart-stop", recorder.Stop);
+        _stop = stopRecording is null ? ActionButton("Stop recording", "chart-stop", recorder.Stop)
+            : ActionButton("Stop recording", "chart-stop", stopRecording);
         _clear = ActionButton("Clear recording", DesktopIcons.ChartClear, recorder.Clear);
         _import = ActionButton("Import recording", "chart-import", ImportAsync);
         _export = ActionButton("Export recording", DesktopIcons.ChartExport, ExportAsync);
+        var compare = ActionButton("Compare recordings", "chart-compare", OpenComparison);
 
         var actions = new WrapPanel
         {
@@ -60,7 +64,7 @@ internal sealed class PerformancePage : UserControl
             LineSpacing = 6,
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
-            Children = { _start, _stop, _clear, _import, _export }
+            Children = { _start, _stop, _clear, _import, _export, compare }
         };
 
         foreach (var button in actions.Children)
@@ -284,6 +288,7 @@ internal sealed class PerformancePage : UserControl
         AddRow("Fit session", "Show the full recording, from its first sample to its last.");
         AddRow("Follow latest", "Keep the newest samples in view as the recording grows.");
         AddRow("Legend", "Shows the latest reading in view for each trace, or its reading at the timestamp you hover over.");
+        AddRow("Frame time", "Select Frame time before recording to capture displayed frames. Compare recordings offers a frame budget for reviewing slow frames.");
 
         return new LensWindow
         {
@@ -387,7 +392,7 @@ internal sealed class PerformancePage : UserControl
 
         try
         {
-            UpdateSelectors(frame.Series);
+            UpdateSelectors(frame.Series.Where(series => !series.Trace.IsDesktopFrameRate).ToArray());
             UpdatePlots(frame);
             UpdateTimeline();
         }
@@ -468,6 +473,14 @@ internal sealed class PerformancePage : UserControl
 
                     var input = new CheckBox { Content = row, IsChecked = item.Selected };
                     AutomationProperties.SetName(input, item.Trace.Label);
+                    if (item.Trace.IsFrameTime)
+                    {
+                        ToolTip.SetTip(input, "Record individual displayed frames from the active app for frame pacing analysis.");
+                    }
+                    else if (item.Trace.PlotGroup == PerformanceTrace.FrameRateCategory)
+                    {
+                        ToolTip.SetTip(input, "When measured FPS is unavailable, the chart records the monitor refresh rate as Desktop framerate (Hz).");
+                    }
 
                     input.IsCheckedChanged += (_, _) =>
                     {
@@ -546,7 +559,13 @@ internal sealed class PerformancePage : UserControl
 
     private void UpdatePlots(PerformanceChartFrame frame)
     {
-        var groups = frame.Series.Where(series => series is { Selected: true, Count: > 0 }).GroupBy(series => series.Trace.PlotGroup).ToArray();
+        var groups = frame.Series
+            .Where(series => series.Selected && (series.Count > 0 || (frame.StartedAt.HasValue
+                                                                      && (series.Trace.IsFrameTime
+                                                                          || series.Trace is { PlotGroup: PerformanceTrace.FrameRateCategory, IsDesktopFrameRate: false }))))
+            .GroupBy(series => series.Trace.PlotGroup)
+            .ToArray();
+
         var names = groups.Select(group => group.Key).ToArray();
 
         if (!_charts.Keys.SequenceEqual(names, StringComparer.Ordinal))
@@ -554,9 +573,13 @@ internal sealed class PerformancePage : UserControl
             _charts.Clear();
             _plots.Children.Clear();
 
+            _frameRateEmpty = null;
+            _frameTimeEmpty = null;
+
             foreach (var name in names)
             {
                 var chart = new XyLineChart { Height = 245, FollowLatest = _followLatest, ShowLegendValues = true };
+
                 chart.PropertyChanged += (_, args) =>
                 {
                     if (args.Property == XyLineChart.VisibleXRangeProperty && !_updating)
@@ -567,7 +590,25 @@ internal sealed class PerformancePage : UserControl
 
                 _charts.Add(name, chart);
 
-                var plot = DashboardSection(name, null, chart);
+                Control content = chart;
+
+                switch (name)
+                {
+                    case PerformanceTrace.FrameRateCategory:
+                        _frameRateEmpty = Caption();
+                        _frameRateEmpty.Margin = new Thickness(4, 8);
+
+                        content = new Panel { Children = { chart, _frameRateEmpty } };
+                        break;
+                    case PerformanceTrace.FrameTimeGroup:
+                        _frameTimeEmpty = Caption();
+                        _frameTimeEmpty.Margin = new Thickness(4, 8);
+
+                        content = new Panel { Children = { chart, _frameTimeEmpty } };
+                        break;
+                }
+
+                var plot = DashboardSection(name, null, content);
                 plot.Padding = new Thickness(10);
 
                 _plots.Children.Add(plot);
@@ -577,7 +618,23 @@ internal sealed class PerformancePage : UserControl
         foreach (var group in groups)
         {
             var chart = _charts[group.Key];
-            var trace = group.First().Trace;
+            var recorded = group.Where(series => series.Count > 0).ToArray();
+            var trace = (recorded.FirstOrDefault() ?? group.First()).Trace;
+
+            if (group.Key == PerformanceTrace.FrameRateCategory && _frameRateEmpty is { } empty)
+            {
+                chart.IsVisible = recorded.Length > 0;
+                empty.IsVisible = !chart.IsVisible;
+                empty.Text = frame.Recording ? "Waiting for a frame rate reading." : "No frame rate readings were captured.";
+            }
+
+            if (trace.IsFrameTime && _frameTimeEmpty is { } frameTimeEmpty)
+            {
+                chart.IsVisible = recorded.Length > 0;
+                frameTimeEmpty.IsVisible = !chart.IsVisible;
+                frameTimeEmpty.Text = frame.Recording ? "Waiting for displayed frames from the active app." : "No displayed frame timings were captured.";
+            }
+
             var minimum = double.PositiveInfinity;
             var maximum = double.NegativeInfinity;
 
@@ -600,15 +657,19 @@ internal sealed class PerformancePage : UserControl
             }
 
             var padding = Math.Max((maximum - minimum) * 0.08, 0.05);
-
             var duration = Math.Max(10, frame.DurationSeconds);
 
             chart.XAxis = new XyAxis(new XyRange(0, duration), Formatter: FormatTime, ReadoutFormatter: FormatHoverTime, TickGranularity: 1);
-            chart.YAxis = new XyAxis(new XyRange(minimum - padding, maximum + padding), Formatter: value => trace.Identity.Metric == Contracts.Enums.SensorMetric.LinkGeneration ? $"Gen {value:0}" : trace.FormatValue(value),
+
+            var mixedFrameRates = group.Key == PerformanceTrace.FrameRateCategory && recorded.Length > 1;
+
+            chart.YAxis = new XyAxis(new XyRange(minimum - padding, maximum + padding), Title: mixedFrameRates ? "FPS / Hz" : "",
+                Formatter: value => mixedFrameRates ? $"{value:0.##}"
+                    : trace.Identity.Metric == Contracts.Enums.SensorMetric.LinkGeneration ? $"Gen {value:0}" : trace.FormatValue(value),
                 TickGranularity: trace.Stepped ? 1 : null);
 
-            chart.HoverLookup = CreateHoverLookup(frame.SessionId, [.. group.Select(series => series.Trace.Key)]);
-            chart.Series = [.. group.Select(GetChartSeries)];
+            chart.HoverLookup = CreateHoverLookup(frame.SessionId, [.. recorded.Select(series => series.Trace.Key)]);
+            chart.Series = [.. recorded.Select(GetChartSeries)];
             chart.VisibleXRange = _followLatest ? new XyRange(Math.Max(0, duration - 60), duration) : _visibleRange;
         }
     }
@@ -674,7 +735,11 @@ internal sealed class PerformancePage : UserControl
         }
 
         var output = new XySeries(trace.Label, series.Samples.Select(sample => new XySample(sample.Seconds, sample.Value)).ToArray(),
-            TraceColor(trace), trace.FormatValue) { Stepped = trace.Stepped };
+            TraceColor(trace), trace.FormatValue)
+        {
+            Stepped = trace.Stepped,
+            LineStyle = trace.IsDesktopFrameRate ? DashStyle.Dash : null
+        };
 
         _traceSamples[trace.Key] = (series.Samples, output);
         return output;
@@ -694,6 +759,23 @@ internal sealed class PerformancePage : UserControl
     private static string FormatTime(double seconds) => TimeSpan.FromSeconds(seconds).ToString(@"hh\:mm\:ss");
 
     private static string FormatHoverTime(double seconds) => TimeSpan.FromMilliseconds(Math.Round(seconds * 1000)).ToString(@"hh\:mm\:ss\.fff");
+
+    private void OpenComparison()
+    {
+        if (TopLevel.GetTopLevel(this) is not Window owner)
+        {
+            return;
+        }
+
+        if (owner.OwnedWindows.OfType<PerformanceComparisonWindow>().FirstOrDefault() is { } existing)
+        {
+            existing.WindowState = WindowState.Normal;
+            existing.Activate();
+            return;
+        }
+
+        new PerformanceComparisonWindow(_recorder).Show(owner);
+    }
 
     private Task ImportAsync() => ImportAsync(PickRecordingAsync);
 
@@ -722,16 +804,12 @@ internal sealed class PerformancePage : UserControl
         {
             await using var stream = await open();
 
-            switch (stream)
+            if (stream is null)
             {
-                case null:
-                    return;
-                case { CanSeek: true, Length: > PerformanceRecordingFile.MaximumFileBytes }:
-                    throw new InvalidDataException("The recording exceeds the supported file size.");
+                return;
             }
 
-            using var reader = new StreamReader(stream);
-            _recorder.Import(await Task.Run(async () => PerformanceRecordingFile.Deserialize(await reader.ReadToEndAsync())));
+            _recorder.Import(await Task.Run(() => PerformanceRecordingFile.ReadAsync(stream)));
 
             RenderFrame();
         }

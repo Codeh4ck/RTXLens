@@ -342,7 +342,7 @@ internal sealed partial class ShellWindow : LensWindow
             Page.Configuration => new ConfigurationPage(_model),
             Page.Warnings => new WarningsPage(_model),
             Page.Settings => new SettingsPage(_model),
-            Page.Performance => new PerformancePage(_model.Recorder),
+            Page.Performance => new PerformancePage(_model.Recorder, _model.StopPerformanceRecordingAsync),
             Page.EventLog => new EventLogPage(_model.Logs, _model.StopToken, _model.LocalEvents),
             _ when panel is not null => new HardwarePage(panel, _model),
             _ => new TextBlock

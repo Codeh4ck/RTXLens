@@ -524,9 +524,10 @@ footer { margin: 12px; color: var(--muted); font-size: 12px; }
 
         context.font = "12px Segoe UI, sans-serif";
         context.lineWidth = 1;
+        const axisTrace = selected[0]?.trace;
+        const mixedFrameRates = axisTrace?.group === "Frame rate" && selected.some(series => series.trace.unit !== axisTrace.unit);
         for (let index = 0; index <= 4; index++) {
             const fraction = index / 4;
-            const axisTrace = selected[0]?.trace;
             const rawValue = maximum - fraction * (maximum - minimum);
             const value = axisTrace?.stepped ? Math.round(rawValue) : rawValue;
             const axisY = y(value);
@@ -539,7 +540,8 @@ footer { margin: 12px; color: var(--muted); font-size: 12px; }
             context.textAlign = "right";
             if (value >= minimum && value <= maximum && (!axisTrace?.stepped || index === 0 ||
                 value !== Math.round(maximum - (index - 1) / 4 * (maximum - minimum)))) {
-                const label = axisTrace?.group === "PCIe link generation" ? "Gen " + format(value)
+                const label = mixedFrameRates ? format(value)
+                    : axisTrace?.group === "PCIe link generation" ? "Gen " + format(value)
                     : axisTrace ? formatValue(axisTrace, value) : format(value);
                 context.fillText(label, area.left - 8, axisY + 4);
             }
@@ -650,6 +652,7 @@ footer { margin: 12px; color: var(--muted); font-size: 12px; }
         context.strokeStyle = trace.trace.color;
         context.fillStyle = trace.trace.color;
         context.lineWidth = 1.7;
+        context.setLineDash(trace.trace.group === "Frame rate" && trace.trace.unit === "Hz" ? [4, 3] : []);
         context.beginPath();
         let connected = false;
         let previousY;
@@ -710,6 +713,7 @@ footer { margin: 12px; color: var(--muted); font-size: 12px; }
 
         flush();
         context.stroke();
+        context.setLineDash([]);
         if (count === 1) {
             context.beginPath();
             context.arc(x(singlePoint.seconds), y(singlePoint.value), 2.5, 0, Math.PI * 2);

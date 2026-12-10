@@ -2,10 +2,11 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using RTXLens.Contracts.Monitoring;
 
 namespace RTXLens.Service.Services;
 
-internal sealed class ForegroundFrameRate(string traceSession, TimeProvider time, ILogger<ForegroundFrameRate> logger) : BackgroundService
+internal sealed partial class ForegroundFrameRate(string traceSession, TimeProvider time, ILogger<ForegroundFrameRate> logger) : BackgroundService
 {
     private static readonly TimeSpan ForegroundLifetime = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan RequestLifetime = TimeSpan.FromSeconds(4);
@@ -18,7 +19,6 @@ internal sealed class ForegroundFrameRate(string traceSession, TimeProvider time
     private DateTimeOffset _sampleAt;
 
     internal readonly record struct Reading(double Value, bool IsDisplayRefreshRate);
-
     private readonly record struct Focus(int ProcessId, int? DisplayHz, DateTimeOffset ReportedAt);
     private readonly record struct Target(int Session, int ProcessId);
 
@@ -62,7 +62,6 @@ internal sealed class ForegroundFrameRate(string traceSession, TimeProvider time
                 return ReadSession(console, includeDisplay: true, now);
             }
 
-            // A single signed-in remote session can supply the reading when the console has no Notifier.
             var sessions = _focus.Where(pair => now - pair.Value.ReportedAt < ForegroundLifetime).Take(2).ToArray();
             return sessions.Length == 1 ? ReadSession(sessions[0].Key, includeDisplay: true, now) : null;
         }
@@ -205,7 +204,7 @@ internal sealed class ForegroundFrameRate(string traceSession, TimeProvider time
         {
             "--session_name", traceSession,
             "--stop_existing_session", "--terminate_on_proc_exit", "--output_stdout", "--no_console_stats",
-            "--no_track_input", "--no_track_gpu", "--exclude_dropped", "--v1_metrics"
+            "--no_track_input", "--no_track_gpu", "--exclude_dropped", "--v1_metrics", "--qpc_time"
         })
         {
             startInfo.ArgumentList.Add(argument);
@@ -221,21 +220,29 @@ internal sealed class ForegroundFrameRate(string traceSession, TimeProvider time
 
             var drainErrors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
 
+            var samples = new PresentMonFrameSamples(time, target.ProcessId, family.Contains);
+            lock (_sync)
+            {
+                _activePacing = (target, samples);
+            }
+
             try
             {
-                var samples = new PresentMonFrameSamples(time, target.ProcessId, family.Contains);
                 while (await process.StandardOutput.ReadLineAsync(token) is { } line)
                 {
-                    if (samples.Accept(line) is { } fps)
+                    lock (_sync)
                     {
-                        lock (_sync)
+                        var now = time.GetUtcNow();
+                        var capturePacing = target.Session == _pacingSession && now < _pacingUntil;
+                        if (samples.Accept(line, capturePacing) is { } fps)
                         {
-                            var now = time.GetUtcNow();
                             if (GetTarget(now) == target)
                             {
                                 _fps = fps;
                                 _sampleAt = now;
                             }
+
+                            PublishPacing(target, now, samples.Pacing);
                         }
                     }
                 }
@@ -248,6 +255,17 @@ internal sealed class ForegroundFrameRate(string traceSession, TimeProvider time
             }
             finally
             {
+                lock (_sync)
+                {
+                    var now = time.GetUtcNow();
+                    if (target.Session == _pacingSession && now < _pacingUntil)
+                    {
+                        PublishPacing(target, now, samples.FlushPacing());
+                    }
+
+                    _activePacing = null;
+                }
+
                 await StopCaptureAsync(executable, process);
 
                 await drainErrors;
@@ -333,21 +351,34 @@ internal sealed class ForegroundFrameRate(string traceSession, TimeProvider time
 internal sealed class PresentMonFrameSamples(TimeProvider time, int foregroundProcess, Func<int, bool>? belongsToForeground = null)
 {
     private long _windowStart = time.GetTimestamp();
-    private readonly Dictionary<(int ProcessId, string Chain), (int Frames, double Milliseconds)> _chains = [];
+    private readonly Dictionary<(int ProcessId, string Chain), ChainSamples> _chains = [];
+    private readonly long _timestampOrigin = time.GetTimestamp();
+    private readonly DateTimeOffset _utcOrigin = time.GetUtcNow();
+    private (int ProcessId, string Chain)? _pacingChain;
+    private Guid _stream;
+    private int _timestampFromEnd;
+    private int _displayDelayFromEnd;
+
+    public FramePacingBatch? Pacing { get; private set; }
     private int _processFromEnd;
     private int _swapChainFromEnd;
     private int _durationFromEnd;
 
-    public double? Accept(string line)
+    public double? Accept(string line, bool capturePacing = false)
     {
         var fields = line.Split(',');
+
         if (fields[0] == "Application")
         {
             _processFromEnd = fields.Length - Array.IndexOf(fields, "ProcessID");
             _swapChainFromEnd = fields.Length - Array.IndexOf(fields, "SwapChainAddress");
-            _durationFromEnd = fields.Length - Array.FindIndex(fields, field => field.Equals("MsBetweenDisplayChange", StringComparison.OrdinalIgnoreCase));
+            _durationFromEnd = ColumnFromEnd("MsBetweenDisplayChange");
+            _timestampFromEnd = ColumnFromEnd("QPCTime");
+            _displayDelayFromEnd = ColumnFromEnd("MsUntilDisplayed");
 
             _chains.Clear();
+            _pacingChain = null;
+            Pacing = null;
             _windowStart = time.GetTimestamp();
 
             return null;
@@ -365,9 +396,32 @@ internal sealed class PresentMonFrameSamples(TimeProvider time, int foregroundPr
         }
 
         var chain = (processId, fields[^_swapChainFromEnd]);
-        var sample = _chains.GetValueOrDefault(chain);
+        if (!_chains.TryGetValue(chain, out var sample))
+        {
+            _chains.Add(chain, sample = new ChainSamples());
+        }
 
-        _chains[chain] = (sample.Frames + 1, sample.Milliseconds + duration);
+        sample.Frames++;
+        sample.Milliseconds += duration;
+
+        if (capturePacing && _timestampFromEnd > 0 && _timestampFromEnd <= fields.Length &&
+            _displayDelayFromEnd > 0 && _displayDelayFromEnd <= fields.Length &&
+            long.TryParse(fields[^_timestampFromEnd], NumberStyles.None, CultureInfo.InvariantCulture, out var timestamp) &&
+            double.TryParse(fields[^_displayDelayFromEnd], NumberStyles.Float, CultureInfo.InvariantCulture, out var delay) &&
+            delay is >= 0 and <= 2000)
+        {
+            var sinceOrigin = time.GetElapsedTime(_timestampOrigin, timestamp).TotalMilliseconds + delay;
+            var now = time.GetElapsedTime(_timestampOrigin).TotalMilliseconds;
+
+            if (sinceOrigin >= -5000 && sinceOrigin <= now + 50 && now - sinceOrigin <= 5000)
+            {
+                var history = sample.History ??= [];
+                if (history.Count < 4096)
+                {
+                    history.Add(new(_utcOrigin.AddMilliseconds(sinceOrigin), duration));
+                }
+            }
+        }
 
         if (time.GetElapsedTime(_windowStart) < TimeSpan.FromSeconds(1))
         {
@@ -376,11 +430,59 @@ internal sealed class PresentMonFrameSamples(TimeProvider time, int foregroundPr
 
         var best = _chains
             .Where(pair => pair.Value.Milliseconds >= 100)
-            .MaxBy(pair => (pair.Value.Frames, pair.Key.ProcessId == foregroundProcess)).Value;
+            .MaxBy(pair => (pair.Value.Frames, pair.Key.ProcessId == foregroundProcess));
+
+        Pacing = capturePacing && best.Value?.History is { Count: > 0 } ? TakePacing(best.Key, best.Value) : null;
+
+        if (Pacing is null && (best.Value is null || !capturePacing || best.Key != _pacingChain))
+        {
+            _pacingChain = null;
+        }
 
         _chains.Clear();
         _windowStart = time.GetTimestamp();
 
-        return best.Frames > 0 ? 1000 * best.Frames / best.Milliseconds : null;
+        return best.Value is { } winner ? 1000 * winner.Frames / winner.Milliseconds : null;
+
+        int ColumnFromEnd(string name)
+        {
+            var index = Array.FindIndex(fields, field => field.Equals(name, StringComparison.OrdinalIgnoreCase));
+            return index < 0 ? 0 : fields.Length - index;
+        }
+    }
+
+    public FramePacingBatch? FlushPacing()
+    {
+        if (_pacingChain is { } active)
+        {
+            return _chains.GetValueOrDefault(active) is { History.Count: > 0 } main ? TakePacing(active, main) : null;
+        }
+
+        var best = _chains
+            .Where(pair => pair.Value.History is { Count: > 0 })
+            .MaxBy(pair => (pair.Value.Frames, pair.Key.ProcessId == foregroundProcess));
+
+        return best.Value is null ? null : TakePacing(best.Key, best.Value);
+    }
+
+    private FramePacingBatch TakePacing((int ProcessId, string Chain) chain, ChainSamples samples)
+    {
+        if (_pacingChain != chain)
+        {
+            _pacingChain = chain;
+            _stream = Guid.NewGuid();
+        }
+
+        var frames = samples.History!;
+        samples.History = null;
+
+        return new(_stream, [.. frames.OrderBy(frame => frame.DisplayedAt)]);
+    }
+
+    private sealed class ChainSamples
+    {
+        public int Frames { get; set; }
+        public double Milliseconds { get; set; }
+        public List<DisplayedFrame>? History { get; set; }
     }
 }

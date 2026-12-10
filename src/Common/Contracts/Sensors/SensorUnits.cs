@@ -14,6 +14,8 @@ public static class SensorUnits
         SensorMetric.Clock => SensorUnit.Megahertz,
         SensorMetric.FanSpeed => SensorUnit.Rpm,
         SensorMetric.FrameRate => SensorUnit.FramesPerSecond,
+        SensorMetric.DisplayRefreshRate => SensorUnit.Hertz,
+        SensorMetric.FrameTime => SensorUnit.Milliseconds,
         SensorMetric.Utilization or SensorMetric.ImbalancePercentage or SensorMetric.FanDuty => SensorUnit.Percent,
         SensorMetric.MemoryUsed or SensorMetric.MemoryTotal or SensorMetric.MemoryFree => SensorUnit.Megabytes,
         SensorMetric.ImbalanceDetected or SensorMetric.OvercurrentDetected or SensorMetric.FanAutomatic => SensorUnit.Boolean,

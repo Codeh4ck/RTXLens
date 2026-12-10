@@ -48,7 +48,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
         }
     }
 
-    public void AcceptForegroundFrameRate(double? measuredFps, bool available)
+    public void AcceptForegroundFrameRate(double? value, bool available, bool isDisplayRefreshRate = false)
     {
         lock (_gate)
         {
@@ -67,25 +67,43 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
                     return;
                 }
 
-                var reading = new SensorReading(identity, SensorUnit.FramesPerSecond, null, now);
-                var trace = PerformanceTrace.Create(reading, "Windows", _traces.Count)!;
-
-                state = new TraceState(trace) { StaleAfter = TimeSpan.FromSeconds(4) };
-
-                _traces.Add(trace.Key, state);
+                state = CreateFrameRateTrace(identity, _traces.Count, now);
+                _traces.Add(state.Trace.Key, state);
             }
 
+            SetFramePacingAvailability(available, now);
+
+            var valid = available && value is > 0 and { } reading && double.IsFinite(reading) ? value : null;
             state.Available = available;
             state.LastSeen = now;
+            UpdateDuration();
+            Capture(state, isDisplayRefreshRate ? null : valid);
 
-            if (available && measuredFps is > 0 and { } value && double.IsFinite(value))
+            var desktopIdentity = PerformanceTrace.DesktopFrameRateIdentity;
+            if (!_traces.TryGetValue(desktopIdentity.Key, out var desktop) && isDisplayRefreshRate && valid.HasValue && _traces.Count < 256)
             {
-                UpdateDuration();
-                RecordSample(state, now, value);
+                desktop = CreateFrameRateTrace(desktopIdentity, _traces.Count, now);
+                desktop.Selected = state.Selected;
+                _traces.Add(desktop.Trace.Key, desktop);
             }
-            else
+
+            if (desktop is not null)
             {
-                AddGap(state);
+                desktop.Available = available;
+                desktop.LastSeen = now;
+                Capture(desktop, isDisplayRefreshRate ? valid : null);
+            }
+
+            void Capture(TraceState target, double? sample)
+            {
+                if (sample is { } number)
+                {
+                    RecordSample(target, now, number);
+                }
+                else
+                {
+                    AddGap(target);
+                }
             }
         }
 
@@ -219,7 +237,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
                 && reading is { Quality: ReadingQuality.Valid, Value: { } value } && double.IsFinite(value)
                 && reading.ObservedAt <= now && now - reading.ObservedAt <= TimeSpan.FromMilliseconds(settings.StaleAfterMs);
 
-            foreach (var state in _traces.Values.Where(state => !state.Trace.IsForegroundFrameRate && !found.Contains(state.Trace.Key)))
+            foreach (var state in _traces.Values.Where(state => !state.Trace.UsesFrameRateFeed && !found.Contains(state.Trace.Key)))
             {
                 state.Available = false;
                 AddGap(state);
@@ -243,17 +261,10 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
     {
         lock (_gate)
         {
-            if (!_traces.TryGetValue(key, out var state) || state.Selected == selected)
+            if (!SetSelection(key, selected))
             {
                 return;
             }
-
-            if (!selected)
-            {
-                AddGap(state);
-            }
-
-            state.Selected = selected;
         }
 
         Changed?.Invoke();
@@ -277,6 +288,8 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
             _sessionId = Guid.NewGuid().ToString("N");
             _startedAt = _clock.GetUtcNow();
             _startedTimestamp = _clock.GetTimestamp();
+            _framePacingStream = null;
+            _framePacingFrom = _startedAt.Value;
 
             _duration = 0;
             _sampleCount = 0;
@@ -451,12 +464,9 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
             foreach (var live in existing.Values.Where(state => state.Available && !imported.ContainsKey(state.Trace.Key)))
             {
                 var trace = live.Trace;
-                while (!colors.Add(trace.Color))
+                while (!colors.Add(trace.Color) && !trace.IsDesktopFrameRate)
                 {
-                    var sample = new SensorReading(trace.Identity, SensorUnits.For(trace.Identity.Metric), 0, _clock.GetUtcNow());
-                    var definition = PerformanceTrace.Create(sample, trace.Source, colorIndex++)!;
-
-                    trace = trace with { Color = definition.Color };
+                    trace = trace with { Color = PerformanceTrace.ColorFor(colorIndex++) };
                 }
 
                 imported.Add(live.Trace.Key, new TraceState(trace)
@@ -465,6 +475,20 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
                     LastSeen = live.LastSeen,
                     StaleAfter = live.StaleAfter
                 });
+            }
+
+            var primaryIdentity = PerformanceTrace.ForegroundFrameRateIdentity;
+            if (imported.GetValueOrDefault(PerformanceTrace.DesktopFrameRateIdentity.Key) is { } desktop)
+            {
+                if (!imported.TryGetValue(primaryIdentity.Key, out var primary))
+                {
+                    primary = CreateFrameRateTrace(primaryIdentity, colorIndex, _clock.GetUtcNow());
+                    primary.Imported = true;
+                    imported.Add(primary.Trace.Key, primary);
+                }
+
+                primary.Selected |= desktop.Selected;
+                desktop.Selected = primary.Selected;
             }
 
             _traces.Clear();
@@ -486,7 +510,14 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
         Changed?.Invoke();
     }
 
-    private bool IsTraceEnabled(TraceState state) => state.Trace.IsForegroundFrameRate || _settings.GetValueOrDefault(state.Trace.Identity.PluginId)?.Enabled == true;
+    private static TraceState CreateFrameRateTrace(SensorIdentity identity, int colorIndex, DateTimeOffset now)
+    {
+        var reading = new SensorReading(identity, SensorUnits.For(identity.Metric), null, now);
+        return new(PerformanceTrace.Create(reading, "Windows", colorIndex)!) { StaleAfter = TimeSpan.FromSeconds(4) };
+    }
+
+    private bool IsTraceEnabled(TraceState state) => state.Trace.UsesFrameRateFeed
+        || _settings.GetValueOrDefault(state.Trace.Identity.PluginId)?.Enabled == true;
 
     private bool RecordSample(TraceState state, DateTimeOffset observedAt, double value)
     {

@@ -28,6 +28,8 @@ if (args.Contains("--verify-msi-curve-hardware"))
 using var profileServices = TestHardwareCatalog.Services;
 GenericNvidiaTests.Run(runner);
 runner.Run(ForegroundFrameRateTests.DisplaysTheDominantSwapChainsFrameRate);
+runner.Run(ForegroundFrameRateTests.CapturesTimestampedFramesFromTheWinningSwapChain);
+await runner.RunAsync(ForegroundFrameRateTests.FramePacingIsLocalAndExcludesDesktopRefreshAsync);
 runner.Run(ForegroundFrameRateTests.IncludesRendererAndRejectsOtherApplicationsWithTheSameExecutable);
 runner.Run(ForegroundFrameRateTests.DisplaysOnlyFreshRefreshRateFromTheRequestedSession);
 await runner.RunAsync(ForegroundFrameRateTests.SendsDisplayRefreshRateWhenTheDesktopRequestsItAsync);

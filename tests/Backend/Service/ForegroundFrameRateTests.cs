@@ -32,6 +32,54 @@ internal static class ForegroundFrameRateTests
         TestAssert.True(result is > 59.9 and < 60.1, "The main swap chain should report about 60 displayed FPS.");
     }
 
+    internal static void CapturesTimestampedFramesFromTheWinningSwapChain()
+    {
+        var clock = new SampleClock();
+        var samples = new PresentMonFrameSamples(clock, 42);
+        samples.Accept("Application,ProcessID,SwapChainAddress,MsUntilDisplayed,msBetweenDisplayChange,QPCTime");
+        clock.Timestamp = TimeSpan.TicksPerMillisecond * 100;
+        samples.Accept("Other.exe,99,0x1,2,100,150000", capturePacing: true);
+        samples.Accept("Game.exe,42,0x1,2,100,500000", capturePacing: true);
+        samples.Accept("Game.exe,42,0x2,2,150,500000", capturePacing: true);
+
+        clock.Timestamp = TimeSpan.TicksPerSecond;
+        var fps = samples.Accept("Game.exe,42,0x1,3,200,600000", capturePacing: true);
+        TestAssert.True(fps is > 6.66 and < 6.67, "FPS should still come from the dominant swap chain.");
+        var batch = samples.Pacing!;
+        TestAssert.Equal(2, batch.Frames.Length);
+        TestAssert.Equal(DateTimeOffset.UnixEpoch.AddMilliseconds(52), batch.Frames[0].DisplayedAt);
+        TestAssert.Equal(200d, batch.Frames[1].Milliseconds);
+        TestAssert.Equal(DateTimeOffset.UnixEpoch.AddMilliseconds(63), batch.Frames[1].DisplayedAt);
+
+        clock.Timestamp += TimeSpan.TicksPerMillisecond * 75;
+        samples.Accept("Game.exe,42,0x2,2,150,10500000", capturePacing: true);
+        samples.Accept("Game.exe,42,0x1,2,16,10500000", capturePacing: true);
+        var tail = samples.FlushPacing()!;
+        TestAssert.Equal(batch.Stream, tail.Stream);
+        TestAssert.Equal(16d, tail.Frames.Single().Milliseconds);
+        TestAssert.Equal<FramePacingBatch?>(null, samples.FlushPacing());
+
+        clock.Timestamp = TimeSpan.TicksPerSecond * 2;
+        samples.Accept("Game.exe,42,0x1,2,100,15000000");
+        TestAssert.Equal<FramePacingBatch?>(null, samples.Pacing);
+    }
+
+    internal static async Task FramePacingIsLocalAndExcludesDesktopRefreshAsync()
+    {
+        await using var host = await MonitoringTestHost.StartWithoutPluginsAsync();
+        using var report = await host.Client.PostAsync("/foreground-fps/2/0?displayHz=240", null);
+        const string endpoint = "/frame-pacing/2?capture=67388279-6a66-4a2f-afe2-6ccc20abfcac";
+        using var response = await host.Client.GetAsync(endpoint);
+        TestAssert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var page = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        TestAssert.Equal(0, page.RootElement.GetProperty("batches").GetArrayLength());
+
+        using var browser = new HttpRequestMessage(HttpMethod.Get, endpoint);
+        browser.Headers.TryAddWithoutValidation("Origin", "https://example.org");
+        using var denied = await host.Client.SendAsync(browser);
+        TestAssert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+    }
+
     internal static void IncludesRendererAndRejectsOtherApplicationsWithTheSameExecutable()
     {
         var family = ForegroundProcessFamily.FindMembers(
@@ -140,5 +188,6 @@ internal static class ForegroundFrameRateTests
         public long Timestamp { get; set; }
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => Timestamp;
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Timestamp);
     }
 }

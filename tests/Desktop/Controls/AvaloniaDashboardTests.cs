@@ -1042,7 +1042,7 @@ internal static class AvaloniaDashboardTests
 
         recorder.AcceptForegroundFrameRate(null, available: true);
         var fpsTrace = recorder.ReadFrame(null, new Dictionary<string, int>()).Series
-            .Single(item => item.Trace.Category == PerformanceTrace.FrameRateCategory).Trace;
+            .Single(item => item.Trace.PlotGroup == PerformanceTrace.FrameRateCategory).Trace;
         PerformanceSample[] fpsSamples = [new(12, 144), new(27, 128), new(50, 142)];
         series.Add(new PerformanceSeries(fpsTrace, true, true, 0, fpsSamples.Length, fpsSamples));
 

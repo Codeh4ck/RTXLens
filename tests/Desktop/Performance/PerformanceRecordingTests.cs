@@ -1,6 +1,7 @@
 using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Enums;
 using RTXLens.Contracts.Health;
+using RTXLens.Contracts.Monitoring;
 using RTXLens.Contracts.Sensors;
 using RTXLens.Presentation.Performance;
 using RTXLens.Tests.Infrastructure;
@@ -15,6 +16,8 @@ internal static class PerformanceRecordingTests
         runner.Run(ClearRemovesSessionDataAndRetainsLiveSelections);
         runner.Run(GpuMetricsRetainSourcesUnitsAndReportedFans);
         runner.Run(RecordsOnlyMeasuredForegroundFpsAndPreservesGaps);
+        runner.Run(RecordsDesktopRefreshRateOnItsOwnLine);
+        runner.Run(RecordsFrameTimesOnlyWhenSelectedAndPreservesCaptureBreaks);
         runner.Run(RecordsGpuDiagnosticsPerPhysicalCard);
         runner.Run(BulkSelectionIsScopedAndNotifiesOnce);
         runner.Run(MsiSelectorsHideUnusedConnectorsAndKeepRecordedHistory);
@@ -76,9 +79,10 @@ internal static class PerformanceRecordingTests
         var clock = new RecordingClock();
         var recorder = Create(clock);
         recorder.AcceptForegroundFrameRate(null, available: true);
-        var option = recorder.ReadFrame(null, new Dictionary<string, int>()).Series.Single();
+        var option = recorder.ReadFrame(null, new Dictionary<string, int>()).Series
+            .Single(series => series.Trace.Identity.Metric == SensorMetric.FrameRate);
         TestAssert.True(option.Available, "FPS recording should be selectable before a foreground app starts presenting frames.");
-        TestAssert.Equal("Foreground FPS", option.Trace.Label);
+        TestAssert.Equal("FPS", option.Trace.Label);
         TestAssert.Equal("Frame rate", option.Trace.Category);
         TestAssert.Equal("Frame rate", option.Trace.PlotGroup);
         TestAssert.Equal("FPS", option.Trace.Unit);
@@ -117,6 +121,98 @@ internal static class PerformanceRecordingTests
         TestAssert.False(recorder.IsRecordingForegroundFrameRate, "A completed recording does not need FPS polling.");
         AssertSameSamples(recording, PerformanceRecordingFile.Deserialize(PerformanceRecordingFile.Serialize(recording)));
         AssertSameSamples(recording, PerformanceRecordingFile.Deserialize(PerformanceHtmlExporter.Export(recording)));
+    }
+
+    private static void RecordsFrameTimesOnlyWhenSelectedAndPreservesCaptureBreaks()
+    {
+        var clock = new RecordingClock();
+        var recorder = Create(clock);
+        recorder.AcceptForegroundFrameRate(240, available: true, isDisplayRefreshRate: true);
+        recorder.Accept(Frame(clock, 1));
+        var option = recorder.ReadFrame(null, new Dictionary<string, int>()).Series.Single(series => series.Trace.IsFrameTime);
+        TestAssert.True(option.Available, "A hardware snapshot should leave Frame time selectable while the frame rate feed is available.");
+        TestAssert.False(option.Selected, "Receiving desktop refresh should not enable frame-time capture.");
+        TestAssert.Equal<Guid?>(null, recorder.GetFramePacingCapture());
+
+        recorder.Select(option.Trace.Key, true);
+        recorder.Start();
+        var start = clock.GetUtcNow();
+        var capture = recorder.GetFramePacingCapture()!.Value;
+        var stream = Guid.NewGuid();
+        var instance = Guid.NewGuid();
+        clock.Advance(1);
+        var firstPage = new FramePacingPage(instance, 1, false,
+            [new(stream, [new(start.AddMilliseconds(4), 12), new(start.AddMilliseconds(224), 12)])]);
+        recorder.AcceptFramePacing(Guid.NewGuid(), firstPage);
+        recorder.AcceptFramePacing(capture, firstPage);
+        recorder.AcceptFramePacing(capture, firstPage);
+        recorder.Accept(Frame(clock, 2));
+        recorder.AcceptForegroundFrameRate(240, available: true, isDisplayRefreshRate: true);
+        clock.Advance(1);
+        recorder.AcceptFramePacing(capture, new(instance, 2, false,
+            [new(stream, [new(start.AddMilliseconds(1200), 10)]),
+                new(Guid.NewGuid(), [new(start.AddMilliseconds(1800), 64)])]));
+        recorder.StopFramePacingCapture(capture);
+        TestAssert.Equal<Guid?>(null, recorder.GetFramePacingCapture());
+
+        var session = recorder.CompletedSession();
+        TestAssert.Equal(3L, session.SampleCount);
+        PerformanceSample[] expected = [new(0.224, 12), new(1.2, 10), new(1.2, null), new(1.8, 64)];
+        TestAssert.True(session.Series.Single().Samples.SequenceEqual(expected),
+            "Frame-time capture should leave a gap at the foreground stream change only.");
+
+        recorder.AcceptForegroundFrameRate(null, available: false);
+        var disconnected = recorder.ReadFrame(null, new Dictionary<string, int>()).Series.Single(series => series.Trace.IsFrameTime);
+        TestAssert.False(disconnected.Available, "Losing the frame rate feed should still mark Frame time unavailable.");
+        TestAssert.True(disconnected.Selected, "Feed availability should not change the user's selection.");
+        AssertSameSamples(session, PerformanceRecordingFile.Deserialize(PerformanceRecordingFile.Serialize(session)));
+        AssertSameSamples(session, PerformanceRecordingFile.Deserialize(PerformanceHtmlExporter.Export(session)));
+    }
+
+    private static void RecordsDesktopRefreshRateOnItsOwnLine()
+    {
+        var clock = new RecordingClock();
+        var recorder = Create(clock);
+        recorder.AcceptForegroundFrameRate(240, available: true, isDisplayRefreshRate: true);
+        var key = recorder.ReadFrame(null, new Dictionary<string, int>()).Series
+            .Single(series => series.Trace.Identity.Metric == SensorMetric.FrameRate).Trace.Key;
+        recorder.SelectMany([key], true);
+        recorder.Start();
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(240, available: true, isDisplayRefreshRate: true);
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(240, available: true, isDisplayRefreshRate: true);
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(144, available: true);
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(143, available: true);
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(240, available: true, isDisplayRefreshRate: true);
+        clock.Advance(1);
+        recorder.AcceptForegroundFrameRate(null, available: false);
+        recorder.Stop();
+
+        var recording = recorder.CompletedSession();
+        var foreground = recording.Series.Single(series => !series.Trace.IsDesktopFrameRate);
+        var desktop = recording.Series.Single(series => series.Trace.IsDesktopFrameRate);
+        TestAssert.Equal("Desktop framerate", desktop.Trace.Label);
+        TestAssert.Equal("Hz", desktop.Trace.Unit);
+        TestAssert.Equal(foreground.Trace.PlotGroup, desktop.Trace.PlotGroup);
+        TestAssert.True(desktop.Samples.SequenceEqual([new(1, 240), new(2, 240), new(2, null), new(5, 240), new(5, null)]),
+            "Desktop refresh rate must be recorded only during fallback periods.");
+        TestAssert.True(foreground.Samples.SequenceEqual([new(3, 144), new(4, 143), new(4, null)]),
+            "Display refresh rate must never be logged as measured FPS.");
+        AssertSameSamples(recording, PerformanceRecordingFile.Deserialize(PerformanceRecordingFile.Serialize(recording)));
+        AssertSameSamples(recording, PerformanceRecordingFile.Deserialize(PerformanceHtmlExporter.Export(recording)));
+        var older = recording with { Series = [foreground with { Trace = foreground.Trace with { Label = "Foreground FPS" } }, desktop] };
+        var imported = PerformanceRecordingFile.Deserialize(PerformanceRecordingFile.Serialize(older));
+        TestAssert.Equal("FPS", imported.Series.Single(series => !series.Trace.IsDesktopFrameRate).Trace.Label);
+
+        var fallbackOnly = new PerformanceRecorder(clock);
+        fallbackOnly.Import(recording with { Series = [desktop], SampleCount = 3 });
+        fallbackOnly.Select(key, false);
+        TestAssert.True(fallbackOnly.ReadFrame(null, new Dictionary<string, int>()).Series.All(series => !series.Selected),
+            "Imported fallback-only recordings must still be controlled by the FPS checkbox.");
     }
 
     private static void ClearRemovesSessionDataAndRetainsLiveSelections()

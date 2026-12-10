@@ -3,6 +3,8 @@ using RTXLens.Plugins.WireView.Contracts;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
 using RTXLens.Contracts.Monitoring;
 using Avalonia;
 using Avalonia.Threading;
@@ -38,6 +40,10 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     private readonly DispatcherTimer _frameRateTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly int _desktopSession = GetDesktopSession();
     private bool _readingFrameRate;
+    private Task _pacingRequest = Task.CompletedTask;
+    private Guid? _framePacingCapture;
+    private Guid? _framePacingInstance;
+    private long _framePacingSequence;
     private bool _frameRateVisible = true;
     private SensorSnapshot? _displayedSnapshot;
     private DateTimeOffset _nextFreshnessCheck;
@@ -115,8 +121,9 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         Connect(Preferences.ServiceAddress);
 
         _displayTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+
         _displayTimer.Tick += (_, _) => RefreshPresentation();
-        _frameRateTimer.Tick += async (_, _) => await RefreshForegroundFrameRateAsync();
+        _frameRateTimer.Tick += async (_, _) => await Task.WhenAll(RefreshForegroundFrameRateAsync(), RefreshFramePacingAsync());
     }
 
     private void Connect(string address)
@@ -468,15 +475,87 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
                 if (!IsSimulation)
                 {
-                    Recorder.AcceptForegroundFrameRate(isDisplayRefreshRate ? null : value, available);
+                    Recorder.AcceptForegroundFrameRate(value, available, isDisplayRefreshRate);
                 }
             }
+        }
+    }
+
+    internal async Task StopPerformanceRecordingAsync()
+    {
+        var capture = Recorder.GetFramePacingCapture();
+        if (capture is null)
+        {
+            Recorder.Stop();
+            return;
+        }
+
+        await _pacingRequest;
+        while (!_pacingRequest.IsCompleted)
+        {
+            await _pacingRequest;
+        }
+
+        if (Recorder.GetFramePacingCapture() == capture)
+        {
+            await (_pacingRequest = ReadFramePacingAsync(flush: true));
+        }
+
+        Recorder.StopFramePacingCapture(capture.Value);
+    }
+
+    private Task RefreshFramePacingAsync() =>
+        _pacingRequest.IsCompleted ? (_pacingRequest = ReadFramePacingAsync()) : _pacingRequest;
+
+    private async Task ReadFramePacingAsync(bool flush = false)
+    {
+        if (Recorder.GetFramePacingCapture() is not { } capture || _desktopSession <= 0 || !_connected || _connectionStop is not { } connection ||
+            _http.BaseAddress is not { IsLoopback: true })
+        {
+            return;
+        }
+
+        if (_framePacingCapture != capture)
+        {
+            _framePacingCapture = capture;
+            _framePacingInstance = null;
+            _framePacingSequence = 0;
+        }
+
+        try
+        {
+            var route = $"{ServiceRoutes.FramePacing}/{_desktopSession}?capture={capture:D}&after={_framePacingSequence}";
+            if (_framePacingInstance is { } instance)
+            {
+                route += $"&instance={instance:D}";
+            }
+
+            if (flush)
+            {
+                route += "&flush=true";
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(connection.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+
+            var page = await _http.GetFromJsonAsync<FramePacingPage>(route, timeout.Token);
+            if (page is not null && !_disposed && _connected && ReferenceEquals(connection, _connectionStop) && Recorder.GetFramePacingCapture() == capture)
+            {
+                _framePacingInstance = page.Instance;
+                _framePacingSequence = page.LastSequence;
+
+                Recorder.AcceptFramePacing(capture, page);
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or ObjectDisposedException or JsonException)
+        {
         }
     }
 
     private void UpdateForegroundFrameRate(double? value, bool isDisplayRefreshRate = false)
     {
         ForegroundFrameRate = value?.ToString("0", CultureInfo.CurrentCulture) ?? "—";
+
         ForegroundFrameRateDescription = isDisplayRefreshRate
             ? $"Display refresh rate fallback ({ForegroundFrameRate} Hz)"
             : "Foreground frames per second";

@@ -10,6 +10,7 @@ namespace RTXLens.Service;
 [JsonSerializable(typeof(RTXLens.Contracts.Configuration.DebugPowerFrame))]
 [JsonSerializable(typeof(Services.PowerJournal))]
 [JsonSerializable(typeof(Services.ForegroundFrameRate.Reading))]
+[JsonSerializable(typeof(Contracts.Monitoring.FramePacingPage))]
 [JsonSerializable(typeof(SensorSnapshot))]
 [JsonSerializable(typeof(ServiceLogEntry))]
 [JsonSerializable(typeof(ServiceLogPage))]
