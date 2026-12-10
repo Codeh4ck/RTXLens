@@ -521,8 +521,8 @@ internal sealed class HardwarePage : UserControl
             {
                 bar.Reading = pin.DisplayValue;
                 bar.FillFraction = pin.BarHeight / 190;
-                bar.BaselineFraction = pin.Scale.Unit == "V" ? 1 - pin.BaselineTop / 190 : null;
-                bar.PeakFraction = pin.ShowPeak ? 1 - pin.PeakTop / 190 : null;
+                bar.BaselineFraction = pin.Scale.Unit == "V" ? 1 - (pin.BaselineTop / 190) : null;
+                bar.PeakFraction = pin.ShowPeak ? 1 - (pin.PeakTop / 190) : null;
                 bar.Headroom = pin.ShowHeadroom ? pin.Headroom : null;
                 bar.Comparison = pin.ShowPsuCurrent ? pin.PsuCurrentText : null;
                 bar.Classes.Set("error", pin.IsWarning);
@@ -574,7 +574,7 @@ internal sealed class HardwarePage : UserControl
             for (var index = 0; index <= scale.Intervals; index++)
             {
                 var fraction = (double)index / scale.Intervals;
-                var amount = scale.Maximum - fraction * (scale.Maximum - scale.Minimum);
+                var amount = scale.Maximum - (fraction * (scale.Maximum - scale.Minimum));
                 var offset = fraction * PinBar.PlotHeight;
 
                 var label = Caption(amount.ToString("0.##", CultureInfo.CurrentCulture) + scale.Unit);

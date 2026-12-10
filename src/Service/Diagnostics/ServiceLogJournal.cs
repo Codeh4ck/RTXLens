@@ -256,7 +256,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
             if (current.Revision > 0 && _bytes > capacity)
             {
                 // Compact to 90% so the next small append does not rewrite the retained file again.
-                var target = capacity - capacity / 10;
+                var target = capacity - (capacity / 10);
                 while (_bytes > target && _entries.First is { } first)
                 {
                     Remove(first);

@@ -12,6 +12,7 @@ public sealed record AppPreferences
     public string AccentColor { get; init; } = "#27D8BD";
     public double TextScale { get; init; } = 1;
     public bool Fahrenheit { get; init; }
+    public bool ShowFpsCounter { get; init; } = true;
     public bool ShowPeakHold { get; init; }
     public bool ShowHeadroom { get; init; } = true;
     public bool ShowWireViewPsuCurrent { get; init; }

@@ -55,7 +55,7 @@ internal static class SafeguardEmailTests
             TestAssert.Equal(Trigger, buffer.CaptureAt(Trigger.AddMilliseconds(1))!.CapturedAt);
             TestAssert.True(buffer.CaptureAt(Trigger.AddTicks(-1)) is null, "Capture must never choose a later frame.");
 
-            buffer.Observe(new(1, 31000, Trigger.AddMilliseconds(30000 + interval / 2), [], [], []));
+            buffer.Observe(new(1, 31000, Trigger.AddMilliseconds(30000 + (interval / 2)), [], [], []));
             TestAssert.Equal(Trigger, buffer.CaptureAt(Trigger.AddMilliseconds(interval / 2))!.CapturedAt);
         }
     }

@@ -116,7 +116,7 @@ internal sealed class PaletteResources(Application application)
     private static Color Blend(Color start, Color end, double amount) => Color.FromRgb(
         BlendChannel(start.R, end.R, amount), BlendChannel(start.G, end.G, amount), BlendChannel(start.B, end.B, amount));
 
-    private static byte BlendChannel(byte start, byte end, double amount) => (byte)Math.Round(start + (end - start) * amount);
+    private static byte BlendChannel(byte start, byte end, double amount) => (byte)Math.Round(start + ((end - start) * amount));
 
     private static double Contrast(Color first, Color second)
     {

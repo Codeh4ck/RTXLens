@@ -1,3 +1,7 @@
+1.2.4 - Foreground application frame rate
+- The desktop navigation bar displays live FPS for the foreground application, including apps that render in a separate process. Enable or hide it from Settings > Appearance. The tooltip identifies the display refresh rate fallback when frame data is unavailable.
+- The iCUE widget has independent clock and FPS settings for WireView Pro II, ROG Astral, and MSI PSU. Pin views default to Pin Distribution and accept custom titles of up to 25 characters.
+
 1.2.3 - MSI PSU monitoring and GPU board power
 - Show NVIDIA Board Power in desktop GPU Status and the iCUE widget when connector power is unavailable.
 - Add a default MSI PSU warning profile when a supported PSU reports data. Custom profiles can cover either connector or both, with independent warnings for each connector.

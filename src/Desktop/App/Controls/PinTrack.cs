@@ -99,7 +99,7 @@ public sealed class PinTrack : Control
         }
 
         var height = Math.Min(thickness, bounds.Height);
-        var top = Math.Clamp(bounds.Height * (1 - value) - height / 2, 0, bounds.Height - height);
+        var top = Math.Clamp((bounds.Height * (1 - value)) - (height / 2), 0, bounds.Height - height);
 
         context.FillRectangle(brush, new Rect(0, top, bounds.Width, height));
     }

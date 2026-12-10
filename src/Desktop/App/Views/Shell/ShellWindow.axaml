@@ -82,6 +82,20 @@
                     </ScrollViewer>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <Border x:Name="ForegroundFrameRateBadge" IsVisible="{Binding ShowFpsCounter}" VerticalAlignment="Center"
+                                Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource PrimaryBrush}"
+                                BorderThickness="1" CornerRadius="6" ToolTip.Tip="{Binding ForegroundFrameRateDescription}">
+                            <Grid ColumnDefinitions="Auto,Auto" MinHeight="30">
+                                <TextBlock Text="{Binding ForegroundFrameRate}" Foreground="{DynamicResource TextBrush}"
+                                           FontSize="21" FontWeight="SemiBold" MinWidth="38" TextAlignment="Center"
+                                           Margin="8,2" VerticalAlignment="Center" AutomationProperties.Name="Foreground frame rate" />
+                                <Border Grid.Column="1" Background="{DynamicResource PrimaryBrush}"
+                                        Padding="8,2" CornerRadius="0,5,5,0">
+                                    <TextBlock Text="FPS" FontSize="14" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource HudOnAccentBrush}" VerticalAlignment="Center" />
+                                </Border>
+                            </Grid>
+                        </Border>
                         <Button Click="OpenConfiguration" Classes="desktop-action" AutomationProperties.Name="Configuration">
                             <StackPanel Classes="button-content">
                                 <Image Width="15" Height="15" Source="{svg:SvgImage /Assets/Icons/plugin-action.svg}" />

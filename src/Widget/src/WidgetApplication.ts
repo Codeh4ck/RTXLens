@@ -343,7 +343,7 @@ export class WidgetApplication {
             : undefined;
 
         if (this.renderSafeguard()) {
-            return Infinity;
+            return this.client.updateFrameRate(false, now);
         }
 
         const newWarning = this.warningTracker.update(deliverable, this.settings.enabled('showAlerts'));
@@ -368,7 +368,7 @@ export class WidgetApplication {
 
         // Keep the socket and alert tracking active while a flyout is open, but stop dashboard work.
         if (this.flyout.open) {
-            return Infinity;
+            return this.client.updateFrameRate(false, now);
         }
 
         setText(this.nodes['service-alert']!, notices.map((notice) => `${notice.title}: ${notice.detail}`).join(' · '));
@@ -388,7 +388,10 @@ export class WidgetApplication {
         }
         const activeIndex = assigned.indexOf(this.active);
         const clockView = this.settings.enabled('showWidgetClock') ? this.settings.text('widgetClockView') : '';
+        const fpsView = this.settings.enabled('showWidgetFps') ? this.settings.text('widgetFpsView') : '';
+        const frameRate = this.client.frameRate;
         let localTime = '';
+        let fpsShown = false;
 
         for (let index = 0; index < this.views.length; index++) {
             const element = document.getElementById(`panel${index + 1}`)!;
@@ -447,7 +450,10 @@ export class WidgetApplication {
             const gpuStatus = binding.kind === 'status' && binding.pluginId === AsusId;
             const showClock = binding.pluginId === clockView && !gpuStatus;
             if (showClock && !localTime) localTime = this.format.localTime(now);
-            this.views[index]!.render(data, showClock ? localTime : '');
+            const showFps: boolean = !fpsShown && binding.pluginId === fpsView && !gpuStatus;
+            fpsShown ||= showFps;
+            const fps = showFps ? (frameRate ? this.format.number(frameRate.value, 0) : '—') + ' FPS' : '';
+            this.views[index]!.render(data, showClock ? localTime : '', fps, frameRate?.isDisplayRefreshRate ?? false);
         }
 
         this.root.dataset.paged = String(assigned.length > visibleCount);
@@ -456,7 +462,8 @@ export class WidgetApplication {
             `${this.store.connection === 'live' ? 'Telemetry connected' : this.store.connectionMessage}. Double tap or press Enter to view backend configuration.`
         );
         const nextMinute = localTime ? now - now % 60000 + 60000 : Infinity;
-        return Math.min(nextMinute, autoPage ? this.lastPageAt + pageInterval : Infinity);
+        return Math.min(nextMinute, autoPage ? this.lastPageAt + pageInterval : Infinity,
+            this.client.updateFrameRate(fpsShown, now));
     }
 
     private destroy(): void {

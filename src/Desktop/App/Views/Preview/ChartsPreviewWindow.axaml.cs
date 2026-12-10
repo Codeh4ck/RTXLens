@@ -68,8 +68,8 @@ internal sealed partial class ChartsPreviewWindow : LensWindow
         for (var index = 0; index < samples.Length; index++)
         {
             var time = index / 15.0;
-            var load = time < 20 || time > 65 ? 0 : 31 + Math.Sin(time * 0.26) * 6;
-            var current = 6 + load + phase * 1.4 + Math.Sin(time * 1.8 + phase) * (load > 0 ? 1.6 : 0.45);
+            var load = time < 20 || time > 65 ? 0 : 31 + (Math.Sin(time * 0.26) * 6);
+            var current = 6 + load + (phase * 1.4) + (Math.Sin((time * 1.8) + phase) * (load > 0 ? 1.6 : 0.45));
             var hasGap = phase > 3 && time is > 32 and < 36;
 
             samples[index] = new XySample(time, hasGap ? null : current);

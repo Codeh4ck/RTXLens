@@ -23,8 +23,8 @@ public sealed partial class PerformanceRecorder
             if (id.PluginId is NvidiaIdentity.Id or AsusIdentity.Id)
             {
                 var first = devices.Add(id.DeviceId);
-                if (id.PluginId == AsusIdentity.Id || first && NvidiaPciIdentity.TryParse(id.DeviceId, out var pci)
-                    && NvidiaPciIdentity.IsAstral(pci.SubsystemId))
+                if (id.PluginId == AsusIdentity.Id || (first && NvidiaPciIdentity.TryParse(id.DeviceId, out var pci)
+                                                             && NvidiaPciIdentity.IsAstral(pci.SubsystemId)))
                 {
                     _astralDevices.Add(id.DeviceId);
                 }

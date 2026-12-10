@@ -57,6 +57,8 @@ $vcVersion = Get-VerifiedVcRedistributable $VcRedistPath
 
 $pawnIo = & (Join-Path $PSScriptRoot 'Get-PawnIoSetup.ps1') -Directory (Join-Path $solution '.dist/prerequisites')
 
+& (Join-Path $PSScriptRoot 'Get-PresentMon.ps1') -Directory (Join-Path $solution '.dist/prerequisites/PresentMon')
+
 Push-Location $solution
 
 try

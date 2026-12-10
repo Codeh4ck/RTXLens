@@ -55,11 +55,13 @@ public static class MonitoringServices
 
         if (!debugInstance)
         {
-            // Only the installed service should consume the machine-wide Afterburner job queue.
             services.AddHostedService(provider => provider.GetRequiredService<SafeguardJournalService>());
         }
 
         services.AddSingleton<MonitoringActivity>();
+        services.AddSingleton(provider => new ForegroundFrameRate(debugInstance ? "RTXLens-FrameRate-Debug" : "RTXLens-FrameRate",
+            provider.GetRequiredService<TimeProvider>(), provider.GetRequiredService<ILogger<ForegroundFrameRate>>()));
+        services.AddHostedService(provider => provider.GetRequiredService<ForegroundFrameRate>());
         services.AddHostedService<SnapshotBroadcastService>();
         services.AddHostedService<HardwareDiscoveryService>();
         services.AddSingleton<IServiceRestart, ServiceRestart>();

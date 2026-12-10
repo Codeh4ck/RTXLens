@@ -86,7 +86,7 @@ public sealed class SensorStateStore
                 || alert.Pins.Any(pin => pin.Channel < 1 || !double.IsFinite(pin.CurrentA))
                 || alert.Pins.Select(pin => pin.Channel).Distinct().Count() != alert.Pins.Length
                 || alert.ReportedAt > now + TimeSpan.FromSeconds(1)
-                || alert.PercentageDifference is { } percentage && !double.IsFinite(percentage)
+                || (alert.PercentageDifference is { } percentage && !double.IsFinite(percentage))
                 || sample.Sensors.All(reading => reading.Identity.DeviceId != alert.DeviceId))
             {
                 throw new ArgumentException("Invalid plugin alert.");

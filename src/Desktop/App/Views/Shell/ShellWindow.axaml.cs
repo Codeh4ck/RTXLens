@@ -123,6 +123,7 @@ internal sealed partial class ShellWindow : LensWindow
         {
             Opened -= OnFirstOpened;
             InitializeWindowsIntegration(!currentWarnings && (startMinimized || model.Preferences.StartMinimized));
+
             if (currentWarnings)
             {
                 ShowCurrentWarnings();
@@ -222,6 +223,7 @@ internal sealed partial class ShellWindow : LensWindow
 
         _model.WarningRaised -= OnWarningRaised;
         _model.Dashboard.PropertyChanged -= OnLocalWarningStateChanged;
+
         if (_simulationSoundLooping)
         {
             StopLocalWarningSound();
@@ -231,6 +233,7 @@ internal sealed partial class ShellWindow : LensWindow
 
         _localPopup?.Close();
         _safeguardPopup?.Close();
+
         _tray?.Dispose();
         _model.Dispose();
     }
@@ -307,7 +310,7 @@ internal sealed partial class ShellWindow : LensWindow
             ?? dashboard.SelectedPanel
             ?? dashboard.ReportingPanels.FirstOrDefault();
 
-        if (PageHost.Content is null || selected != dashboard.SelectedPanel || selected is null && PageHost.Content is HardwarePage)
+        if (PageHost.Content is null || selected != dashboard.SelectedPanel || (selected is null && PageHost.Content is HardwarePage))
         {
             Navigate(Page.Hardware, selected);
         }
@@ -326,6 +329,7 @@ internal sealed partial class ShellWindow : LensWindow
         _page = page;
         _model.ShowHardware = page == Page.Hardware;
         _model.ShowConfiguration = page == Page.Configuration;
+        _model.ShowPerformanceChart = page == Page.Performance;
         _model.Dashboard.SelectedPanel = panel;
         WarningsTab.IsChecked = page == Page.Warnings;
         PerformanceTab.IsChecked = page == Page.Performance;
@@ -338,7 +342,7 @@ internal sealed partial class ShellWindow : LensWindow
             Page.Configuration => new ConfigurationPage(_model),
             Page.Warnings => new WarningsPage(_model),
             Page.Settings => new SettingsPage(_model),
-            Page.Performance => new PerformancePage(_model.Recorder),
+            Page.Performance => new PerformancePage(_model.Recorder, _model.StopPerformanceRecordingAsync),
             Page.EventLog => new EventLogPage(_model.Logs, _model.StopToken, _model.LocalEvents),
             _ when panel is not null => new HardwarePage(panel, _model),
             _ => new TextBlock

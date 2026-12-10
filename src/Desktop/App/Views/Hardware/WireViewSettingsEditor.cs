@@ -236,7 +236,7 @@ internal sealed class WireViewSettingsEditor
         _readFields.Add(draft => draft with { Display = set(draft.Display!, PackColor(picker.Color)) });
     }
 
-    private static uint PackColor(Color color) => (uint)color.A << 24 | (uint)color.R << 16 | (uint)color.G << 8 | color.B;
+    private static uint PackColor(Color color) => ((uint)color.A << 24) | ((uint)color.R << 16) | ((uint)color.G << 8) | color.B;
 
     private void AddFaultActions(DeviceConfig config)
     {

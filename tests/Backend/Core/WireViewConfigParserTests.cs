@@ -23,8 +23,8 @@ internal static class WireViewConfigParserTests
         var bytes = new byte[100];
         for (var pin = 0; pin < 6; pin++)
         {
-            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(12 + pin * 12), 12000);
-            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(16 + pin * 12), 1000);
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(12 + (pin * 12)), 12000);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(16 + (pin * 12)), 1000);
         }
 
         BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(84), 62345);

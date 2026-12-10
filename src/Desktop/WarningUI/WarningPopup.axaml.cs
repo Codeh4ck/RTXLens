@@ -73,10 +73,10 @@ public sealed partial class WarningPopup : Window
         var areaWidth = area.Width / scale;
         var areaHeight = area.Height / scale;
         var columns = Math.Max(1, (int)((areaWidth - gap) / (360 + gap)));
-        var width = Math.Min(410, (areaWidth - gap) / columns - gap);
+        var width = Math.Min(410, ((areaWidth - gap) / columns) - gap);
         Width = Math.Max(1, width);
-        MaxHeight = Math.Max(1, (areaHeight - 3 * gap) / 2);
-        var right = area.Right - (int)Math.Round((gap + (_slot / 2 % columns) * (Width + gap)) * scale);
+        MaxHeight = Math.Max(1, (areaHeight - (3 * gap)) / 2);
+        var right = area.Right - (int)Math.Round((gap + ((_slot / 2 % columns) * (Width + gap))) * scale);
         var y = _slot % 2 == 0 ? area.Bottom - (int)Math.Round((Bounds.Height + gap) * scale)
             : area.Y + (int)Math.Round(gap * scale);
         Position = new PixelPoint(right - (int)Math.Round(Width * scale), y);

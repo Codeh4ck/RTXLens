@@ -25,7 +25,7 @@ internal sealed class DebugPowerSimulation(HardwareCatalog hardware, TimeProvide
                 Component: SensorComponent.GpuPin or SensorComponent.PsuPin,
                 Metric: SensorMetric.Current or SensorMetric.Voltage } id || !ValidId(id.PluginId) || !ValidId(id.DeviceId))
             || frame.Flags.Any(f => f is null || !ValidId(f.PluginId) || !ValidId(f.DeviceId) || !ValidId(f.TypeId))
-            || frame.History is { } history && !ValidHistory(history))
+            || (frame.History is { } history && !ValidHistory(history)))
         {
             throw new ArgumentException("Invalid debug connector frame.");
         }

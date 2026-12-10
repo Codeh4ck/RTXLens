@@ -22,11 +22,344 @@ internal static class AvaloniaChartsTests
     {
         runner.Run(CurveEditsRespectOptions);
         runner.Run(InvalidImportsKeepTheOpenRecording);
+        runner.Run(ShowsTheSelectedFrameRatePanelWhenNoFpsWasMeasured);
+        runner.Run(() => CompareRecordingsInAnOwnedWindow(screenshotDirectory));
         runner.Run(DismissIconFollowsAlertTone);
         runner.Run(ViewportFollowsLatestAndClampsNavigation);
         runner.Run(SeriesGeometryPreservesGapsAndPeaks);
         runner.Run(PerformanceHoverReadsSamplesOmittedFromThePlot);
         runner.Run(() => PreviewRespondsToPointer(screenshotDirectory));
+    }
+
+    private static void ShowsTheSelectedFrameRatePanelWhenNoFpsWasMeasured()
+    {
+        var recorder = new PerformanceRecorder();
+        recorder.AcceptForegroundFrameRate(null, available: true);
+        var series = recorder.ReadFrame(null, new Dictionary<string, int>()).Series
+            .Single(item => item.Trace.PlotGroup == PerformanceTrace.FrameRateCategory);
+        recorder.Select(series.Trace.Key, true);
+
+        var window = new Window { Content = new PerformancePage(recorder) };
+        window.Show();
+        try
+        {
+            TestAssert.False(FrameRateSections().Any(), "Selecting FPS should not create a plot before recording begins.");
+            recorder.Start();
+            recorder.AcceptForegroundFrameRate(null, available: true);
+            recorder.Stop();
+            window.Content = new PerformancePage(recorder);
+            Dispatcher.UIThread.RunJobs();
+            var empty = FrameRateSection();
+            TestAssert.True(empty.GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                label.IsEffectivelyVisible && label.Text == "No frame rate readings were captured."),
+                "A selected FPS trace should explain a completed recording without measured FPS.");
+            TestAssert.False(empty.GetVisualDescendants().OfType<XyLineChart>().Single().IsVisible,
+                "The empty panel should not draw a placeholder FPS axis.");
+
+            recorder.Start();
+            window.Content = new PerformancePage(recorder);
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.True(FrameRateSection().GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                label.IsEffectivelyVisible && label.Text == "Waiting for a frame rate reading."),
+                "A live recording should indicate that it is waiting for frames.");
+
+            recorder.AcceptForegroundFrameRate(120, available: true);
+            recorder.AcceptForegroundFrameRate(240, available: true, isDisplayRefreshRate: true);
+            recorder.Stop();
+            window.Content = new PerformancePage(recorder);
+            Dispatcher.UIThread.RunJobs();
+            var plotted = FrameRateSection().GetVisualDescendants().OfType<XyLineChart>().Single();
+            TestAssert.True(plotted.IsEffectivelyVisible, "A measured reading should display the chart.");
+            TestAssert.Equal("FPS / Hz", plotted.YAxis.Title);
+            var measured = plotted.Series.Single(line => line.Label == "FPS");
+            var desktop = plotted.Series.Single(line => line.Label == "Desktop framerate");
+            TestAssert.Equal<double?>(120, measured.Samples.Span[0].Y);
+            TestAssert.Equal<double?>(240, desktop.Samples.Span[0].Y);
+            TestAssert.Equal("240 Hz", desktop.FormatValue!(240));
+            TestAssert.True(desktop.LineStyle is not null && !Equals(measured.Brush, desktop.Brush),
+                "Desktop framerate should use its own dashed line and color.");
+
+            recorder.Clear();
+            window.Content = new PerformancePage(recorder);
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.False(FrameRateSections().Any(), "Clearing the recording should hide the FPS plot again.");
+
+            var frameTimeTrace = recorder.ReadFrame(null, new Dictionary<string, int>()).Series
+                .Single(item => item.Trace.IsFrameTime).Trace;
+            recorder.Select(frameTimeTrace.Key, true);
+            recorder.Start();
+            window.Content = new PerformancePage(recorder);
+            Dispatcher.UIThread.RunJobs();
+            var waiting = FrameTimeSection();
+            TestAssert.True(waiting.GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                label.IsEffectivelyVisible && label.Text == "Waiting for displayed frames from the active app."),
+                "The recorder should show its frame-time waiting state.");
+            TestAssert.False(waiting.GetVisualDescendants().OfType<FrameBudgetPicker>().Any(),
+                "The budget selector belongs in Compare recordings.");
+            recorder.Stop();
+
+            recorder.Import(PerformanceComparisonTests.PacingFixture(comparison: true));
+            window.Content = new PerformancePage(recorder);
+            Dispatcher.UIThread.RunJobs();
+            var frameTime = FrameTimeSection();
+            var frameTimePlot = frameTime.GetVisualDescendants().OfType<XyLineChart>().Single();
+            TestAssert.True(frameTimePlot.IsEffectivelyVisible && frameTimePlot.Series[0].Samples.Span.ToArray()
+                .Contains(new XySample(4, 64)), "The frame-time plot should show the original spike.");
+            TestAssert.False(frameTime.GetVisualDescendants().OfType<FrameBudgetPicker>().Any(),
+                "The completed recording plot should show measured frame times without budget controls.");
+        }
+        finally
+        {
+            window.Close();
+        }
+
+        RTXLens.App.Controls.SectionPanel FrameTimeSection() => window.GetVisualDescendants()
+            .OfType<RTXLens.App.Controls.SectionPanel>().Single(section => Equals(section.Header, "Frame time"));
+
+        RTXLens.App.Controls.SectionPanel FrameRateSection() => FrameRateSections().Single();
+
+        IEnumerable<RTXLens.App.Controls.SectionPanel> FrameRateSections() => window.GetVisualDescendants()
+            .OfType<RTXLens.App.Controls.SectionPanel>().Where(panel => Equals(panel.Header, "Frame rate"));
+    }
+
+    private static void CompareRecordingsInAnOwnedWindow(string? screenshotDirectory)
+    {
+        var recorder = new PerformanceRecorder();
+        recorder.Import(PerformanceComparisonTests.Fixture());
+        var original = recorder.CompletedSession();
+        var page = new PerformancePage(recorder);
+        var owner = new Window { Content = page };
+        var application = Application.Current!;
+        var previousTheme = application.RequestedThemeVariant;
+        application.RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark;
+        owner.Show();
+        try
+        {
+            var compare = page.GetVisualDescendants().OfType<Button>().Single(button =>
+                button.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == "Compare recordings"));
+            AvaloniaControlsTests.InvokeButton(compare);
+            var comparison = owner.OwnedWindows.OfType<PerformanceComparisonWindow>().Single();
+            AvaloniaControlsTests.InvokeButton(compare);
+            TestAssert.Equal(1, owner.OwnedWindows.OfType<PerformanceComparisonWindow>().Count());
+
+            Complete(comparison.LoadRecordingAsync(true, "baseline.json", () => Task.FromResult(original)));
+            Complete(comparison.LoadRecordingAsync(false, "comparison.html", async () =>
+            {
+                var report = PerformanceHtmlExporter.Export(PerformanceComparisonTests.Fixture(comparison: true));
+                await using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(report));
+                return await PerformanceRecordingFile.ReadAsync(stream);
+            }));
+            try
+            {
+                AvaloniaControlsTests.PumpUntil(() => Plots().Any(chart => chart.Series.Count == 2));
+            }
+            catch (InvalidOperationException failure)
+            {
+                AvaloniaControlsTests.Capture(comparison, screenshotDirectory, "performance-comparison-failed.png");
+                var text = string.Join(" | ", comparison.GetVisualDescendants().OfType<TextBlock>()
+                    .Where(label => label.IsEffectivelyVisible && !string.IsNullOrWhiteSpace(label.Text)).Select(label => label.Text));
+                throw new InvalidOperationException($"Expected paired comparison charts. {text}", failure);
+            }
+            TestAssert.True(Plots().Where(chart => chart.Series.Count == 2).All(chart => chart.Series[1].LineStyle is not null),
+                "Overlay styles need to distinguish the two runs.");
+            AvaloniaControlsTests.Capture(comparison, screenshotDirectory, "performance-comparison.png");
+
+            var alignment = comparison.GetVisualDescendants().OfType<Expander>().Single(item =>
+                Avalonia.Automation.AutomationProperties.GetName(item) == "Alignment and range");
+            alignment.IsExpanded = true;
+            Dispatcher.UIThread.RunJobs();
+            var baselineAnchor = FindNumber("Baseline (s)");
+            var comparisonAnchor = FindNumber("Comparison (s)");
+            var chart = Plots().First(item => item.IsEffectivelyVisible && item.Series.Count == 2);
+            var position = chart.TranslatePoint(chart.GetPlotLayout().Plot.Center, comparison)!.Value;
+            alignment.Focus();
+            comparison.MouseMove(position, RawInputModifiers.None);
+            comparison.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Control);
+            AvaloniaControlsTests.PumpUntil(() => baselineAnchor.Value > 0);
+            comparison.KeyPressQwerty(PhysicalKey.Digit2, RawInputModifiers.Control);
+            AvaloniaControlsTests.PumpUntil(() => comparisonAnchor.Value > 0);
+            comparison.MouseMove(new Point(18, 12), RawInputModifiers.None);
+            var savedAnchor = baselineAnchor.Value;
+            comparison.KeyPressQwerty(PhysicalKey.Digit1, RawInputModifiers.Control);
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal(savedAnchor, baselineAnchor.Value);
+
+            AvaloniaControlsTests.InvokeButton(FindButton("Reset alignment"));
+            var help = FindButton("Comparison and alignment help");
+            TestAssert.True(help.GetVisualAncestors().Contains(alignment), "The help button belongs inside the expander header.");
+            var helpPoint = help.TranslatePoint(new Point(help.Bounds.Width / 2, help.Bounds.Height / 2), comparison)!.Value;
+            comparison.MouseDown(helpPoint, MouseButton.Left, RawInputModifiers.None);
+            comparison.MouseUp(helpPoint, MouseButton.Left, RawInputModifiers.None);
+            AvaloniaControlsTests.PumpUntil(() => comparison.OwnedWindows.Count > 0);
+            TestAssert.True(alignment.IsExpanded, "Opening help must not collapse the alignment controls.");
+            var guide = comparison.OwnedWindows.Single();
+            TestAssert.True(guide.GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                label.Text?.Contains("Ctrl+1", StringComparison.Ordinal) == true), "The help popup should document the hover shortcuts.");
+            TestAssert.True(guide.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == "Green dotted lines"),
+                "Alignment help should identify the selected range markers.");
+            AvaloniaControlsTests.Capture(guide, screenshotDirectory, "performance-comparison-guide.png");
+            guide.Close();
+            MatchFieldHeight("Baseline (s)", "Align", "Reset alignment");
+            MatchFieldHeight("Range start (s)", "Apply range", "Use visible range", "Use overlap");
+            MatchFieldEdges("Baseline (s)", "Align", "Align");
+            MatchFieldEdges("Comparison (s)", "Reset alignment", "Reset alignment");
+            MatchFieldEdges("Range start (s)", "Apply range", "Apply range");
+            MatchFieldEdges("Range end (s)", "Use visible range", "Use overlap");
+            AvaloniaControlsTests.Capture(comparison, screenshotDirectory, "performance-comparison-alignment.png");
+            alignment.IsExpanded = false;
+
+            var toggle = comparison.GetVisualDescendants().OfType<CheckBox>().First(item => Equals(item.Content, "Show difference"));
+            toggle.IsChecked = true;
+            AvaloniaControlsTests.PumpUntil(() => Plots().Any(chart => chart.Series.Count == 1 && chart.YAxis.Title == "Difference"));
+
+            Complete(comparison.LoadRecordingAsync(false, "broken.json", () =>
+                Task.FromException<PerformanceChartFrame>(new InvalidDataException("Invalid comparison recording."))));
+            AvaloniaControlsTests.PumpUntil(() => HasText("comparison.html") && comparison.GetVisualDescendants()
+                .OfType<ContentControl>().Any(control => control.IsVisible && Equals(control.Content, "Invalid comparison recording.")));
+            Complete(comparison.LoadRecordingAsync(false, "comparison.html", () =>
+                Task.FromResult(PerformanceComparisonTests.Fixture(comparison: true))));
+
+            var heading = comparison.GetVisualDescendants().OfType<TabControl>().Single();
+            heading.SelectedIndex = 1;
+            AvaloniaControlsTests.PumpUntil(() => HasText("−70 W"));
+            CheckEventTable("Difference");
+            AvaloniaControlsTests.Capture(comparison, screenshotDirectory, "performance-comparison-summary.png");
+            alignment.IsExpanded = true;
+            Dispatcher.UIThread.RunJobs();
+            var rangeStart = FindNumber("Range start (s)");
+            var rangeEnd = FindNumber("Range end (s)");
+            rangeStart.Value = 1;
+            rangeEnd.Value = 8;
+            AvaloniaControlsTests.InvokeButton(FindButton("Apply range"));
+            comparison.GetVisualDescendants().OfType<TextBox>().Single(text => text.PlaceholderText == "Range name").Text = "Benchmark";
+            AvaloniaControlsTests.InvokeButton(FindButton("Save range"));
+            AvaloniaControlsTests.InvokeButton(FindButton("Use overlap"));
+            var ranges = comparison.GetVisualDescendants().OfType<ComboBox>().Single(list =>
+                Avalonia.Automation.AutomationProperties.GetName(list) == "Named ranges");
+            ranges.SelectedIndex = -1;
+            ranges.SelectedIndex = 0;
+            TestAssert.Equal<decimal?>(1, rangeStart.Value);
+            TestAssert.Equal<decimal?>(8, rangeEnd.Value);
+            alignment.IsExpanded = false;
+
+            heading.SelectedIndex = 2;
+            Dispatcher.UIThread.RunJobs();
+            FindNumber("Threshold").Value = 400;
+            AvaloniaControlsTests.InvokeButton(FindButton("Compare threshold"));
+            AvaloniaControlsTests.PumpUntil(() => HasText("Time above 400 W"));
+            var metric = comparison.GetVisualDescendants().OfType<ComboBox>().Single(control =>
+                Avalonia.Automation.AutomationProperties.GetName(control) == "Metric");
+            var threshold = FindNumber("Threshold");
+            var compareThreshold = FindButton("Compare threshold");
+            TestAssert.True(metric.Bounds.Width <= 240, "The metric picker should fit in the compact threshold form.");
+            TestAssert.True(Right(metric) < Left(threshold) && Right(threshold) < Left(compareThreshold),
+                "The threshold controls should fit on one row at the default window width.");
+            var thresholdBottom = threshold.TranslatePoint(new Point(0, threshold.Bounds.Height), comparison)!.Value.Y;
+            var buttonBottom = compareThreshold.TranslatePoint(new Point(0, compareThreshold.Bounds.Height), comparison)!.Value.Y;
+            TestAssert.True(Math.Abs(thresholdBottom - buttonBottom) < 1, "The compare button should line up with the threshold field.");
+            AvaloniaControlsTests.Capture(comparison, screenshotDirectory, "performance-comparison-threshold.png");
+
+            heading.SelectedIndex = 3;
+            AvaloniaControlsTests.PumpUntil(() => HasText("Peak pin spread"));
+            var bars = comparison.GetVisualDescendants().OfType<RTXLens.App.Controls.PinTrack>().ToArray();
+            TestAssert.Equal(12, bars.Length);
+            TestAssert.True(bars.All(bar => bar.PeakFraction > bar.FillFraction), "A peak marker should show above each average-current bar.");
+            AvaloniaControlsTests.Capture(comparison, screenshotDirectory, "performance-comparison-pins.png");
+
+            heading.SelectedIndex = 4;
+            AvaloniaControlsTests.PumpUntil(() => HasText("No measured FPS drops"));
+            alignment.IsExpanded = true;
+            Dispatcher.UIThread.RunJobs();
+            AvaloniaControlsTests.InvokeButton(FindButton("Use overlap"));
+            AvaloniaControlsTests.PumpUntil(() => HasText("142 → 124 FPS"));
+            CheckEventTable("Reading");
+            AvaloniaControlsTests.Capture(comparison, screenshotDirectory, "performance-comparison-fps-dips.png");
+            AvaloniaControlsTests.InvokeButton(FindButton("Jump to chart"));
+            AvaloniaControlsTests.PumpUntil(() => heading.SelectedIndex == 0);
+
+            AvaloniaControlsTests.InvokeButton(FindButton("Swap runs"));
+            heading.SelectedIndex = 1;
+            AvaloniaControlsTests.PumpUntil(() => HasText("+70 W"));
+            TestAssert.Equal(original.SessionId, recorder.CompletedSession().SessionId);
+            TestAssert.Equal(original.SampleCount, recorder.CompletedSession().SampleCount);
+
+            heading.SelectedIndex = 5;
+            AvaloniaControlsTests.PumpUntil(() => HasText("No displayed frames in this range."));
+            Complete(comparison.LoadRecordingAsync(true, "baseline-pacing.json", () =>
+                Task.FromResult(PerformanceComparisonTests.PacingFixture(comparison: false))));
+            Complete(comparison.LoadRecordingAsync(false, "comparison-pacing.json", () =>
+                Task.FromResult(PerformanceComparisonTests.PacingFixture(comparison: true))));
+            heading.SelectedIndex = 5;
+            AvaloniaControlsTests.PumpUntil(() => HasText("64 ms") && HasText("99th-percentile frame time"));
+            var frameBudget = comparison.GetVisualDescendants().OfType<FrameBudgetPicker>().Single();
+            frameBudget.SelectedIndex = 3;
+            AvaloniaControlsTests.PumpUntil(() => HasText("Frames over 8"));
+            CheckEventTable("Over budget");
+            alignment.IsExpanded = false;
+            comparison.MouseMove(new Point(18, 12), RawInputModifiers.None);
+            AvaloniaControlsTests.Capture(comparison, screenshotDirectory, "performance-comparison-frame-pacing.png");
+            var slowFrames = comparison.GetVisualDescendants().OfType<ListBox>().Single(list =>
+                list.IsEffectivelyVisible && list.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == "00:00:04.000"));
+            slowFrames.SelectedIndex = 0;
+            AvaloniaControlsTests.InvokeButton(FindButton("Jump to chart"));
+            AvaloniaControlsTests.PumpUntil(() => heading.SelectedIndex == 0
+                && Plots().Any(plot => plot.Guides.Any(guide => guide.Axis == XyAxisDirection.Y && Math.Abs(guide.Value - 1000d / 120) < 0.001)
+                    && plot.Series.Any(series => series.Samples.Span.ToArray().Contains(new XySample(4, 64)))));
+            comparison.Close();
+
+            bool HasText(string fragment) => comparison.GetVisualDescendants().OfType<TextBlock>()
+                .Any(text => text.Text?.Contains(fragment, StringComparison.Ordinal) == true);
+            IEnumerable<XyLineChart> Plots() => comparison.GetVisualDescendants().OfType<XyLineChart>();
+            void MatchFieldHeight(string field, params string[] buttons)
+            {
+                var height = FindNumber(field).Bounds.Height;
+                foreach (var button in buttons)
+                {
+                    TestAssert.True(Math.Abs(FindButton(button).Bounds.Height - height) < 1,
+                        $"The {button} button should match the height of the {field} field.");
+                }
+            }
+
+            double Left(Control control) => control.TranslatePoint(default, comparison)!.Value.X;
+            double Right(Control control) => Left(control) + control.Bounds.Width;
+
+            void MatchFieldEdges(string field, string leftButton, string rightButton)
+            {
+                var input = FindNumber(field);
+                TestAssert.True(Math.Abs(Left(input) - Left(FindButton(leftButton))) < 1,
+                    $"The {leftButton} button should start at the {field} field's left edge.");
+                TestAssert.True(Math.Abs(Right(input) - Right(FindButton(rightButton))) < 1,
+                    $"The {rightButton} button should end at the {field} field's right edge.");
+            }
+
+            void CheckEventTable(string heading)
+            {
+                TestAssert.True(comparison.GetVisualDescendants().OfType<Border>().Any(border =>
+                    border.IsEffectivelyVisible && border.Classes.Contains("event-header") &&
+                    border.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == heading)),
+                    $"The {heading} column should use the Event Log header style.");
+                TestAssert.True(comparison.GetVisualDescendants().OfType<ListBox>().Any(list =>
+                    list.IsEffectivelyVisible && list.Classes.Contains("event-rows") &&
+                    list.GetVisualDescendants().OfType<ListBoxItem>().Any(item => item.IsEffectivelyVisible)),
+                    $"The {heading} table should display rows in the Event Log style.");
+            }
+
+            NumericUpDown FindNumber(string name) => comparison.GetVisualDescendants().OfType<NumericUpDown>().Single(control =>
+                Avalonia.Automation.AutomationProperties.GetName(control) == name);
+            Button FindButton(string caption) => comparison.GetVisualDescendants().OfType<Button>()
+                .Single(button => Avalonia.Automation.AutomationProperties.GetName(button) == caption);
+        }
+        finally
+        {
+            owner.Close();
+            application.RequestedThemeVariant = previousTheme;
+        }
+
+        static void Complete(Task task)
+        {
+            AvaloniaControlsTests.PumpUntil(() => task.IsCompleted);
+            task.GetAwaiter().GetResult();
+        }
     }
 
     private static void InvalidImportsKeepTheOpenRecording()

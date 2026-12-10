@@ -182,6 +182,7 @@ internal sealed class IcueWidgetSettingsView : UserControl
 
         LinkToggle("showWidgetClock", "widgetClockView", true);
         LinkToggle("showWidgetClock", "widgetClockFormat", true);
+        LinkToggle("showWidgetFps", "widgetFpsView", true);
         LinkToggle("hideGpuFans", "showFanDuty", false);
 
         if (inputs.TryGetValue("alwaysShowInternalClocks", out var clockMode))
@@ -192,6 +193,7 @@ internal sealed class IcueWidgetSettingsView : UserControl
             void UpdateClockOptions()
             {
                 always.IsEnabled = hideFans.IsChecked != true;
+
                 var individual = hideFans.IsChecked != true && always.IsChecked != true;
                 inputs["showCrossbarClock"].IsEnabled = individual;
                 inputs["showSystemClock"].IsEnabled = individual;
@@ -217,13 +219,22 @@ internal sealed class IcueWidgetSettingsView : UserControl
 
             var source = (ComboBox)content;
             var summary = inputs[key + "Hero"];
+            var panelTitle = (TextBox)inputs[key + "Title"];
 
-            source.SelectionChanged += (_, _) => UpdateSummary();
+            source.SelectionChanged += (_, _) => UpdatePanelOptions();
 
-            UpdateSummary();
+            UpdatePanelOptions();
             continue;
 
-            void UpdateSummary() => summary.IsEnabled = source.SelectedItem is WidgetSettingOption { Key: not ("asusPins" or "wireviewPins" or "off") };
+            void UpdatePanelOptions()
+            {
+                var selected = (source.SelectedItem as WidgetSettingOption)?.Key;
+                summary.IsEnabled = selected is not null and not ("asusPins" or "wireviewPins" or "off");
+
+                var pinPanel = selected is "autoPins" or "asusPins" or "wireviewPins" or "msiConnector1" or "msiConnector2";
+                panelTitle.MaxLength = pinPanel ? 25 : 2000;
+                panelTitle.PlaceholderText = pinPanel ? "Pin Distribution" : null;
+            }
         }
 
         tab.Content = body;
@@ -445,7 +456,8 @@ internal sealed class IcueWidgetSettingsView : UserControl
         var values = new Dictionary<string, string>
         {
             ["temperatureUnit"] = preferences.Fahrenheit ? "°F" : "°C",
-            ["asusMetric"] = pinMetric, ["wireviewMetric"] = pinMetric,
+            ["asusMetric"] = pinMetric,
+            ["wireviewMetric"] = pinMetric,
             ["showPeak"] = preferences.ShowPeakHold ? "true" : "false",
             ["showHeadroom"] = preferences.ShowHeadroom ? "true" : "false",
             ["asusCompare"] = preferences.ShowAsusPsuCurrent ? "true" : "false",

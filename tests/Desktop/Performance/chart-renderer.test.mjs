@@ -24,6 +24,14 @@ const recording = { sessionId: 'synthetic', startedAt: '2026-11-07T12:00:00Z',
 const instrumentation = String.raw`<script>
 window.baseDraws = 0;
 window.messages = [];
+window.dashedStrokes = [];
+const originalStroke = CanvasRenderingContext2D.prototype.stroke;
+CanvasRenderingContext2D.prototype.stroke = function(...args) {
+    if (this.getLineDash().length && !this.canvas.classList.contains("overlay")) {
+        window.dashedStrokes.push(this.strokeStyle);
+    }
+    return originalStroke.apply(this, args);
+};
 const originalClear = CanvasRenderingContext2D.prototype.clearRect;
 CanvasRenderingContext2D.prototype.clearRect = function(...args) {
     if (!this.canvas.classList.contains("overlay")) {
@@ -166,6 +174,17 @@ try {
     const gpuPlot = await page.locator('canvas:not(.overlay)').first().boundingBox();
     await page.mouse.move(gpuPlot.x + gpuPlot.width * 0.8, gpuPlot.y + gpuPlot.height * 0.5);
     await page.waitForFunction(() => document.querySelector('.legend strong').textContent === 'P5');
+    await page.goto('about:blank');
+    const measured = { ...series[0], trace: { ...series[0].trace, group: 'Frame rate', label: 'FPS', unit: 'FPS' },
+        count: 2, samples: [{ seconds: 0, value: 144 }, { seconds: 40, value: 144 }] };
+    const fallback = { ...measured, trace: { ...measured.trace, key: 'desktop-fps', label: 'Desktop framerate', unit: 'Hz', color: '#be6712' },
+        samples: [{ seconds: 60, value: 240 }, { seconds: 100, value: 240 }] };
+    await page.setContent(document(false, { ...recording, sampleCount: 4, series: [measured, fallback] }));
+    await page.getByText('FPS', { exact: true }).waitFor();
+    await page.getByText('Desktop framerate', { exact: true }).waitFor();
+    await page.waitForFunction(() => window.dashedStrokes.includes('#be6712'));
+    assert.equal(await page.locator('section').count(), 1, 'Measured and fallback rates share one plot.');
+
     assert.deepEqual(network, [], 'The exported viewer must remain offline.');
     assert.deepEqual(errors, [], 'The renderer must not produce JavaScript errors.');
     console.log('PASS: offline and native chart rendering, overlays, viewport requests, exact hover and redraw caching');

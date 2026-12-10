@@ -6,11 +6,30 @@ using RTXLens.Presentation.Telemetry;
 
 namespace RTXLens.Presentation.Performance;
 
-public sealed record PerformanceTrace(string Key, string Group, string Label, string Source, string DeviceId,
-    string Unit, string Color, SensorIdentity Identity)
+public sealed record PerformanceTrace(string Key, string Group, string Label, string Source, string DeviceId, string Unit, string Color, SensorIdentity Identity)
 {
+    public const string FrameRateCategory = "Frame rate";
+    public const string FrameTimeGroup = "Frame time";
+    internal const string FpsLabel = "FPS";
+
+    internal static SensorIdentity ForegroundFrameRateIdentity { get; } = new("foreground-fps", "desktop", SensorComponent.Desktop, SensorMetric.FrameRate);
+    internal static SensorIdentity DesktopFrameRateIdentity { get; } = ForegroundFrameRateIdentity with { Metric = SensorMetric.DisplayRefreshRate };
+    internal static SensorIdentity FrameTimeIdentity { get; } = ForegroundFrameRateIdentity with { Metric = SensorMetric.FrameTime };
+
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsFrameTime => Identity == FrameTimeIdentity;
+
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsDesktopFrameRate => Identity == DesktopFrameRateIdentity;
+
+    internal bool IsFrameRate => Identity == ForegroundFrameRateIdentity || IsDesktopFrameRate;
+    internal bool UsesFrameRateFeed => IsFrameRate || IsFrameTime;
+
     public string Category => Identity.Component switch
     {
+        SensorComponent.Desktop when IsFrameTime => FrameRateCategory,
         SensorComponent.GpuFan => "Fans",
         SensorComponent.GpuPcie => "PCIe",
         SensorComponent.GpuPerformance or SensorComponent.GpuPowerLimits => "GPU power status",
@@ -29,7 +48,7 @@ public sealed record PerformanceTrace(string Key, string Group, string Label, st
         SensorMetric.PerformanceState => $"P{value:0}",
         SensorMetric.LinkGeneration => GpuDiagnosticsViewModel.FormatLink(value, null),
         SensorMetric.LinkWidth => $"×{value:0}",
-        SensorMetric.ActiveClockReasons => value == 1 ? "Active" : "Inactive",
+        SensorMetric.ActiveClockReasons => Math.Abs(value - 1) < 0.001 ? "Active" : "Inactive",
         _ => $"{value:0.##} {Unit}".TrimEnd()
     };
 
@@ -47,6 +66,9 @@ public sealed record PerformanceTrace(string Key, string Group, string Label, st
         var identity = reading.Identity;
         var group = (identity.Component, identity.Metric) switch
         {
+            (SensorComponent.Desktop, SensorMetric.FrameRate) when identity == ForegroundFrameRateIdentity => FrameRateCategory,
+            (SensorComponent.Desktop, SensorMetric.DisplayRefreshRate) when identity == DesktopFrameRateIdentity => FrameRateCategory,
+            (SensorComponent.Desktop, SensorMetric.FrameTime) when identity == FrameTimeIdentity => FrameTimeGroup,
             (SensorComponent.GpuPin or SensorComponent.PsuPin, SensorMetric.Current) => "Pin current",
             (SensorComponent.GpuConnector or SensorComponent.PsuConnector, SensorMetric.Current) => "Total current",
             (SensorComponent.GpuConnector or SensorComponent.PsuConnector, SensorMetric.Power) => "Connector power",
@@ -95,6 +117,9 @@ public sealed record PerformanceTrace(string Key, string Group, string Label, st
             SensorUnit.Megahertz => "MHz",
             SensorUnit.Megabytes => "GB",
             SensorUnit.Rpm => "RPM",
+            SensorUnit.FramesPerSecond => "FPS",
+            SensorUnit.Hertz => "Hz",
+            SensorUnit.Milliseconds => "ms",
             SensorUnit.Percent => "%",
             SensorUnit.BytesPerSecond => "MiB/s",
             SensorUnit.MegabitsPerSecond => "GT/s per lane",
@@ -105,6 +130,7 @@ public sealed record PerformanceTrace(string Key, string Group, string Label, st
 
         var connector = identity.ConnectorId is { } id ? $" · Connector {id}"
             : identity is { Component: SensorComponent.GpuConnector, Channel: > 1 } ? $" · Connector {identity.Channel}" : "";
+
         var metric = group == "Pin current" ? $"P{identity.Channel}"
             : group == "GPU fan speed" ? identity.Channel is { } fan ? $"Fan {fan}" : "Fan"
             : group == "VRAM usage" ? "VRAM used"
@@ -141,17 +167,26 @@ public sealed record PerformanceTrace(string Key, string Group, string Label, st
             metric += " (NVIDIA)";
         }
 
-        return new(identity.Key, group, $"{source}{connector} · {metric}", source, identity.DeviceId, unit, ColorFor(colorIndex), identity);
+        var desktopRate = identity == DesktopFrameRateIdentity;
+
+        var label = desktopRate ? "Desktop framerate"
+            : identity == ForegroundFrameRateIdentity ? FpsLabel
+            : identity == FrameTimeIdentity ? FrameTimeGroup : $"{source}{connector} · {metric}";
+
+        return new(identity.Key, group, label, source, identity.DeviceId, unit, desktopRate ? "#BE6712" : ColorFor(colorIndex), identity);
     }
 
     private static bool KnownReason(int? channel) => channel is > 0 && Enum.IsDefined((NvidiaClockReason)channel.Value);
 
-    private static string ColorFor(int index)
+    internal static string ColorFor(int index)
     {
-        var hue = (170 + index * 137.507764) % 360 / 60;
+        var hue = (170 + (index * 137.507764)) % 360 / 60;
+
         const double chroma = 0.65;
         const double minimum = 0.25;
-        var secondary = chroma * (1 - Math.Abs(hue % 2 - 1));
+
+        var secondary = chroma * (1 - Math.Abs((hue % 2) - 1));
+
         var (red, green, blue) = (int)hue switch
         {
             0 => (chroma, secondary, 0d),

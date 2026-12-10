@@ -4,5 +4,6 @@ export const serviceRoutes = {
     Plugins: "/plugins",
     Configuration: "/configuration",
     Sensors: "/sensors",
+    WidgetFrameRate: "/foreground-fps/widget",
     WireViewConfiguration: "/plugins/wireview-pro2/device/config",
 } as const;

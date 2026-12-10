@@ -35,8 +35,8 @@ public sealed class PinViewModel(int channel) : ObservableObject
     public double? PsuCurrent { get; private set; }
     public bool ShowPsuCurrent { get; private set; }
     public string PsuCurrentText => PsuCurrent is { } current ? current.ToString("0.##", CultureInfo.CurrentCulture) + " A" : "—";
-    public bool IsWarning => _limit is { } limit && Current >= limit || Voltage is > 0 && Voltage <= (_profile?.LowPinVoltage ?? 11.5)
-        || Voltage >= (_profile?.HighPinVoltage ?? 12.5);
+    public bool IsWarning => (_limit is { } limit && Current >= limit) || (Voltage is > 0 && Voltage <= (_profile?.LowPinVoltage ?? 11.5))
+                                                                       || Voltage >= (_profile?.HighPinVoltage ?? 12.5);
     public string Headroom => _limit is { } limit && Current is { } current
         ? $"{(limit - current).ToString("+0.##;-0.##;0", CultureInfo.CurrentCulture)} A" : "—";
     public StatusTone HeadroomTone => _limit is not { } limit || Current is not { } current ? StatusTone.Neutral

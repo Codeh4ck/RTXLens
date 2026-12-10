@@ -68,7 +68,7 @@ emit('src/Widget/src/panels/hardwareLabels.ts', [
 const monitoring = 'src/Common/Contracts/Monitoring/';
 const routes = literals(monitoring + 'ServiceRoutes.cs');
 const wireView = literals(plugins + '/WireView/Contracts/WireViewIdentity.cs');
-const widgetRoutes = Object.fromEntries(['Health', 'Plugins', 'Configuration', 'Sensors'].map(key => [key, '/' + required(routes, key)]));
+const widgetRoutes = Object.fromEntries(['Health', 'Plugins', 'Configuration', 'Sensors', 'WidgetFrameRate'].map(key => [key, '/' + required(routes, key)]));
 widgetRoutes.WireViewConfiguration = widgetRoutes.Plugins + '/' + ids.WireViewId + required(wireView, 'DeviceConfigPath');
 emit('src/Widget/src/transport/serviceRoutes.ts', tsObject('serviceRoutes', widgetRoutes));
 

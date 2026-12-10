@@ -42,8 +42,7 @@ public sealed class XyLineChart : XyPlot
 
     static XyLineChart()
     {
-        AffectsRender<XyLineChart>(SeriesProperty, VisibleXRangeProperty, ShowLegendProperty, ShowLegendValuesProperty,
-            ShowHoverReadoutProperty);
+        AffectsRender<XyLineChart>(SeriesProperty, VisibleXRangeProperty, ShowLegendProperty, ShowLegendValuesProperty, ShowHoverReadoutProperty);
     }
 
     public IReadOnlyList<XySeries> Series
@@ -52,7 +51,6 @@ public sealed class XyLineChart : XyPlot
         set => SetValue(SeriesProperty, value);
     }
 
-    /// <summary>The horizontal viewport. A null value displays the complete X axis.</summary>
     public XyRange? VisibleXRange
     {
         get => GetValue(VisibleXRangeProperty);
@@ -84,6 +82,34 @@ public sealed class XyLineChart : XyPlot
     }
 
     internal XyHoverLookup? HoverLookup { get; set; }
+    internal event Action<double?>? HoverPositionChanged;
+
+    internal double? HoveredTime
+    {
+        get
+        {
+            if (_hover is not { } position || !IsEffectivelyVisible)
+            {
+                return null;
+            }
+
+            var layout = GetPlotLayout();
+            return layout.IsDrawable && layout.Plot.Contains(position) ? layout.ToData(position).X : null;
+        }
+    }
+
+    internal double? LinkedHover
+    {
+        get;
+        set
+        {
+            if (field != value)
+            {
+                field = value;
+                InvalidateVisual();
+            }
+        }
+    }
 
     private protected override XyRange DisplayedX =>
         VisibleXRange is { } range ? ClampViewport(range.Minimum, range.Span, XAxis.Range) : XAxis.Range;
@@ -96,27 +122,26 @@ public sealed class XyLineChart : XyPlot
 
     public void Zoom(double factor, double? anchor = null)
     {
-        if (!double.IsFinite(factor) || factor <= 0 || factor == 1 || (anchor.HasValue && !double.IsFinite(anchor.Value)))
+        if (!double.IsFinite(factor) || factor <= 0 || Math.Abs(factor - 1) < 0.001 || (anchor.HasValue && !double.IsFinite(anchor.Value)))
         {
             return;
         }
 
         var view = DisplayedX;
         var range = XAxis.Range;
-        var center = view.Clamp(anchor ?? (view.Minimum + view.Span / 2));
+        var center = view.Clamp(anchor ?? (view.Minimum + (view.Span / 2)));
         var relative = (center - view.Minimum) / view.Span;
         var span = Math.Clamp(view.Span / factor, Math.Max(double.Epsilon, range.Span / 1_000_000), range.Span);
 
-        Navigate(center - span * relative, span);
+        Navigate(center - (span * relative), span);
     }
 
-    /// <summary>Moves the viewport by a fraction of its current width.</summary>
     public void Pan(double fraction)
     {
         if (double.IsFinite(fraction) && fraction != 0)
         {
             var view = DisplayedX;
-            Navigate(view.Minimum + view.Span * fraction, view.Span);
+            Navigate(view.Minimum + (view.Span * fraction), view.Span);
         }
     }
 
@@ -143,16 +168,19 @@ public sealed class XyLineChart : XyPlot
 
         var position = e.GetCurrentPoint(this);
         var layout = GetPlotLayout();
+
         if (_panPointer is not null || !position.Properties.IsLeftButtonPressed || !layout.Plot.Contains(position.Position))
         {
             return;
         }
 
         Focus();
+
         _panOrigin = position.Position;
         _panWidth = layout.Plot.Width;
         _panRange = layout.X;
         _panPointer = e.Pointer;
+
         e.Pointer.Capture(this);
         e.Handled = true;
     }
@@ -167,8 +195,9 @@ public sealed class XyLineChart : XyPlot
             var distance = _panOrigin.X - position.X;
             if (Math.Abs(distance) >= 3 || DisplayedX != initial)
             {
-                Navigate(initial.Minimum + distance / _panWidth * initial.Span, initial.Span);
+                Navigate(initial.Minimum + (distance / _panWidth * initial.Span), initial.Span);
                 SetHover(null);
+
                 e.Handled = true;
                 return;
             }
@@ -185,9 +214,12 @@ public sealed class XyLineChart : XyPlot
         {
             _panPointer = null;
             _panRange = null;
+
             e.Pointer.Capture(null);
+
             var position = e.GetPosition(this);
             SetHover(GetPlotLayout().Plot.Contains(position) ? position : null);
+
             e.Handled = true;
         }
     }
@@ -195,8 +227,10 @@ public sealed class XyLineChart : XyPlot
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
+
         _panPointer = null;
         _panRange = null;
+
         SetHover(null);
     }
 
@@ -212,6 +246,7 @@ public sealed class XyLineChart : XyPlot
 
         var layout = GetPlotLayout();
         var position = e.GetPosition(this);
+
         if (!layout.IsDrawable || !layout.Plot.Contains(position))
         {
             return;
@@ -275,6 +310,7 @@ public sealed class XyLineChart : XyPlot
         _legendKey = default;
         _legendHeight = 0;
         _hover = null;
+
         base.OnDetachedFromVisualTree(e);
     }
 
@@ -293,6 +329,7 @@ public sealed class XyLineChart : XyPlot
 
         const double margin = 10;
         const double rowHeight = 22;
+
         var x = margin;
         var y = 4.0;
         var items = new LegendItem[Series.Count];
@@ -301,10 +338,11 @@ public sealed class XyLineChart : XyPlot
         {
             var series = Series[index];
             var label = XyPlotLayout.Text(series.Label, AxisBrush);
-            var valueWidth = ShowLegendValues ? Math.Max(ValueLabel(series, YAxis.Range.Minimum).Width,
-                ValueLabel(series, YAxis.Range.Maximum).Width) + 13 : 0;
-            label.MaxTextWidth = Math.Max(1, availableWidth - 2 * margin - valueWidth - 30);
+            var valueWidth = ShowLegendValues ? Math.Max(ValueLabel(series, YAxis.Range.Minimum).Width, ValueLabel(series, YAxis.Range.Maximum).Width) + 13 : 0;
+
+            label.MaxTextWidth = Math.Max(1, availableWidth - (2 * margin) - valueWidth - 30);
             label.Trimming = TextTrimming.CharacterEllipsis;
+
             var width = label.Width + valueWidth + 30;
 
             if (x > margin && x + width > availableWidth - margin)
@@ -327,6 +365,7 @@ public sealed class XyLineChart : XyPlot
     {
         var scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
         var key = (layout, Series, scale);
+
         if (_geometryKey != key)
         {
             var paths = new StreamGeometry[Series.Count];
@@ -341,7 +380,7 @@ public sealed class XyLineChart : XyPlot
 
         for (var index = 0; index < _geometries.Length; index++)
         {
-            context.DrawGeometry(null, new Pen(Series[index].Brush, 1.6, lineCap: PenLineCap.Round), _geometries[index]);
+            context.DrawGeometry(null, new Pen(Series[index].Brush, 1.6, Series[index].LineStyle, PenLineCap.Round), _geometries[index]);
         }
     }
 
@@ -354,8 +393,17 @@ public sealed class XyLineChart : XyPlot
         if (hover is { } position)
         {
             var cursorX = layout.ToData(position).X;
+
             readoutX = HoverLookup is null ? FindReadoutX(layout, cursorX) : cursorX;
             samples = ReadHoverSamples(readoutX, layout.X);
+        }
+
+        if (hover is null && LinkedHover is { } linked && layout.X.Contains(linked))
+        {
+            var screenX = layout.ToScreenX(linked);
+
+            context.DrawLine(new Pen(AxisBrush, 1, DashStyle.Dash), new Point(screenX, layout.Plot.Top), new Point(screenX, layout.Plot.Bottom));
+            samples = ReadHoverSamples(linked, layout.X);
         }
 
         if (ShowLegend && Series.Count > 0)
@@ -401,7 +449,8 @@ public sealed class XyLineChart : XyPlot
             var series = Series[index];
             var y = top + item.Origin.Y;
             var left = item.Origin.X;
-            context.DrawLine(new Pen(series.Brush, 2), new Point(left, y + 8), new Point(left + 13, y + 8));
+
+            context.DrawLine(new Pen(series.Brush, 2, series.LineStyle), new Point(left, y + 8), new Point(left + 13, y + 8));
             context.DrawText(item.Label, new Point(left + 19, y));
 
             if (ShowLegendValues)
@@ -409,6 +458,7 @@ public sealed class XyLineChart : XyPlot
                 var sample = samples.IsEmpty
                     ? XySeriesPath.FindSample(series.Samples.Span, layout.X.Maximum, layout.X, atOrBefore: true)
                     : samples[index];
+
                 context.DrawText(ValueLabel(series, sample?.Y), new Point(left + 26 + item.Label.Width, y));
             }
         }
@@ -417,8 +467,7 @@ public sealed class XyLineChart : XyPlot
     private void DrawHover(DrawingContext context, XyPlotLayout layout, Point anchor, double x, ReadOnlySpan<XySample?> samples)
     {
         var screenX = layout.ToScreenX(x);
-        context.DrawLine(new Pen(AxisBrush, 1, DashStyle.Dash), new Point(screenX, layout.Plot.Top),
-            new Point(screenX, layout.Plot.Bottom));
+        context.DrawLine(new Pen(AxisBrush, 1, DashStyle.Dash), new Point(screenX, layout.Plot.Top), new Point(screenX, layout.Plot.Bottom));
 
         if (Series.Count == 0)
         {
@@ -432,6 +481,7 @@ public sealed class XyLineChart : XyPlot
         {
             var series = Series[index];
             var sample = samples[index];
+
             if (sample is { Y: { } value } point && layout.X.Contains(point.X) && layout.Y.Contains(value))
             {
                 context.DrawEllipse(series.Brush, new Pen(PlotBackground, 1.5), layout.ToScreen(new Point(point.X, value)), 3, 3);
@@ -439,6 +489,7 @@ public sealed class XyLineChart : XyPlot
 
             var label = XyPlotLayout.Text(series.Label, ReadoutForeground, size: 13);
             var reading = XyPlotLayout.Text(FormatValue(series, sample?.Y), ReadoutForeground, size: 13, emphasized: true);
+
             rows[index] = new ReadoutRow(series.Brush, label, reading);
         }
 
@@ -463,8 +514,7 @@ public sealed class XyLineChart : XyPlot
         return nearest;
     }
 
-    private FormattedText ValueLabel(XySeries series, double? value) =>
-        XyPlotLayout.Text(FormatValue(series, value), AxisBrush, emphasized: true);
+    private FormattedText ValueLabel(XySeries series, double? value) => XyPlotLayout.Text(FormatValue(series, value), AxisBrush, emphasized: true);
 
     private string FormatValue(XySeries series, double? value) => value is { } reading && double.IsFinite(reading)
         ? series.FormatValue?.Invoke(reading) ?? YAxis.FormatReadout(reading)
@@ -476,6 +526,11 @@ public sealed class XyLineChart : XyPlot
         {
             _hover = point;
             InvalidateVisual();
+
+            if (HoverPositionChanged is { } changed)
+            {
+                changed(point is { } position ? GetPlotLayout().ToData(position).X : null);
+            }
         }
     }
 
@@ -489,6 +544,7 @@ public sealed class XyLineChart : XyPlot
     {
         var range = XAxis.Range;
         var next = ClampViewport(minimum, span, range);
+
         SetCurrentValue(VisibleXRangeProperty, next == range ? null : next);
     }
 
@@ -501,6 +557,7 @@ public sealed class XyLineChart : XyPlot
 
         var left = Math.Clamp(minimum, range.Minimum, Math.Max(range.Minimum, range.Maximum - span));
         var right = Math.Min(range.Maximum, left + span);
+
         return right > left ? new XyRange(left, right) : range;
     }
 

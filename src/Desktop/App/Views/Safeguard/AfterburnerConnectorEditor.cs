@@ -104,7 +104,7 @@ internal sealed class AfterburnerConnectorEditor : UserControl
             throw new ArgumentException($"Enter an alarm timeout for connector {_connector}.");
         }
 
-        var lowPower = _action.SelectedIndex == 1 || _action.SelectedIndex == 0 && _saved.LowPowerAction;
+        var lowPower = _action.SelectedIndex == 1 || (_action.SelectedIndex == 0 && _saved.LowPowerAction);
         var script = _action.SelectedIndex == 2 ? _binding : null;
         if (_action.SelectedIndex == 2 && (script is null || script.ScriptId != SelectedScript?.Id))
         {

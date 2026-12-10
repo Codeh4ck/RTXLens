@@ -20,7 +20,7 @@ public readonly record struct SemanticVersion(int Major, int Minor, int Patch) :
         {
             var part = parts[index];
 
-            if (part.Length == 0 || part.Length > 1 && part[0] == '0'
+            if (part.Length == 0 || (part.Length > 1 && part[0] == '0')
                 || part.Any(character => character is < '0' or > '9')
                 || !int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out values[index]))
             {

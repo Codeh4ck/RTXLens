@@ -7,12 +7,12 @@ public sealed partial class PerformanceRecorder
         lock (_gate)
         {
             var frame = ReadFrame(null, new Dictionary<string, int>(), includeSamples: false);
-            var end = viewport.Follow ? Math.Max(10, frame.DurationSeconds)
-                : viewport.Fit ? Math.Max(1, frame.DurationSeconds) : viewport.End;
+            var end = viewport.Follow ? Math.Max(10, frame.DurationSeconds) : viewport.Fit ? Math.Max(1, frame.DurationSeconds) : viewport.End;
             var start = viewport.Follow ? Math.Max(0, end - 60) : viewport.Fit ? 0 : viewport.Start;
             var keys = viewport.Keys is null ? null : new HashSet<string>(viewport.Keys, StringComparer.Ordinal);
             var width = Math.Clamp(viewport.Width, 200, 2400);
-            foreach (var state in _traces.Values.Where(state => !state.Selected || keys is not null && !keys.Contains(state.Trace.Key)))
+
+            foreach (var state in _traces.Values.Where(state => !state.Selected || (keys is not null && !keys.Contains(state.Trace.Key))))
             {
                 state.DisplayCache = null;
             }
@@ -20,8 +20,7 @@ public sealed partial class PerformanceRecorder
             var series = frame.Series.Select(series => series with
             {
                 Offset = 0,
-                Samples = series.Selected && (keys is null || keys.Contains(series.Trace.Key))
-                    ? CachedDisplaySamples(_traces[series.Trace.Key], start, end, width) : []
+                Samples = series.Selected && (keys is null || keys.Contains(series.Trace.Key)) ? CachedDisplaySamples(_traces[series.Trace.Key], start, end, width) : []
             }).ToArray();
 
             return frame with { Series = series, DisplayOnly = true };
@@ -33,6 +32,7 @@ public sealed partial class PerformanceRecorder
         lock (_gate)
         {
             var values = new Dictionary<string, double?>(StringComparer.Ordinal);
+
             if (sessionId == _sessionId && double.IsFinite(seconds) && seconds >= 0)
             {
                 foreach (var state in _traces.Values.Where(IsSelectedForHover))
@@ -68,8 +68,7 @@ public sealed partial class PerformanceRecorder
         }
     }
 
-    private bool IsSelectedForHover(TraceState state) =>
-        state.Selected && (state.Imported || _settings.GetValueOrDefault(state.Trace.Identity.PluginId)?.Enabled == true);
+    private bool IsSelectedForHover(TraceState state) => state.Selected && (state.Imported || IsTraceEnabled(state));
 
     private static PerformanceSample? NearestSample(List<PerformanceSample> samples, double seconds, bool stepped)
     {
@@ -79,7 +78,7 @@ public sealed partial class PerformanceRecorder
             return samples.Count == 0 ? null : samples[^1];
         }
 
-        if (samples[index].Seconds == seconds)
+        if (Math.Abs(samples[index].Seconds - seconds) < 0.001)
         {
             return samples[index];
         }
@@ -89,17 +88,17 @@ public sealed partial class PerformanceRecorder
             return null;
         }
 
-        return stepped || seconds - samples[index - 1].Seconds <= samples[index].Seconds - seconds
-            ? samples[index - 1] : samples[index];
+        return stepped || seconds - samples[index - 1].Seconds <= samples[index].Seconds - seconds ? samples[index - 1] : samples[index];
     }
 
     private static int LowerBound(List<PerformanceSample> samples, double seconds)
     {
         var low = 0;
         var high = samples.Count;
+
         while (low < high)
         {
-            var middle = low + (high - low) / 2;
+            var middle = low + ((high - low) / 2);
             if (samples[middle].Seconds < seconds)
             {
                 low = middle + 1;
@@ -116,13 +115,15 @@ public sealed partial class PerformanceRecorder
     private static PerformanceSample[] CachedDisplaySamples(TraceState state, double start, double end, int width)
     {
         if (state.DisplayCache is { } cache && cache.Count == state.Samples.Count
-            && cache.Start == start && cache.End == end && cache.Width == width)
+                                            && Math.Abs(cache.Start - start) < 0.001 && Math.Abs(cache.End - end) < 0.001
+                                            && cache.Width == width)
         {
             return cache.Points;
         }
 
         var points = DisplaySamples(state.Samples, start, end, width);
         state.DisplayCache = (state.Samples.Count, start, end, width, points);
+
         return points;
     }
 
@@ -135,15 +136,16 @@ public sealed partial class PerformanceRecorder
 
         var first = Math.Max(0, LowerBound(samples, start) - 1);
         var last = Math.Min(samples.Count, LowerBound(samples, end) + 1);
+
         if (last - first <= width * 4)
         {
             return [.. samples.GetRange(first, last - first)];
         }
 
-        // Keep endpoints and extrema per screen column. Gaps break connections
-        // within their column so a reduced trace cannot conceal disconnections.
+
         var result = new List<PerformanceSample>(width * 8);
         var index = first;
+
         while (index < last)
         {
             var begin = index;
@@ -151,6 +153,7 @@ public sealed partial class PerformanceRecorder
             var minimum = index;
             var maximum = index;
             var gap = false;
+
             while (index < last)
             {
                 var nextPixel = Math.Clamp((int)((samples[index].Seconds - start) / (end - start) * width), 0, width - 1);
@@ -161,6 +164,7 @@ public sealed partial class PerformanceRecorder
 
                 var value = samples[index].Value;
                 gap |= value is null;
+
                 if (value is not null)
                 {
                     if (samples[minimum].Value is null || value < samples[minimum].Value)

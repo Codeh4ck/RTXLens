@@ -153,6 +153,7 @@ internal sealed class SettingsPage : UserControl
 
         var body = Stack(Setting("Color mode", theme), Setting("Text scale", scale),
             Toggle("Use Fahrenheit", current => current.Fahrenheit, (current, value) => current with { Fahrenheit = value }),
+            Toggle("Show FPS counter", current => current.ShowFpsCounter, (current, value) => current with { ShowFpsCounter = value }),
             Toggle("Show peak markers", current => current.ShowPeakHold, (current, value) => current with { ShowPeakHold = value }),
             Toggle("Show pin current headroom", current => current.ShowHeadroom, (current, value) => current with { ShowHeadroom = value }));
 

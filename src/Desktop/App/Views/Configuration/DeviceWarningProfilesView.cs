@@ -27,7 +27,7 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
 
     private PinProfileSupport? SelectedSupport => SelectedSource?.Value.PinProfiles;
     private bool CanSelectAllConnectors => SelectedSupport is { Connectors.Length: > 0 } support
-        && (support.SupportsAllConnectors || _draft is { } draft && draft.Id == support.DefaultProfile?.Id);
+        && (support.SupportsAllConnectors || (_draft is { } draft && draft.Id == support.DefaultProfile?.Id));
 
     private readonly ComboBox _profiles = new()
     {
@@ -523,7 +523,7 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
             Limits = limits,
             NotificationPolicy = _overridePolicy.IsChecked == true ? _policy.Build() : null,
             PowerReduction = ReadReaction(),
-            ShutdownAfterSeconds = _shutdown.IsChecked == true ? Whole(_minutes, "Minutes") * 60 + Whole(_seconds, "Seconds") : null
+            ShutdownAfterSeconds = _shutdown.IsChecked == true ? (Whole(_minutes, "Minutes") * 60) + Whole(_seconds, "Seconds") : null
         };
     }
 

@@ -11,8 +11,8 @@ public sealed partial class PerformanceRecorder
     private void UpdateMsiConnectors(SensorSnapshot snapshot, DateTimeOffset now)
     {
         var settings = _settings.GetValueOrDefault(MsiIdentity.Id);
-        if (settings is not { Enabled: true }
-            || !snapshot.Plugins.Any(plugin => plugin is { PluginId: MsiIdentity.Id, State: PluginState.Ready }))
+
+        if (settings is not { Enabled: true } || !snapshot.Plugins.Any(plugin => plugin is { PluginId: MsiIdentity.Id, State: PluginState.Ready }))
         {
             _activeMsiConnectors.Clear();
             return;
@@ -30,18 +30,14 @@ public sealed partial class PerformanceRecorder
             .ToArray();
 
         var active = new HashSet<(string Device, string Connector)>();
+
         foreach (var device in connectors.GroupBy(connector => connector.Key.Device))
         {
             var loaded = device.Where(connector => connector.Any(reading => reading.Value > 0)).ToArray();
-            if (loaded.Length > 0)
-            {
-                active.UnionWith(loaded.Select(connector => connector.Key));
-            }
-            else
-            {
-                // All-zero readings cannot distinguish an idle cable from an unused one.
-                active.UnionWith(device.Select(connector => connector.Key).Where(_activeMsiConnectors.Contains));
-            }
+
+            active.UnionWith(loaded.Length > 0
+                ? loaded.Select(connector => connector.Key)
+                : device.Select(connector => connector.Key).Where(_activeMsiConnectors.Contains));
         }
 
         _activeMsiConnectors = active;
@@ -58,26 +54,54 @@ public sealed partial class PerformanceRecorder
         var changed = false;
         lock (_gate)
         {
-            foreach (var key in keys.Distinct(StringComparer.Ordinal))
-            {
-                if (!_traces.TryGetValue(key, out var state) || state.Selected == selected)
-                {
-                    continue;
-                }
-
-                if (!selected)
-                {
-                    AddGap(state);
-                }
-
-                state.Selected = selected;
-                changed = true;
-            }
+            changed = keys
+                .Distinct(StringComparer.Ordinal)
+                .Aggregate(changed, (current, key) => current | SetSelection(key, selected));
         }
 
         if (changed)
         {
             Changed?.Invoke();
+        }
+    }
+
+    private bool SetSelection(string key, bool selected)
+    {
+        if (!_traces.TryGetValue(key, out var state))
+        {
+            return false;
+        }
+
+        var changed = SetSelected(state);
+        if (state.Trace.IsFrameRate)
+        {
+            var companion = state.Trace.IsDesktopFrameRate ? PerformanceTrace.ForegroundFrameRateIdentity : PerformanceTrace.DesktopFrameRateIdentity;
+            if (_traces.TryGetValue(companion.Key, out var linked))
+            {
+                changed |= SetSelected(linked);
+            }
+        }
+
+        return changed;
+
+        bool SetSelected(TraceState trace)
+        {
+            if (trace.Selected == selected)
+            {
+                return false;
+            }
+
+            if (!selected)
+            {
+                AddGap(trace);
+            }
+            else if (_recording && trace.Trace.IsFrameTime)
+            {
+                _framePacingFrom = _clock.GetUtcNow();
+            }
+
+            trace.Selected = selected;
+            return true;
         }
     }
 }
