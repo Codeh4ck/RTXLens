@@ -11,8 +11,11 @@ namespace RTXLens.Plugins.WireView.Device;
 public sealed class WireViewProReader : IWireViewDeviceReader
 {
     private const int Baud = 115200;
-    private const int StructSize = 100;
-    private const string WelcomeString = "Thermal Grizzly WireView Pro II";
+    private const int ProSensorSize = 100;
+    private const int CompactSensorSize = 96;
+    private const int FanSensorSize = 104;
+    private const string ProWelcome = "Thermal Grizzly WireView Pro II";
+    private const string PhanteksWelcome = "Thermal Grizzly WireView II";
 
     private const int ReadTimeoutMs = 500;
     private const int LockTimeoutMs = 1000;
@@ -40,12 +43,14 @@ public sealed class WireViewProReader : IWireViewDeviceReader
     private const byte NvmLoad = 1;
     private const byte NvmStore = 2;
 
-    // Protocol IDs, not Windows USB VID/PID pairs
-    private static readonly Dictionary<(byte VendorId, byte ProductId), string> SupportedDevices = new()
+    // Product IDs from ElmorLabs WireViewDeviceLib, all under protocol vendor 0xEF.
+    private enum DeviceProduct : byte
     {
-        [(0xEF, 0x05)] = WireViewIdentity.PluginName,
-        [(0xEF, 0x06)] = "WireView Pro II Noctua Edition"
-    };
+        Unknown = 0,
+        ProII = 0x05,
+        ProIINoctua = 0x06,
+        Phanteks = 0x08
+    }
 
     private readonly object _portGate = new();
     private readonly ILogger<WireViewPlugin> logger;
@@ -71,6 +76,9 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
     private bool _handshakeComplete;
     private byte _firmwareVersion;
+    private DeviceProduct _product;
+    private int _sensorSize;
+    private bool UsesProProtocol => _product is DeviceProduct.ProII or DeviceProduct.ProIINoctua;
     public string PortName { get; private set; } = string.Empty;
 
     public WireViewSensorData? TryReadSensors(CancellationToken token) => ReadAvailableSensors(token);
@@ -93,6 +101,8 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             _port = null;
             PortName = string.Empty;
             _handshakeComplete = false;
+            _product = DeviceProduct.Unknown;
+            _sensorSize = 0;
         }
     }
 
@@ -172,7 +182,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             port.DiscardInBuffer();
             port.Write([CmdReadSensors], 0, 1);
 
-            var buffer = ReadExact(port, StructSize);
+            var buffer = ReadSensorFrame(port);
 
             if (buffer is null)
             {
@@ -186,6 +196,32 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         {
             port.Close();
         }
+    }
+
+    private byte[]? ReadSensorFrame(IWireViewPort port)
+    {
+        if (UsesProProtocol)
+        {
+            return ReadExact(port, ProSensorSize);
+        }
+
+        if (_sensorSize > 0)
+        {
+            var frame = ReadExact(port, _sensorSize);
+            return port.BytesToRead == 0 ? frame : null;
+        }
+
+        // Phanteks firmware can send either the compact or fan-field layout.
+        // Measure the first complete reply before selecting the offsets for later polls.
+        var buffer = new byte[FanSensorSize + 1];
+        var length = ReadInto(port, buffer, 0);
+        if (length is not (CompactSensorSize or FanSensorSize))
+        {
+            return null;
+        }
+
+        _sensorSize = length;
+        return buffer[..length];
     }
 
     public bool ClearFaults(ushort faultStatusMask = 0xFFFF, ushort faultLogMask = 0xFFFF)
@@ -281,6 +317,11 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             if (_port is not { } port || !port.Open() || !Handshake(port))
             {
                 return null;
+            }
+
+            if (!UsesProProtocol)
+            {
+                throw new ArgumentException("Device settings are available for WireView Pro II models.");
             }
 
             var payload = ReadConfigPayload(port);
@@ -399,34 +440,24 @@ public sealed class WireViewProReader : IWireViewDeviceReader
     private bool Handshake(IWireViewPort port)
     {
         _handshakeComplete = false;
-        var responseSize = WelcomeString.Length + 1; // 32 bytes
-
         port.DiscardInBuffer();
-        byte[]? buffer;
+        string? welcome;
 
         try
         {
             port.RtsEnable = true;
             port.Write([], 0, 0);
-            buffer = ReadExact(port, responseSize);
+            welcome = ReadWelcome(port);
         }
         finally
         {
             port.RtsEnable = false;
         }
 
-        if (buffer is null)
+        if (welcome is null)
         {
-            logger.LogDebug("No complete WireView welcome response on {Port}", port.PortName);
+            logger.LogDebug("No recognized WireView welcome response on {Port}", port.PortName);
             return false;
-        }
-
-        var response = Encoding.ASCII.GetString(buffer, 0, responseSize).TrimEnd('\0');
-        if (!string.Equals(response, WelcomeString, StringComparison.Ordinal))
-        {
-            logger.LogDebug("Unexpected WireView welcome response on {Port}: {Response}", port.PortName, response);
-            return false;
-
         }
 
         port.DiscardInBuffer();
@@ -439,12 +470,26 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             return false;
         }
 
-        if (!SupportedDevices.TryGetValue((vendorData[0], vendorData[1]), out var model))
+        var product = vendorData[0] == 0xEF ? (DeviceProduct)vendorData[1] : DeviceProduct.Unknown;
+        var model = (welcome, product) switch
+        {
+            (ProWelcome, DeviceProduct.ProII) => WireViewIdentity.PluginName,
+            (ProWelcome, DeviceProduct.ProIINoctua) => "WireView Pro II Noctua Edition",
+            (PhanteksWelcome, DeviceProduct.Phanteks) => "WireView II Phanteks Edition",
+            _ => null
+        };
+
+        if (model is null)
         {
             logger.LogDebug("Unsupported WireView device on {Port}: vendor {VendorId:X2}, product {ProductId:X2}",
-
                 port.PortName, vendorData[0], vendorData[1]);
             return false;
+        }
+
+        if (product != _product)
+        {
+            _product = product;
+            _sensorSize = 0;
         }
 
         _firmwareVersion = vendorData[2];
@@ -452,6 +497,29 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         _handshakeComplete = true;
 
         return true;
+    }
+
+    private static string? ReadWelcome(IWireViewPort port)
+    {
+        var prefix = ReadExact(port, PhanteksWelcome.Length + 1);
+        if (prefix is null)
+        {
+            return null;
+        }
+
+        var text = Encoding.ASCII.GetString(prefix);
+        if (text == PhanteksWelcome + '\0')
+        {
+            return PhanteksWelcome;
+        }
+
+        if (!ProWelcome.StartsWith(text, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var suffix = ReadExact(port, ProWelcome.Length + 1 - prefix.Length);
+        return suffix is not null && text + Encoding.ASCII.GetString(suffix) == ProWelcome + '\0' ? ProWelcome : null;
     }
 
     private static byte[]? ReadExact(IWireViewPort port, int size)
@@ -484,8 +552,12 @@ public sealed class WireViewProReader : IWireViewDeviceReader
     {
         var tempIn = ReadI16(b, OffTs + 0) / 10.0;
         var tempOut = ReadI16(b, OffTs + 2) / 10.0;
-        var extTemp1 = ReadI16(b, OffTs + 4) / 10.0;
-        var extTemp2 = ReadI16(b, OffTs + 6) / 10.0;
+        var pro = b.Length == ProSensorSize;
+        var extTemp1 = pro ? ReadI16(b, OffTs + 4) / 10.0 : -100;
+        var extTemp2 = pro ? ReadI16(b, OffTs + 6) / 10.0 : -100;
+
+        // Both Phanteks layouts shift the six power readings and the totals by the same amount.
+        var shift = b.Length - ProSensorSize;
 
         var voltage = new double[6];
         var current = new double[6];
@@ -493,24 +565,24 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
         for (var i = 0; i < 6; i++)
         {
-            var @base = OffReadings + (i * PsSize);
+            var @base = OffReadings + shift + (i * PsSize);
             voltage[i] = ReadI16(b, @base + PsVoltage) / 1000.0; // mV → V
             current[i] = ReadU32(b, @base + PsCurrent) / 1000.0; // mA → A
             power[i] = voltage[i] * current[i];
         }
 
-        var psuCapW = b[OffHpwrCap] switch { 0 => 600, 1 => 450, 2 => 300, 3 => 150, _ => 0 };
+        var psuCapW = b[OffHpwrCap + shift] switch { 0 => 600, 1 => 450, 2 => 300, 3 => 150, _ => 0 };
 
         return new WireViewSensorData(
             voltage, current, power,
             tempIn, tempOut, extTemp1, extTemp2,
             psuCapW,
-            ReadU16(b, OffFaultStatus),
-            ReadU16(b, OffFaultLog))
+            ReadU16(b, OffFaultStatus + shift),
+            ReadU16(b, OffFaultLog + shift))
         {
-            ReportedAverageVoltageV = ReadU16(b, OffAverageVoltage) / 1000.0,
-            ReportedTotalPowerW = ReadU32(b, OffTotalPower) / 1000.0,
-            ReportedTotalCurrentA = ReadU32(b, OffTotalCurrent) / 1000.0
+            ReportedAverageVoltageV = ReadU16(b, OffAverageVoltage + shift) / 1000.0,
+            ReportedTotalPowerW = ReadU32(b, OffTotalPower + shift) / 1000.0,
+            ReportedTotalCurrentA = ReadU32(b, OffTotalCurrent + shift) / 1000.0
         };
     }
 

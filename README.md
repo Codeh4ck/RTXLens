@@ -66,6 +66,7 @@ On BTF and Matrix cards, per-pin readings cover the external 16-pin input.
 
 - Thermal Grizzly WireView Pro II, Normal (N) and Reversed (R)
 - Thermal Grizzly WireView Pro II Noctua Edition, Normal (N) and Reversed (R)
+- Thermal Grizzly WireView II Phanteks Edition, bundled with the Phanteks EX6 Ultra (monitoring)
 
 WireView Pro II reports per-pin current, voltage, and power, plus connector voltage, cable rating, temperatures, and device faults.
 

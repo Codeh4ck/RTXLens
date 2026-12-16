@@ -16,6 +16,10 @@ internal static class WireViewPollingTests
         runner.Run(RechecksSamePortIdentityAfterFailedOpen);
         runner.Run(CancelledPollDoesNotDiscoverOrOpenPorts);
         runner.Run(ShortFrameDoesNotPublishPartialReadingsAndNextPollRecovers);
+        runner.Run(ReadsBothPhanteksSensorLayouts);
+        runner.Run(SupportsPhanteksFaultClearAndKeepsSettingsProOnly);
+        runner.Run(RejectsStandardWireViewII);
+        runner.Run(RejectsMismatchedWireViewWelcomeAndProduct);
     }
 
     private static void HealthyPollsReadFreshFramesWithoutRediscovery()
@@ -78,6 +82,93 @@ internal static class WireViewPollingTests
         TestAssert.Equal(12d, reader.TryReadSensors(CancellationToken.None)?.ReportedAverageVoltageV);
     }
 
+    private static void ReadsBothPhanteksSensorLayouts()
+    {
+        foreach (var (size, pinOffset) in new[] { (96, 8), (104, 16) })
+        {
+            var bus = new FakeBus();
+            var device = bus.Plug("COM3", product: 0x08);
+            var reply = new byte[size];
+            BinaryPrimitives.WriteInt16LittleEndian(reply, 315);
+            BinaryPrimitives.WriteInt16LittleEndian(reply.AsSpan(2), 425);
+            for (var index = 0; index < 6; index++)
+            {
+                var pin = reply.AsSpan(pinOffset + (index * 12));
+                BinaryPrimitives.WriteInt16LittleEndian(pin, 12_000);
+                BinaryPrimitives.WriteUInt32LittleEndian(pin[4..], (uint)(1250 + (index * 250)));
+            }
+
+            var totals = reply.AsSpan(pinOffset + 72);
+            BinaryPrimitives.WriteUInt32LittleEndian(totals, 123_450);
+            BinaryPrimitives.WriteUInt32LittleEndian(totals[4..], 11_250);
+            BinaryPrimitives.WriteUInt16LittleEndian(totals[8..], 11_950);
+            totals[10] = 2;
+            BinaryPrimitives.WriteUInt16LittleEndian(totals[12..], 0x24);
+            BinaryPrimitives.WriteUInt16LittleEndian(totals[14..], 0x08);
+            device.SensorReply = reply;
+
+            using var reader = bus.CreateReader();
+            for (var check = 0; check < 2; check++)
+            {
+                var data = reader.TryReadSensors(CancellationToken.None)
+                    ?? throw new InvalidOperationException($"Failed to decode the {size}-byte Phanteks frame.");
+                TestAssert.Equal(12d, data.PinVoltage[0]);
+                TestAssert.Equal(2.5, data.PinCurrent[5]);
+                TestAssert.Equal(30d, data.PinPower[5]);
+                TestAssert.Equal(123.45, data.TotalPowerW);
+                TestAssert.Equal(11.25, data.TotalCurrentA);
+                TestAssert.Equal<double?>(11.95, data.ReportedAverageVoltageV);
+                TestAssert.Equal(31.5, data.TempInC);
+                TestAssert.Equal(42.5, data.TempOutC);
+                TestAssert.True(data.ExtTemp1C < 0 && data.ExtTemp2C < 0, "The Phanteks Edition has no external probe readings.");
+                TestAssert.Equal(300, data.PsuCapabilityW);
+                TestAssert.Equal((ushort)0x24, data.FaultStatus);
+                TestAssert.Equal((ushort)0x08, data.FaultLog);
+            }
+
+            TestAssert.Equal(1, device.IdentityRequests);
+            TestAssert.Equal(2, device.SensorRequests);
+        }
+    }
+
+    private static void SupportsPhanteksFaultClearAndKeepsSettingsProOnly()
+    {
+        var bus = new FakeBus();
+        var device = bus.Plug("COM3", product: 0x08);
+        device.SensorReply = new byte[96];
+        using var reader = bus.CreateReader();
+        TestAssert.True(reader.TryReadSensors(CancellationToken.None) is not null, "The Phanteks device should be discovered.");
+        TestAssert.Throws<ArgumentException>(() => reader.ReadConfig());
+        TestAssert.Throws<ArgumentException>(() => reader.ReadConfigRaw());
+        TestAssert.Throws<ArgumentException>(() => reader.ApplyConfig(new()));
+
+        TestAssert.True(reader.ClearFaults(0x1234, 0x5678), "The Phanteks Edition supports the shared fault-clear command.");
+        TestAssert.True(device.FaultClearCommand.AsSpan().SequenceEqual(new byte[] { 0x0E, 0x34, 0x12, 0x78, 0x56 }),
+            "The original masks should reach the device unchanged.");
+    }
+
+    private static void RejectsStandardWireViewII()
+    {
+        var bus = new FakeBus();
+        var device = bus.Plug("COM3", product: 0x07);
+        using var reader = bus.CreateReader();
+
+        TestAssert.True(reader.TryReadSensors(CancellationToken.None) is null,
+            "The shared WireView II greeting must not enable support for the standard model.");
+        TestAssert.Equal(1, device.IdentityRequests);
+        TestAssert.Equal(0, device.SensorRequests);
+    }
+
+    private static void RejectsMismatchedWireViewWelcomeAndProduct()
+    {
+        var bus = new FakeBus();
+        var device = bus.Plug("COM3", product: 0x08);
+        device.Welcome = "Thermal Grizzly WireView Pro II";
+        using var reader = bus.CreateReader();
+        TestAssert.True(reader.TryReadSensors(CancellationToken.None) is null, "The greeting and protocol product must agree.");
+        TestAssert.Equal(0, device.SensorRequests);
+    }
+
     private static void CancelledPollDoesNotDiscoverOrOpenPorts()
     {
         var bus = new FakeBus();
@@ -95,6 +186,9 @@ internal static class WireViewPollingTests
         public ushort Millivolts { get; set; } = 12000;
         public int SensorRequests { get; set; }
         public int IdentityRequests { get; set; }
+        public string Welcome { get; set; } = product is 0x07 or 0x08 ? "Thermal Grizzly WireView II" : "Thermal Grizzly WireView Pro II";
+        public byte[]? SensorReply { get; set; }
+        public byte[]? FaultClearCommand { get; set; }
     }
 
     private sealed class FakeBus
@@ -156,7 +250,7 @@ internal static class WireViewPollingTests
             byte[] reply;
             if (RtsEnable && count == 0)
             {
-                reply = Encoding.ASCII.GetBytes("Thermal Grizzly WireView Pro II\0");
+                reply = Encoding.ASCII.GetBytes(device.Welcome + '\0');
             }
             else if (count == 1 && buffer[offset] == 0x01)
             {
@@ -166,8 +260,16 @@ internal static class WireViewPollingTests
             else if (count == 1 && buffer[offset] == 0x04)
             {
                 device.SensorRequests++;
-                reply = new byte[device.FrameLength];
-                BinaryPrimitives.WriteUInt16LittleEndian(reply.AsSpan(92), device.Millivolts);
+                reply = device.SensorReply ?? new byte[device.FrameLength];
+                if (device.SensorReply is null)
+                {
+                    BinaryPrimitives.WriteUInt16LittleEndian(reply.AsSpan(92), device.Millivolts);
+                }
+            }
+            else if (count == 5 && buffer[offset] == 0x0E)
+            {
+                device.FaultClearCommand = buffer.AsSpan(offset, count).ToArray();
+                reply = [];
             }
             else
             {
