@@ -2,6 +2,14 @@ using System.Text.Json.Serialization;
 
 namespace RTXLens.Plugins.GenericNvidia.Contracts.Configuration;
 
+[JsonConverter(typeof(JsonStringEnumConverter<GpuPollingMode>))]
+public enum GpuPollingMode
+{
+    Selected,
+    Multiple,
+    All
+}
+
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 [method: JsonConstructor]
 public sealed record GenericNvidiaOptions(
@@ -12,11 +20,20 @@ public sealed record GenericNvidiaOptions(
 {
     public GenericNvidiaOptions() : this(DeviceId: null) { }
 
+    public GpuPollingMode PollingMode { get; init; }
+    public string[] AdditionalDeviceIds { get; init => field = value ?? []; } = [];
+
     public void Validate()
     {
         if (DeviceId is not null && string.IsNullOrWhiteSpace(DeviceId))
         {
             throw new ArgumentException("GPU selection must be null or a nonempty device identifier.");
+        }
+
+        if (!Enum.IsDefined(PollingMode) || AdditionalDeviceIds.Any(string.IsNullOrWhiteSpace)
+                                         || AdditionalDeviceIds.Distinct(StringComparer.Ordinal).Count() != AdditionalDeviceIds.Length)
+        {
+            throw new ArgumentException("Select a valid GPU polling mode and unique device identifiers.");
         }
 
         foreach (var threshold in new[] { CoreTemperatureWarningC, MemoryTemperatureWarningC })

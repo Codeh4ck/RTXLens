@@ -541,8 +541,6 @@ internal static class AvaloniaSettingsParityTests
             Id = Guid.NewGuid().ToString("N"), Name = "Cable guard", PluginId = "asus-astral", DeviceId = "/gpu-nvidia/0",
             Limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5090), ShutdownAfterSeconds = 45
         };
-        void Add(string name, string source, string? deviceId) => fixture.WarningProfiles.Add(original with
-            { Id = Guid.NewGuid().ToString("N"), Name = name, PluginId = source, DeviceId = deviceId });
         Add("Automatic GPU", "asus-astral", null);
         Add("Offline PCI card", "asus-astral", pciId + "-offline");
         Add("Other source", "msi-psu", "/gpu-nvidia/0");
@@ -581,6 +579,11 @@ internal static class AvaloniaSettingsParityTests
                 Directory.Delete(directory, true);
             }
         }
+
+        return;
+
+        void Add(string name, string source, string? deviceId) => fixture.WarningProfiles.Add(original with
+            { Id = Guid.NewGuid().ToString("N"), Name = name, PluginId = source, DeviceId = deviceId });
     }
 
     private static void Wait(Task task)

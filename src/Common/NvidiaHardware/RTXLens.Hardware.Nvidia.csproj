@@ -4,6 +4,7 @@
     </PropertyGroup>
     <ItemGroup>
         <InternalsVisibleTo Include="RTXLens.Tests" />
+        <InternalsVisibleTo Include="RTXLens.Debugging" Condition="'$(EnableTelemetryDebug)' != 'false'" />
         <ProjectReference Include="../../Plugins/Nvidia/Contracts/RTXLens.Plugins.GenericNvidia.Contracts.csproj" />
     </ItemGroup>
 </Project>

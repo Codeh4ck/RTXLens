@@ -14,12 +14,13 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
     private const uint HardwareThermalCounter = 270;
     private const uint HardwarePowerBrakeCounter = 271;
 
-    private readonly Lock _gate = new();
+    private readonly Lock _lock = new();
     private NvidiaQuerySupport<(nint Device, string Query, int Argument)> _support = new();
     private NvmlApi? _api;
     private long? _lastInitializationAttempt;
     private bool _disposed;
-    private ClockCapabilities? _clockCapabilities;
+    private readonly Dictionary<(uint Bus, uint Slot, uint DeviceId, uint SubsystemId), (nint Handle, NvmlApi.PciInfo Pci)> _devices = [];
+    private readonly Dictionary<string, ClockCapabilities> _clockCapabilities = [];
 
     public NvidiaDiagnostics? Read(string deviceId)
     {
@@ -28,11 +29,11 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             return null;
         }
 
-        lock (_gate)
+        lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            if (Open() is not { } api || FindDevice(api, identity, out _) is not { } handle)
+            if (Open() is not { } api || ResolveTelemetryDevice(api, identity, out _) is not { } handle)
             {
                 return null;
             }
@@ -48,11 +49,11 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             return null;
         }
 
-        lock (_gate)
+        lock (_lock)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            if (Open() is not { } api || api.Get<NvmlApi.GetUuid>("nvmlDeviceGetUUID") is not { } read || FindDevice(api, identity, out _) is not { } handle)
+            if (Open() is not { } api || api.Get<NvmlApi.GetUuid>("nvmlDeviceGetUUID") is not { } read || ResolveTelemetryDevice(api, identity, out _) is not { } handle)
             {
                 return null;
             }
@@ -93,9 +94,9 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             return [];
         }
 
-        lock (_gate)
+        lock (_lock)
         {
-            if (Open() is not { } api || FindDevice(api, identity, out selectedPci) is not { } handle)
+            if (Open() is not { } api || ResolveTelemetryDevice(api, identity, out selectedPci) is not { } handle)
             {
                 return [];
             }
@@ -136,14 +137,15 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
 
     internal void Reset()
     {
-        lock (_gate)
+        lock (_lock)
         {
             _api?.Dispose();
 
             _api = null;
             _support = new();
             _lastInitializationAttempt = null;
-            _clockCapabilities = null;
+            _clockCapabilities.Clear();
+            _devices.Clear();
         }
     }
 
@@ -231,7 +233,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
     {
         var timestamp = clock.GetTimestamp();
 
-        if (_clockCapabilities is { } cached && cached.Handle == handle && cached.DeviceId == deviceId
+        if (_clockCapabilities.TryGetValue(deviceId, out var cached) && cached.Handle == handle
             && (cached.SupportedReasons.HasValue || !_support.CanQuery((handle, "supportedReasons", 0)))
             && (cached.SupportedStates is not null || !_support.CanQuery((handle, "nvmlDeviceGetSupportedPerformanceStates", 0)))
             && clock.GetElapsedTime(cached.Timestamp, timestamp) < TimeSpan.FromSeconds(5))
@@ -246,8 +248,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             && _support.Nvml((handle, "supportedReasons", 0), getSupportedReasons(handle, out var reasons))
             ? reasons : null;
 
-        _clockCapabilities = new ClockCapabilities(handle, deviceId, timestamp, supportedReasons, ReadSupportedStates(api, handle));
-        return _clockCapabilities;
+        return _clockCapabilities[deviceId] = new ClockCapabilities(handle, deviceId, timestamp, supportedReasons, ReadSupportedStates(api, handle));
     }
 
     private sealed record ClockCapabilities(nint Handle, string DeviceId, long Timestamp, ulong? SupportedReasons, int[]? SupportedStates);
@@ -263,6 +264,31 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
                 && _support.Nvml((handle, "nvmlDeviceGetSupportedPerformanceStates", 0), getStates(handle, states, PStateCount * sizeof(int)))
             ? [.. states.Where(state => state is >= 0 and < PStateCount).Distinct().Order()]
             : null;
+    }
+
+    internal void RefreshDevices()
+    {
+        lock (_lock)
+        {
+            _devices.Clear();
+        }
+    }
+
+    private nint? ResolveTelemetryDevice(NvmlApi api, (uint Bus, uint Slot, uint DeviceId, uint SubsystemId) identity, out NvmlApi.PciInfo selectedPci)
+    {
+        if (_devices.TryGetValue(identity, out var cached))
+        {
+            selectedPci = cached.Pci;
+            return cached.Handle;
+        }
+
+        if (FindDevice(api, identity, out selectedPci) is not { } handle)
+        {
+            return null;
+        }
+
+        _devices[identity] = (handle, selectedPci);
+        return handle;
     }
 
     internal static nint? FindDevice(NvmlApi api, (uint Bus, uint Slot, uint DeviceId, uint SubsystemId) identity, out NvmlApi.PciInfo selectedPci)
@@ -311,7 +337,6 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             match = device;
         }
 
-        // Another GPU can be offline while the selected GPU still answers.
         if (!match.HasValue)
         {
             NvidiaDriverStatus.Nvml(lostStatus);
@@ -322,7 +347,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
 
     public void Dispose()
     {
-        lock (_gate)
+        lock (_lock)
         {
             _api?.Dispose();
 

@@ -10,7 +10,25 @@ internal static class GenericNvidiaEditorTests
     public static void Run(TestRunner runner)
     {
         runner.Run(RefreshPreservesSelectionWithoutEditingTheDraft);
+        runner.Run(PreservesAdditionalGpusWhenDisconnected);
         runner.Run(DisabledWarningsAndTransientNumberInputRemainSafe);
+    }
+
+    private static void PreservesAdditionalGpusWhenDisconnected()
+    {
+        var options = new GenericNvidiaOptions("pci-a") { PollingMode = GpuPollingMode.Multiple, AdditionalDeviceIds = ["pci-b"] };
+        var editor = new GenericNvidiaSettingsEditorViewModel(options);
+        editor.SetDevices([new("pci-a", "RTX 5090", "0")]);
+        TestAssert.True(editor.Matches(options), "Temporary disappearance must not edit the polling selection.");
+        TestAssert.Equal("pci-b", editor.Build().AdditionalDeviceIds.Single());
+        editor.SetDevices([new("pci-b", "RTX 5090", "0"), new("pci-a", "RTX 5090", "1")]);
+        var second = editor.AdditionalGpus.Single(gpu => gpu.Included);
+        TestAssert.Equal("pci-b", second.Id);
+        second.Included = false;
+        TestAssert.False(editor.Matches(options), "Changing the selection must mark the editor dirty.");
+        TestAssert.Equal(0, editor.Build().AdditionalDeviceIds.Length);
+        editor.PollingModeIndex = (int)GpuPollingMode.All;
+        TestAssert.Equal(GpuPollingMode.All, editor.Build().PollingMode);
     }
 
     private static void RefreshPreservesSelectionWithoutEditingTheDraft()

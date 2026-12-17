@@ -1,4 +1,5 @@
 using RTXLens.Contracts.Sensors;
+using RTXLens.Plugins.GenericNvidia.Contracts.Configuration;
 using RTXLens.Hardware.Nvidia.Diagnostics;
 using RTXLens.Hardware.Nvidia.Mapping;
 
@@ -13,14 +14,54 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
     private long _driverGeneration;
 
     public long DriverGeneration => Interlocked.Read(ref _driverGeneration);
-    private NvidiaSample? _latestGpu;
-    private TimeSpan _gpuFreshness;
-    private SensorReading[] _lastGpuReadings = [];
-
+    private readonly Dictionary<string, DeviceState> _states = [];
+    private readonly HashSet<string> _monitored = [];
     private readonly Selection _gpuSelection = new();
-    private string? _awaitingPinsFor;
     private readonly Selection _pinSelection = new();
     private readonly Dictionary<string, DateTimeOffset> _retryAfter = [];
+    private string? _primaryId;
+    private bool _multiple;
+
+    private sealed class DeviceState(NvidiaDevice device)
+    {
+        public NvidiaDevice Device { get; } = device;
+        public string? Uuid;
+        public bool IdentityChecked;
+        public NvidiaSample? Sample;
+        public SensorReading[] Readings = [];
+        public NvidiaSample? Pins;
+        public bool AwaitingPins;
+        public TimeSpan Freshness;
+        public TimeSpan? PinFreshness;
+        public string? Error;
+        public string? PinError;
+        public readonly NvidiaPollTimings GpuTimings = new();
+        public readonly NvidiaPollTimings PinTimings = new();
+
+        public void Identify(string? uuid)
+        {
+            if (Uuid is not null && Uuid != uuid)
+            {
+                Sample = null;
+                Readings = [];
+                Pins = null;
+                PinError = Error = null;
+            }
+
+            Uuid = uuid;
+            IdentityChecked = true;
+        }
+    }
+
+    private DeviceState State(NvidiaDevice device)
+    {
+        if (!_states.TryGetValue(device.Id, out var state))
+        {
+            _states[device.Id] = state = new DeviceState(device);
+        }
+
+        return state;
+    }
 
     private sealed class Selection
     {
@@ -52,8 +93,9 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
     {
         lock (_lock)
         {
-            _latestGpu = null;
-            _lastGpuReadings = [];
+            _monitored.Clear();
+            _multiple = false;
+            _states.Clear();
 
             if (forgetSelection)
             {
@@ -67,133 +109,277 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
         lock (_lock)
         {
             _pinSelection.Forget();
-            _awaitingPinsFor = null;
+            foreach (var state in _states.Values)
+            {
+                state.AwaitingPins = false;
+                state.Pins = null;
+                state.PinError = null;
+            }
         }
     }
 
     public NvidiaSample? ReadGpu(string? deviceId, TimeSpan staleAfter, INvidiaDiagnosticsReader? diagnostics, CancellationToken token, out SensorReading[] status, NvidiaPollTimings? timings = null)
+        => ReadGpus(new GenericNvidiaOptions(deviceId), staleAfter, diagnostics, token, out status, timings);
+
+    // Keep the existing stream scoped to the primary. Losing it must never promote a different card.
+    public NvidiaSample? ReadGpus(GenericNvidiaOptions options, TimeSpan staleAfter, INvidiaDiagnosticsReader? diagnostics,
+        CancellationToken token, out SensorReading[] status, NvidiaPollTimings? timings = null)
     {
         lock (_lock)
         {
-            _latestGpu = null;
-            status = [];
-
             token.ThrowIfCancellationRequested();
+            var devices = GetDevices();
+            var primary = _gpuSelection.Resolve(devices, options.DeviceId);
+            _multiple = options.PollingMode != GpuPollingMode.Selected;
+            if (options.PollingMode != GpuPollingMode.All)
+            {
+                _monitored.Clear();
+            }
 
-            if (_gpuSelection.Resolve(GetDevices(), deviceId) is not { } device || IsWaitingForDriver(device.Id))
+            _primaryId = _gpuSelection.PciId ?? options.DeviceId;
+            if (_primaryId is not null)
+            {
+                _monitored.Add(_primaryId);
+            }
+
+            if (options.PollingMode == GpuPollingMode.Multiple)
+            {
+                _monitored.UnionWith(options.AdditionalDeviceIds);
+            }
+
+            foreach (var device in devices)
+            {
+                if (options.PollingMode == GpuPollingMode.All)
+                {
+                    _monitored.Add(device.Id);
+                }
+
+                if (_monitored.Contains(device.Id))
+                {
+                    PollDevice(device, staleAfter, diagnostics, token, timings);
+                }
+            }
+
+            status = [];
+            if (primary is null || !_states.TryGetValue(primary.Id, out var selected))
             {
                 return null;
             }
 
-            try
-            {
-                NvidiaSensor[] sensors;
-                using (timings?.Measure("GPU readings"))
-                {
-                    sensors = source.Read(device);
-                }
-
-                var sample = new NvidiaSample(device, clock.GetUtcNow(), sensors);
-                NvidiaSensor[] clocks;
-
-                using (timings?.Measure("internal clocks"))
-                {
-                    clocks = source.ReadDomainClocks(device);
-                }
-
-                status = GenericNvidiaSnapshotMapper.Create(sample, new NvidiaSample(device, clock.GetUtcNow(), clocks));
-
-                if (diagnostics is not null)
-                {
-                    Plugins.GenericNvidia.Contracts.Devices.NvidiaDiagnostics? diagnostic;
-                    using (timings?.Measure("NVML diagnostics"))
-                    {
-                        diagnostic = diagnostics.Read(device.Id);
-                    }
-
-                    if (diagnostic is not null)
-                    {
-                        status = [.. status, .. NvidiaDiagnosticsMapper.Create(diagnostic)];
-                    }
-                }
-
-                token.ThrowIfCancellationRequested();
-
-                if (status.Any(reading => reading.Quality == Contracts.Enums.ReadingQuality.Valid))
-                {
-                    if (_lastGpuReadings.Length > 0 && _lastGpuReadings[0].Identity.DeviceId == device.Id)
-                    {
-                        var current = status.Select(reading => reading.Identity).ToHashSet();
-
-                        status = [.. status, .. _lastGpuReadings.Where(reading => !current.Contains(reading.Identity))
-                            .Select(reading => reading with { Quality = Contracts.Enums.ReadingQuality.Unavailable, Value = null })];
-                    }
-
-                    _lastGpuReadings = status;
-                }
-                else
-                {
-                    _lastGpuReadings = [];
-                }
-
-                _latestGpu = sample;
-                _gpuFreshness = staleAfter;
-
-                return sample;
-            }
-            catch (NvidiaSessionLostException)
-            {
-                InvalidateSession(device.Id);
-                status = [];
-                return null;
-            }
+            status = selected.Readings;
+            return selected.Sample;
         }
     }
 
-    public NvidiaSample? ReadAstralPins(string? deviceId, CancellationToken token, out NvidiaSample? cachedGpu, NvidiaPollTimings? timings = null)
+    private bool CanPoll(NvidiaDevice device)
+    {
+        if (IsWaitingForDriver(device.Id))
+        {
+            return false;
+        }
+
+        // A previous card may have invalidated the shared driver handles during this pass.
+        if (_devices.Length == 0)
+        {
+            GetDevices();
+        }
+
+        return _devices.Any(current => current.Id == device.Id && current.SubsystemId == device.SubsystemId);
+    }
+
+    private void PollDevice(NvidiaDevice device, TimeSpan staleAfter, INvidiaDiagnosticsReader? diagnostics, CancellationToken token, NvidiaPollTimings? total)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!CanPoll(device))
+        {
+            return;
+        }
+
+        var state = State(device);
+        state.Sample = null;
+        var timings = state.GpuTimings;
+        timings.Clear();
+        try
+        {
+            if ((_multiple || state.Uuid is not null) && !state.IdentityChecked)
+            {
+                state.Identify(source.ReadUuid(device.Id));
+            }
+
+            NvidiaSensor[] sensors;
+            using (timings.Measure("GPU readings"))
+            {
+                sensors = source.Read(device);
+            }
+
+            var sample = new NvidiaSample(device, clock.GetUtcNow(), sensors);
+            NvidiaSensor[] clocks;
+
+            using (timings.Measure("internal clocks"))
+            {
+                clocks = source.ReadDomainClocks(device);
+            }
+
+            var status = GenericNvidiaSnapshotMapper.Create(sample, new NvidiaSample(device, clock.GetUtcNow(), clocks));
+
+            if (diagnostics is not null)
+            {
+                Plugins.GenericNvidia.Contracts.Devices.NvidiaDiagnostics? diagnostic;
+                using (timings.Measure("NVML diagnostics"))
+                {
+                    diagnostic = diagnostics.Read(device.Id);
+                }
+
+                if (diagnostic is not null)
+                {
+                    status = [.. status, .. NvidiaDiagnosticsMapper.Create(diagnostic)];
+                }
+            }
+
+            token.ThrowIfCancellationRequested();
+
+            if (status.Any(reading => reading.Quality == Contracts.Enums.ReadingQuality.Valid))
+            {
+                if (state.Readings.Length > 0)
+                {
+                    var current = status.Select(reading => reading.Identity).ToHashSet();
+
+                    status = [.. status, .. state.Readings.Where(reading => !current.Contains(reading.Identity))
+                        .Select(reading => reading with { Quality = Contracts.Enums.ReadingQuality.Unavailable, Value = null })];
+                }
+
+                state.Readings = status;
+            }
+            else
+            {
+                state.Readings = [];
+            }
+
+            state.Sample = sample;
+            state.Freshness = staleAfter;
+            state.Error = state.Readings.Length == 0 ? "No readings" : null;
+        }
+        catch (NvidiaSessionLostException)
+        {
+            InvalidateSession(device.Id);
+        }
+        catch (Exception error) when (error is IOException or TimeoutException)
+        {
+            state.Readings = [];
+            state.Error = error.Message;
+        }
+        finally
+        {
+            total?.Include(_multiple ? device.Id : "", timings);
+        }
+    }
+
+    public NvidiaSample? ReadAstralPins(string? deviceId, CancellationToken token, out NvidiaSample? cachedGpu, NvidiaPollTimings? timings = null, TimeSpan? staleAfter = null)
     {
         lock (_lock)
         {
             token.ThrowIfCancellationRequested();
-
+            
+            var devices = GetDevices();
+            var primary = _pinSelection.Resolve(devices.Where(item => item.IsAstral), deviceId);
             cachedGpu = null;
-            if (_pinSelection.Resolve(GetDevices().Where(item => item.IsAstral), deviceId) is not { } device || IsWaitingForDriver(device.Id))
-            {
-                _awaitingPinsFor = _pinSelection.PciId;
-                return null;
-            }
 
-            NvidiaSensor[] pins;
-            try
+            foreach (var device in devices)
             {
-                using (timings?.Measure("Astral pin reads"))
+                if (device.IsAstral && (device == primary || (_multiple && _monitored.Contains(device.Id))))
                 {
-                    pins = source.ReadPins(device);
+                    PollPins(device, timings, staleAfter, token);
                 }
             }
-            catch (NvidiaSessionLostException)
-            {
-                InvalidateSession(device.Id);
-                _awaitingPinsFor = _pinSelection.PciId;
-                return null;
-            }
 
-            token.ThrowIfCancellationRequested();
-
-            if (_awaitingPinsFor == device.Id && pins.Length == 0)
+            if (primary is null || !_states.TryGetValue(primary.Id, out var state) || state.Pins is null)
             {
                 return null;
             }
 
-            _awaitingPinsFor = null;
-
-            var now = clock.GetUtcNow();
-            if (_latestGpu is { } gpu && gpu.Device.Id == device.Id && now - gpu.ObservedAt <= _gpuFreshness)
+            if (state.Sample is { } gpu && clock.GetUtcNow() - gpu.ObservedAt <= state.Freshness)
             {
                 cachedGpu = gpu;
             }
 
-            return NvidiaSample.Create(device, now, pins);
+            return state.Pins;
+        }
+    }
+
+    private void PollPins(NvidiaDevice device, NvidiaPollTimings? total, TimeSpan? staleAfter, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+
+        if (!CanPoll(device))
+        {
+            return;
+        }
+
+        var state = State(device);
+        state.Pins = null;
+        state.PinFreshness = staleAfter;
+        state.PinTimings.Clear();
+
+        try
+        {
+            NvidiaSensor[] pins;
+            using (state.PinTimings.Measure("Astral pin reads"))
+            {
+                pins = source.ReadPins(device);
+            }
+
+            state.PinError = pins.Length == 0 ? "Pins unavailable" : null;
+            if (!state.AwaitingPins || pins.Length > 0)
+            {
+                state.Pins = NvidiaSample.Create(device, clock.GetUtcNow(), pins);
+                state.AwaitingPins = false;
+            }
+        }
+        catch (NvidiaSessionLostException)
+        {
+            InvalidateSession(device.Id);
+        }
+        catch (Exception error) when (error is IOException or TimeoutException)
+        {
+            state.PinError = error.Message;
+        }
+        finally
+        {
+            total?.Include(_multiple ? device.Id : "", state.PinTimings);
+        }
+    }
+
+    public GpuTelemetry[] GetTelemetry()
+    {
+        lock (_lock)
+        {
+            var now = clock.GetUtcNow();
+
+            var duplicates = _states.Values
+                .Where(state => state.Uuid is not null)
+                .GroupBy(state => state.Uuid)
+                .Where(group => group.Count() > 1)
+                .Select(group => group.Key)
+                .ToHashSet();
+
+            return [.. _monitored.Select(Snapshot)];
+
+            GpuTelemetry Snapshot(string id)
+            {
+                var primary = id == _primaryId;
+
+                if (!_states.TryGetValue(id, out var state))
+                {
+                    return new(id, id, null, primary, "Disconnected", [], null, null, "", "");
+                }
+
+                var fresh = state.Sample is { } sample && now - sample.ObservedAt <= state.Freshness;
+                var pins = state.Pins is { } frame && now - frame.ObservedAt <= (state.PinFreshness ?? state.Freshness) ? frame : null;
+                var uuid = duplicates.Contains(state.Uuid) ? null : state.Uuid;
+
+                return new(id, state.Device.Name, uuid, primary, state.Error ?? (fresh ? null : "Stale"), fresh ? state.Readings : [], pins,
+                    state.PinError, state.GpuTimings.ToString(), state.PinTimings.ToString());
+            }
         }
     }
 
@@ -216,8 +402,16 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
     private void InvalidateSession(string? deviceId)
     {
         Interlocked.Increment(ref _driverGeneration);
-        _latestGpu = null;
-        _lastGpuReadings = [];
+
+        if (deviceId is null)
+        {
+            _states.Clear();
+        }
+        else if (_states.TryGetValue(deviceId, out var state))
+        {
+            _states[deviceId] = new DeviceState(state.Device) { Error = "Driver reset · retrying", AwaitingPins = true };
+        }
+
         _devices = [];
 
         if (deviceId is not null)
@@ -239,14 +433,25 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
             foreach (var device in devices)
             {
                 token.ThrowIfCancellationRequested();
+
                 try
                 {
-                    inventory.Add((device, source.ReadUuid(device.Id)));
+                    var uuid = CanPoll(device) ? source.ReadUuid(device.Id) : null;
+                    inventory.Add((device, uuid));
+
+                    if (uuid is not null || _states.ContainsKey(device.Id))
+                    {
+                        State(device).Identify(uuid);
+                    }
                 }
                 catch (NvidiaSessionLostException)
                 {
                     InvalidateSession(device.Id);
-                    return [.. devices.Select(item => (item, (string?)null))];
+                    inventory.Add((device, null));
+                }
+                catch (Exception error) when (error is IOException or TimeoutException)
+                {
+                    inventory.Add((device, null));
                 }
             }
 
@@ -263,7 +468,6 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
             try
             {
                 Discover(refresh);
-
                 return [.. _devices];
             }
             catch (NvidiaSessionLostException)
@@ -273,8 +477,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
             }
             catch
             {
-                _latestGpu = null;
-                _lastGpuReadings = [];
+                _states.Clear();
                 _devices = [];
                 _discoveredAt = DateTimeOffset.MinValue;
 
@@ -293,20 +496,26 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
                 return;
             case true:
                 source.Reset();
-                ClearGpu();
+                _states.Clear();
                 break;
         }
 
         _devices = source.Discover();
 
-        if (_latestGpu is { } gpu && !_devices.Contains(gpu.Device))
+        foreach (var (id, state) in _states.ToArray())
         {
-            _latestGpu = null;
+            if (!_devices.Any(device => device.Id == id && device.Name == state.Device.Name && device.SubsystemId == state.Device.SubsystemId))
+            {
+                _states.Remove(id);
+            }
+            else
+            {
+                state.IdentityChecked = false;
+            }
         }
 
         if (_devices.Length == 0)
         {
-            _lastGpuReadings = [];
             source.Reset();
         }
 
@@ -324,6 +533,8 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
             _disposed = true;
             _devices = [];
+            _states.Clear();
+            _monitored.Clear();
 
             source.Dispose();
         }

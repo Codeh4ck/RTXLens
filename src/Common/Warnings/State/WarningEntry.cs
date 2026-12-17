@@ -14,9 +14,10 @@ internal sealed class WarningEntry(WarningObservation observation, WarningDefini
     public DateTimeOffset? LastNotificationAt { get; set; }
     public long NotificationSequence { get; set; }
 
-    public WarningState Snapshot() => new(Observation.Id, Observation.PluginId, Observation.DeviceId, Observation.TypeId,
-        definition.Title, Observation.Detail, Phase, EpisodeId, StartedAt, Policy, NotificationSequence, LastNotificationAt)
-    {
-        Icon = definition.Icon, ProfileId = Observation.ProfileId, ConnectorId = Observation.ConnectorId, Thresholds = thresholds
-    };
+    public WarningState Snapshot() =>
+        new(Observation.Id, Observation.PluginId, Observation.DeviceId, Observation.TypeId, definition.Title, Observation.Detail, Phase, EpisodeId,
+            StartedAt, Policy, NotificationSequence, LastNotificationAt)
+        {
+            Icon = definition.Icon, ProfileId = Observation.ProfileId, ConnectorId = Observation.ConnectorId, Thresholds = thresholds
+        };
 }

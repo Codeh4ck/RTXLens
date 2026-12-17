@@ -3,6 +3,7 @@ using RTXLens.Contracts.Enums;
 using RTXLens.Hardware.Nvidia;
 using RTXLens.Plugins.GenericNvidia;
 using RTXLens.Plugins.GenericNvidia.Configuration;
+using RTXLens.Plugins.GenericNvidia.Contracts.Configuration;
 using RTXLens.Plugins.GenericNvidia.Contracts.Devices;
 using RTXLens.Hardware.Nvidia.Diagnostics;
 using RTXLens.Hardware.Nvidia.Mapping;
@@ -15,6 +16,8 @@ internal static class GenericNvidiaTests
 {
     public static void Run(TestRunner runner)
     {
+        runner.Run(PollsOnlyRequestedCardsAndSharesAstralData);
+        runner.Run(IsolatesDriverFailuresAndRecoversByPciId);
         runner.Run(DecodesPawnIoThermalSamples);
         runner.Run(DecodesDriverTemperaturesForEachSupportedGeneration);
         runner.Run(RecoversTheSameGpuAfterInvalidation);
@@ -38,6 +41,84 @@ internal static class GenericNvidiaTests
         runner.Run(LegacyThresholdPrecedenceSurvivesThePluginMove);
     }
 
+    private static void PollsOnlyRequestedCardsAndSharesAstralData()
+    {
+        var clock = new TestTimeProvider();
+        var source = new TestNvidiaHardwareSource
+        {
+            Devices = [.. Enumerable.Range(1, 8).Select(i => new NvidiaDevice($"pci-{i}", $"/gpu-nvidia/{i - 1}", "RTX 5090")
+                { SubsystemId = i <= 2 ? 0x89E31043u : 0 })],
+            ReadDevice = device => [new("GPU Board", SensorType.Power, 0, device.Id == "pci-2" ? 350 : 400)],
+            ReadDevicePins = device => [new("12VHPWR Connector", SensorType.Power, 1, device.Id == "pci-2" ? 325 : 380)]
+        };
+        source.Uuids["pci-2"] = "GPU-B";
+        using var reader = new NvidiaTelemetryReader(source, clock);
+        var factory = new GenericNvidiaPluginFactory(reader);
+        var settings = factory.CreateDefaultSettings();
+        using var plugin = factory.Create(settings);
+        plugin.PollAsync(CancellationToken.None).GetAwaiter().GetResult();
+        TestAssert.Equal(1, source.Reads);
+        var options = new GenericNvidiaOptions("pci-1") { PollingMode = GpuPollingMode.Multiple, AdditionalDeviceIds = ["pci-1", "pci-2", "pci-8"] };
+        plugin.ApplySettings(GenericNvidiaSettings.WithOptions(settings, options));
+        var primary = plugin.PollAsync(CancellationToken.None).Result;
+        TestAssert.Equal("pci-1", primary.Sensors.Single().Identity.DeviceId);
+        reader.ReadAstralPins("pci-2", CancellationToken.None, out var cached, staleAfter: TimeSpan.FromSeconds(1));
+        TestAssert.Equal("pci-2", cached!.Device.Id);
+        var cards = reader.GetTelemetry();
+        TestAssert.Equal(3, cards.Length);
+        TestAssert.Equal(2, source.PinReads);
+        TestAssert.Equal(4, source.Reads);
+        TestAssert.Equal(4, source.ClockReads);
+        var second = cards.Single(gpu => gpu.DeviceId == "pci-2");
+        TestAssert.Equal("GPU-B", second.HardwareId);
+        TestAssert.Equal<double?>(325, second.DisplayWatts);
+        TestAssert.Equal<double?>(350, second.BoardWatts);
+        TestAssert.Equal<double?>(400, cards.Single(gpu => gpu.DeviceId == "pci-8").DisplayWatts);
+        clock.Advance(TimeSpan.FromSeconds(2));
+        TestAssert.Equal<double?>(350, reader.GetTelemetry().Single(gpu => gpu.DeviceId == "pci-2").DisplayWatts);
+        plugin.ApplySettings(GenericNvidiaSettings.WithOptions(settings, options with { PollingMode = GpuPollingMode.All }));
+        plugin.PollAsync(CancellationToken.None).GetAwaiter().GetResult();
+        TestAssert.Equal(8, reader.GetTelemetry().Length);
+        TestAssert.Equal(12, source.Reads);
+        TestAssert.Equal(12, source.ClockReads);
+        source.ResolveUuid = id => id == "pci-3" ? throw new NvidiaSessionLostException("NVML", 15) : id;
+        var inventory = reader.GetInventory(CancellationToken.None);
+        TestAssert.Equal(null, inventory.Single(item => item.Device.Id == "pci-3").Uuid);
+        TestAssert.Equal(7, inventory.Count(item => item.Uuid is not null));
+        clock.Advance(TimeSpan.FromSeconds(6));
+        TestAssert.True(reader.GetTelemetry().All(gpu => gpu.Readings.Length == 0 && gpu.Pins is null), "Expired data must not be presented as live.");
+    }
+
+    private static void IsolatesDriverFailuresAndRecoversByPciId()
+    {
+        var clock = new TestTimeProvider();
+        var source = Source();
+        var first = source.Devices.Single();
+        var second = first with { Id = "pci-2", LegacyId = "/gpu-nvidia/1" };
+        source.Devices = [first, second];
+        using var reader = new NvidiaTelemetryReader(source, clock);
+        var options = new GenericNvidiaOptions { PollingMode = GpuPollingMode.All };
+        TestAssert.Equal(first.Id, Poll()!.Device.Id);
+        source.ReadDevice = device => device.Id == first.Id ? throw new TimeoutException("Timed out") : source.Sensors;
+        TestAssert.True(Poll() is null, "A timeout must not select the other GPU.");
+        TestAssert.Equal("Timed out", reader.GetTelemetry().Single(gpu => gpu.Primary).Error);
+        TestAssert.Equal(1, reader.GetTelemetry().Single(gpu => !gpu.Primary).Readings.Length);
+        source.ReadDevice = device => device.Id == first.Id ? throw new NvidiaSessionLostException("NVAPI", -10) : source.Sensors;
+        TestAssert.True(Poll() is null, "The reset GPU must be unavailable during recovery.");
+        TestAssert.Equal(1, source.Resets);
+        TestAssert.Equal(1, reader.GetTelemetry().Single(gpu => !gpu.Primary).Readings.Length);
+        source.ReadDevice = null;
+        source.Devices = [second];
+        clock.Advance(TimeSpan.FromSeconds(5));
+        TestAssert.True(Poll() is null, "Automatic selection must stay on the original card.");
+        TestAssert.Equal("Disconnected", reader.GetTelemetry().Single(gpu => gpu.Primary).Error);
+        source.Devices = [second with { LegacyId = first.LegacyId }, first with { LegacyId = second.LegacyId }];
+        clock.Advance(TimeSpan.FromSeconds(5));
+        TestAssert.Equal(first.Id, Poll()!.Device.Id);
+        return;
+        NvidiaSample? Poll() => reader.ReadGpus(options, TimeSpan.FromSeconds(5), null, CancellationToken.None, out _);
+    }
+
     private static void RecoversTheSameGpuAfterInvalidation()
     {
         foreach (var selection in new string?[] { null, "/gpu-nvidia/0", "pci-first" })
@@ -48,19 +129,19 @@ internal static class GenericNvidiaTests
             using var reader = new NvidiaTelemetryReader(source, clock);
             var factory = new GenericNvidiaPluginFactory(reader);
             using var plugin = factory.Create(GenericNvidiaSettings.WithOptions(factory.CreateDefaultSettings(), new() { DeviceId = selection }));
-            TestAssert.Equal(PluginState.Ready, plugin.PollAsync(default).Result.State);
+            TestAssert.Equal(PluginState.Ready, plugin.PollAsync(CancellationToken.None).Result.State);
 
             source.BeforeClocks = () => NvidiaDriverStatus.NvApi(-10);
-            var lost = plugin.PollAsync(default).Result;
+            var lost = plugin.PollAsync(CancellationToken.None).Result;
             TestAssert.Equal(PluginState.NoDevice, lost.State);
             TestAssert.Equal(0, lost.Sensors.Length);
             TestAssert.Equal(1, source.Resets);
             source.BeforeClocks = null;
             source.Devices = [new("second", "/gpu-nvidia/0", target.Name), target with { LegacyId = "/gpu-nvidia/1" }];
-            TestAssert.Equal(PluginState.NoDevice, plugin.PollAsync(default).Result.State);
+            TestAssert.Equal(PluginState.NoDevice, plugin.PollAsync(CancellationToken.None).Result.State);
             TestAssert.Equal(2, source.Reads);
             clock.Advance(TimeSpan.FromSeconds(5));
-            var recovered = plugin.PollAsync(default).Result;
+            var recovered = plugin.PollAsync(CancellationToken.None).Result;
             TestAssert.Equal(PluginState.Ready, recovered.State);
             TestAssert.Equal(target.Id, recovered.Sensors.Single().Identity.DeviceId);
         }
@@ -72,14 +153,14 @@ internal static class GenericNvidiaTests
         var source = Source();
         source.Devices = [source.Devices[0] with { SubsystemId = 0x89E31043 }];
         using var reader = new NvidiaTelemetryReader(source, clock);
-        reader.ReadGpu(null, TimeSpan.FromSeconds(30), null, default, out _);
+        reader.ReadGpu(null, TimeSpan.FromSeconds(30), null, CancellationToken.None, out _);
         source.BeforePins = () => NvidiaDriverStatus.NvApi(-10);
-        TestAssert.True(reader.ReadAstralPins(null, default, out var cached) is null && cached is null, "Lost pins clear the shared session.");
+        TestAssert.True(reader.ReadAstralPins(null, CancellationToken.None, out var cached) is null && cached is null, "Lost pins clear the shared session.");
         source.BeforePins = null;
         clock.Advance(TimeSpan.FromSeconds(5));
-        TestAssert.True(reader.ReadAstralPins(null, default, out cached) is null, "Rediscovery alone cannot signal pin recovery.");
+        TestAssert.True(reader.ReadAstralPins(null, CancellationToken.None, out cached) is null, "Rediscovery alone cannot signal pin recovery.");
         source.Pins = [new("12VHPWR Pin 1", SensorType.Current, 1, 2)];
-        TestAssert.True(reader.ReadAstralPins(null, default, out cached) is not null && cached is null, "Old GPU data must not survive a reset.");
+        TestAssert.True(reader.ReadAstralPins(null, CancellationToken.None, out cached) is not null && cached is null, "Old GPU data must not survive a reset.");
     }
 
     private static void TemporaryDisappearanceAndSensorFailureRecoverIndependently()
@@ -93,10 +174,10 @@ internal static class GenericNvidiaTests
         var factory = new GenericNvidiaPluginFactory(reader);
         using var plugin = factory.Create(factory.CreateDefaultSettings());
         source.Sensors = [clockSensor, temperature];
-        var original = plugin.PollAsync(default).Result.Sensors.Single(r => r.Identity.Metric == SensorMetric.Temperature);
+        var original = plugin.PollAsync(CancellationToken.None).Result.Sensors.Single(r => r.Identity.Metric == SensorMetric.Temperature);
         source.Sensors = [clockSensor];
         clock.Advance(TimeSpan.FromSeconds(1));
-        var partial = plugin.PollAsync(default).Result;
+        var partial = plugin.PollAsync(CancellationToken.None).Result;
         TestAssert.Equal(PluginState.Ready, partial.State);
         var missing = partial.Sensors.Single(r => r.Identity == original.Identity);
         TestAssert.Equal(ReadingQuality.Unavailable, missing.Quality);
@@ -105,16 +186,16 @@ internal static class GenericNvidiaTests
 
         source.Devices = [];
         clock.Advance(TimeSpan.FromSeconds(5));
-        TestAssert.Equal(PluginState.NoDevice, plugin.PollAsync(default).Result.State);
+        TestAssert.Equal(PluginState.NoDevice, plugin.PollAsync(CancellationToken.None).Result.State);
         source.Devices = devices;
         source.Sensors = [temperature];
         clock.Advance(TimeSpan.FromSeconds(5));
-        var recovered = plugin.PollAsync(default).Result;
+        var recovered = plugin.PollAsync(CancellationToken.None).Result;
         TestAssert.Equal(PluginState.Ready, recovered.State);
         TestAssert.Equal(clock.GetUtcNow(), recovered.Sensors.Single().ObservedAt);
 
         var lostDiagnostics = new LostDiagnostics();
-        TestAssert.True(reader.ReadGpu(null, TimeSpan.FromSeconds(5), lostDiagnostics, default, out var discarded) is null
+        TestAssert.True(reader.ReadGpu(null, TimeSpan.FromSeconds(5), lostDiagnostics, CancellationToken.None, out var discarded) is null
             && discarded.Length == 0, "NVML loss must discard the whole sample, including successful NVAPI reads.");
     }
 
@@ -149,13 +230,13 @@ internal static class GenericNvidiaTests
         using var reader = new NvidiaTelemetryReader(source, clock);
         var diagnostics = new FakeDiagnosticsReader(clock.GetUtcNow());
         var timings = new NvidiaPollTimings();
-        reader.ReadGpu(null, TimeSpan.FromSeconds(5), diagnostics, default, out _, timings);
+        reader.ReadGpu(null, TimeSpan.FromSeconds(5), diagnostics, CancellationToken.None, out _, timings);
         foreach (var stage in new[] { "GPU readings", "internal clocks", "NVML diagnostics" })
         {
             TestAssert.True(timings.ToString().Contains(stage), $"Missing timing for {stage}.");
         }
         timings.Clear();
-        reader.ReadAstralPins(null, default, out _, timings);
+        reader.ReadAstralPins(null, CancellationToken.None, out _, timings);
         TestAssert.True(timings.ToString().StartsWith("Astral pin reads"), "Pin timings are independent.");
     }
 
@@ -419,18 +500,18 @@ internal static class GenericNvidiaTests
         var factory = new GenericNvidiaPluginFactory(reader);
         using var generic = factory.Create(factory.CreateDefaultSettings());
         source.Pins = [.. Enumerable.Range(1, 6).Select(pin => new NvidiaSensor($"12VHPWR Pin {pin}", SensorType.Current, pin, 1))];
-        var firstPins = asus.PollAsync(default).Result;
+        var firstPins = asus.PollAsync(CancellationToken.None).Result;
         TestAssert.Equal(0, source.Reads);
         TestAssert.Equal(0, source.ClockReads);
         TestAssert.Equal(1, source.PinReads);
         TestAssert.True(firstPins.Sensors.Any(reading => reading.Identity.Component == SensorComponent.GpuPin && reading.Value == 1),
             "Pins are available before NVIDIA starts.");
-        generic.PollAsync(default).GetAwaiter().GetResult();
+        generic.PollAsync(CancellationToken.None).GetAwaiter().GetResult();
         var start = clock.GetUtcNow();
         for (var tick = 0; tick < 5; tick++)
         {
             clock.Advance(TimeSpan.FromMilliseconds(200));
-            var fast = asus.PollAsync(default).Result;
+            var fast = asus.PollAsync(CancellationToken.None).Result;
             TestAssert.Equal(clock.GetUtcNow(), fast.Sensors.First(sensor => sensor.Identity.Component == SensorComponent.GpuPin).ObservedAt);
             TestAssert.Equal(start, fast.Sensors.Single(sensor => sensor.Identity.Metric == SensorMetric.Clock).ObservedAt);
             var duty = fast.Sensors.Where(sensor => sensor.Identity is { Component: SensorComponent.GpuFan, Metric: SensorMetric.FanDuty })
@@ -447,19 +528,19 @@ internal static class GenericNvidiaTests
         for (var tick = 0; tick < 5; tick++)
         {
             clock.Advance(TimeSpan.FromMilliseconds(200));
-            TestAssert.Equal(PluginState.Ready, generic.PollAsync(default).Result.State);
+            TestAssert.Equal(PluginState.Ready, generic.PollAsync(CancellationToken.None).Result.State);
         }
         TestAssert.Equal(6, source.Reads);
         TestAssert.Equal(6, source.PinReads);
         TestAssert.Equal(6, source.ClockReads);
         generic.ApplySettings(GenericNvidiaSettings.WithOptions(factory.CreateDefaultSettings(),
             new Plugins.GenericNvidia.Contracts.Configuration.GenericNvidiaOptions { DeviceId = "pci-other" }));
-        var other = generic.PollAsync(default).Result;
+        var other = generic.PollAsync(CancellationToken.None).Result;
         TestAssert.True(other.Sensors.All(reading => reading.Identity.DeviceId == "pci-other"), "The NVIDIA selection is independent.");
-        TestAssert.False(asus.PollAsync(default).Result.Sensors.Any(sensor => sensor.Identity.Metric == SensorMetric.Clock),
+        TestAssert.False(asus.PollAsync(CancellationToken.None).Result.Sensors.Any(sensor => sensor.Identity.Metric == SensorMetric.Clock),
             "The Astral feed must never borrow another card's clock.");
         generic.Dispose();
-        TestAssert.Equal(PluginState.Ready, asus.PollAsync(default).Result.State);
+        TestAssert.Equal(PluginState.Ready, asus.PollAsync(CancellationToken.None).Result.State);
     }
 
     private static void PinFailurePreservesTimeAndDoesNotStopClocks()
@@ -471,17 +552,17 @@ internal static class GenericNvidiaTests
         using var reader = new NvidiaTelemetryReader(source, clock);
         var factory = new Plugins.Asus.Factories.AsusPluginFactory(clock, new Plugins.Asus.Streaming.AsusStream(), reader);
         using var asus = factory.Create(factory.CreateDefaultSettings());
-        var first = asus.PollAsync(default).Result;
+        var first = asus.PollAsync(CancellationToken.None).Result;
         var measured = first.Sensors.First(sensor => sensor.Identity is { Component: SensorComponent.GpuPin, Metric: SensorMetric.Current });
         source.Pins = [];
         clock.Advance(TimeSpan.FromSeconds(10));
-        var second = asus.PollAsync(default).Result;
+        var second = asus.PollAsync(CancellationToken.None).Result;
         var unavailable = second.Sensors.Single(sensor => sensor.Identity == measured.Identity);
         TestAssert.Equal(measured.ObservedAt, unavailable.ObservedAt);
         TestAssert.Equal(ReadingQuality.Unavailable, unavailable.Quality);
         var nvidia = new GenericNvidiaPluginFactory(reader);
         using var gpu = nvidia.Create(nvidia.CreateDefaultSettings());
-        TestAssert.True(unavailable.Value is null && gpu.PollAsync(default).Result.Sensors.Any(sensor => sensor.Value == 1500),
+        TestAssert.True(unavailable.Value is null && gpu.PollAsync(CancellationToken.None).Result.Sensors.Any(sensor => sensor.Value == 1500),
             "Missing pins must leave GPU Status live.");
     }
 

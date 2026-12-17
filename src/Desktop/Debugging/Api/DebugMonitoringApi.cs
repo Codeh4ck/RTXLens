@@ -52,12 +52,22 @@ public sealed class DebugMonitoringApi(DebugSession session, TimeProvider clock)
     }
 
     public Task<RTXLens.Plugins.GenericNvidia.Contracts.Devices.NvidiaDeviceInfo[]> GetNvidiaDevicesAsync(CancellationToken token) =>
-        Task.FromResult<RTXLens.Plugins.GenericNvidia.Contracts.Devices.NvidiaDeviceInfo[]>([
-            new(session.Plugins.Single(plugin => plugin.Id == NvidiaIdentity.Id).DeviceId, "DEBUG GeForce RTX GPU", "debug-nvidia")
-        ]);
+        Task.FromResult<RTXLens.Plugins.GenericNvidia.Contracts.Devices.NvidiaDeviceInfo[]>(session.Workstation.Enabled
+            ?
+            [
+                .. session.Workstation.Cards.Where(card => card.Connected).Select(card =>
+                    new RTXLens.Plugins.GenericNvidia.Contracts.Devices.NvidiaDeviceInfo(card.Device.Id, card.Device.Name, card.Device.LegacyId))
+            ]
+            : [new(session.Plugins.Single(plugin => plugin.Id == NvidiaIdentity.Id).DeviceId, "DEBUG GeForce RTX GPU", "debug-nvidia")]);
 
     public Task<AsusDeviceInfo[]> GetAsusDevicesAsync(CancellationToken token) =>
-        Task.FromResult<AsusDeviceInfo[]>([new AsusDeviceInfo(session.Plugins[1].DeviceId, "DEBUG ROG Astral")]);
+        Task.FromResult<AsusDeviceInfo[]>(session.Workstation.Enabled
+            ?
+            [
+                .. session.Workstation.Cards.Where(card => card.Connected && card.Device.IsAstral)
+                    .Select(card => new AsusDeviceInfo(card.Device.Id, card.Device.Name))
+            ]
+            : [new AsusDeviceInfo(session.Plugins[1].DeviceId, "DEBUG ROG Astral")]);
 
     public Task<MsiDeviceInfo[]> GetMsiDevicesAsync(CancellationToken token) =>
         Task.FromResult<MsiDeviceInfo[]>([new MsiDeviceInfo(session.Plugins[2].DeviceId, "DEBUG MPG TS PSU")]);

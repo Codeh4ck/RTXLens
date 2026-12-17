@@ -304,26 +304,6 @@ internal static class PerformanceRecordingTests
         var clock = new RecordingClock();
         var recorder = Create(clock);
         const string astralPci = "nvidia-pci/01/00/2b8510de/89e31043";
-        SensorReading Sensor(SensorComponent component, SensorMetric metric, double value, string device = "gpu0", int? channel = null) =>
-            new(new("generic-nvidia", device, component, metric, channel), SensorUnits.For(metric), value, clock.GetUtcNow());
-        SensorSnapshot Snapshot(int mask) => Frame(clock, 1) with
-        {
-            Sensors =
-            [
-                .. Frame(clock, 1).Sensors,
-                Sensor(SensorComponent.GpuCrossbar, SensorMetric.Clock, 2509),
-                Sensor(SensorComponent.GpuSystem, SensorMetric.Clock, 2869),
-                Sensor(SensorComponent.GpuCrossbar, SensorMetric.Clock, 1100, "gpu1"),
-                Sensor(SensorComponent.GpuPcie, SensorMetric.ReceiveThroughput, 2 * 1048576),
-                Sensor(SensorComponent.GpuPcie, SensorMetric.MaximumLinkWidth, 16),
-                Sensor(SensorComponent.GpuPerformance, SensorMetric.ActiveClockReasons, mask),
-                Sensor(SensorComponent.GpuPerformance, SensorMetric.SupportedClockReasons, 5),
-                Sensor(SensorComponent.GpuPerformance, SensorMetric.ClockLimitDuration, 21, channel: 4),
-                Sensor(SensorComponent.GpuPerformance, SensorMetric.SupportedPerformanceStates, 33),
-                Sensor(SensorComponent.GpuPerformance, SensorMetric.PerformanceState, 5),
-                Sensor(SensorComponent.GpuPowerLimits, SensorMetric.EnforcedPowerLimit, 600)
-            ]
-        };
 
         var nvidiaOnly = Create(clock);
         nvidiaOnly.Accept(Frame(clock, 1) with { Sensors = [Sensor(SensorComponent.GpuCore, SensorMetric.Clock, 2200, astralPci)] });
@@ -351,6 +331,29 @@ internal static class PerformanceRecordingTests
         var loaded = PerformanceRecordingFile.Deserialize(PerformanceHtmlExporter.Export(recorded));
         TestAssert.True(loaded.GpuDetails.Any(detail => detail.Description.Contains("P0, P5")), "GPU capabilities must survive export.");
         AssertSameSamples(recorded, loaded);
+        return;
+
+        SensorReading Sensor(SensorComponent component, SensorMetric metric, double value, string device = "gpu0", int? channel = null) =>
+            new(new("generic-nvidia", device, component, metric, channel), SensorUnits.For(metric), value, clock.GetUtcNow());
+
+        SensorSnapshot Snapshot(int mask) => Frame(clock, 1) with
+        {
+            Sensors =
+            [
+                .. Frame(clock, 1).Sensors,
+                Sensor(SensorComponent.GpuCrossbar, SensorMetric.Clock, 2509),
+                Sensor(SensorComponent.GpuSystem, SensorMetric.Clock, 2869),
+                Sensor(SensorComponent.GpuCrossbar, SensorMetric.Clock, 1100, "gpu1"),
+                Sensor(SensorComponent.GpuPcie, SensorMetric.ReceiveThroughput, 2 * 1048576),
+                Sensor(SensorComponent.GpuPcie, SensorMetric.MaximumLinkWidth, 16),
+                Sensor(SensorComponent.GpuPerformance, SensorMetric.ActiveClockReasons, mask),
+                Sensor(SensorComponent.GpuPerformance, SensorMetric.SupportedClockReasons, 5),
+                Sensor(SensorComponent.GpuPerformance, SensorMetric.ClockLimitDuration, 21, channel: 4),
+                Sensor(SensorComponent.GpuPerformance, SensorMetric.SupportedPerformanceStates, 33),
+                Sensor(SensorComponent.GpuPerformance, SensorMetric.PerformanceState, 5),
+                Sensor(SensorComponent.GpuPowerLimits, SensorMetric.EnforcedPowerLimit, 600)
+            ]
+        };
     }
 
     private static void BulkSelectionIsScopedAndNotifiesOnce()

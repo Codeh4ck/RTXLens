@@ -2,6 +2,7 @@
     <ItemGroup Condition="'$(EnableTelemetryDebug)' == 'true'">
         <ProjectReference Include="../../Plugins/Nvidia/Analysis/RTXLens.Plugins.GenericNvidia.Analysis.csproj" />
         <ProjectReference Include="../../Plugins/WireView/Analysis/RTXLens.Plugins.WireView.Analysis.csproj" />
+        <ProjectReference Include="../../Common/NvidiaHardware/RTXLens.Hardware.Nvidia.csproj" />
         <ProjectReference Include="../../Common/Warnings/RTXLens.Warnings.csproj" />
         <ProjectReference Include="../Presentation/RTXLens.Presentation.csproj" />
         <ProjectReference Include="../../Plugins/Asus/Analysis/RTXLens.Plugins.Asus.Analysis.csproj" />

@@ -40,6 +40,17 @@ internal static class MsiPluginTests
     {
         const int product = MsiPsuModels.Ai1300TsProductId;
         var requests = new List<string>();
+
+        TestAssert.Equal("12345678-99999", MsiPsuIdentity.ReadSerial(product, false, Exchange));
+        TestAssert.Equal("00FA51,005111,005113", string.Join(",", requests));
+        requests.Clear();
+        TestAssert.Equal("12345678-99999", MsiPsuIdentity.ReadSerial(product, true, Exchange));
+        TestAssert.Equal("005113", requests.Single());
+        requests.Clear();
+        TestAssert.Equal(null, MsiPsuIdentity.ReadSerial(MsiPsuModels.Ai1600TsProductId, false, Exchange));
+        TestAssert.Equal("00FA51,005111", string.Join(",", requests));
+        return;
+
         byte[] Exchange(byte[] packet, int length)
         {
             TestAssert.Equal(65, packet.Length);
@@ -55,15 +66,6 @@ internal static class MsiPluginTests
             };
             return MsiProtocol.MatchReply(packet, raw, length)!;
         }
-
-        TestAssert.Equal("12345678-99999", MsiPsuIdentity.ReadSerial(product, false, Exchange));
-        TestAssert.Equal("00FA51,005111,005113", string.Join(",", requests));
-        requests.Clear();
-        TestAssert.Equal("12345678-99999", MsiPsuIdentity.ReadSerial(product, true, Exchange));
-        TestAssert.Equal("005113", requests.Single());
-        requests.Clear();
-        TestAssert.Equal(null, MsiPsuIdentity.ReadSerial(MsiPsuModels.Ai1600TsProductId, false, Exchange));
-        TestAssert.Equal("00FA51,005111", string.Join(",", requests));
     }
 
     private static void RejectsUnusablePsuSerials()
@@ -82,18 +84,18 @@ internal static class MsiPluginTests
         const int product = MsiPsuModels.Ai1300TsProductId;
         var identity = new MsiPsuIdentity();
         identity.Connected("one");
-        var first = identity.Identify("one", product, () => "0000", active => active ? "12345678-99999" : null, default);
+        var first = identity.Identify("one", product, () => "0000", active => active ? "12345678-99999" : null, CancellationToken.None);
         TestAssert.Equal(MsiPsuReader.HardwareId(product, "12345678-99999"), first);
         TestAssert.True(first!.StartsWith("msi/aa6f/") && !first.Contains("12345678-99999"), "Only the hash should leave inventory.");
         TestAssert.Equal(first, identity.Identify("one", product, () => throw new InvalidOperationException(),
-            _ => throw new InvalidOperationException(), default));
+            _ => throw new InvalidOperationException(), CancellationToken.None));
         TestAssert.Equal(MsiPsuReader.HardwareId(product, "second"),
-            identity.Identify("two", product, () => null, active => active ? null : "second", default));
+            identity.Identify("two", product, () => null, active => active ? null : "second", CancellationToken.None));
 
         identity.Disconnected();
         identity.Connected("one");
         TestAssert.Equal(MsiPsuReader.HardwareId(product, "replacement"),
-            identity.Identify("one", product, () => "replacement", _ => throw new InvalidOperationException(), default));
+            identity.Identify("one", product, () => "replacement", _ => throw new InvalidOperationException(), CancellationToken.None));
     }
 
     private static void HandlesUnavailablePsuIdentity()
@@ -101,17 +103,17 @@ internal static class MsiPluginTests
         var identity = new MsiPsuIdentity();
         const int product = MsiPsuModels.Ai1300TsProductId;
         identity.Connected("one");
-        TestAssert.Equal(null, identity.Identify("one", product, () => throw new IOException(), _ => throw new TimeoutException(), default));
-        TestAssert.Equal(null, identity.Identify("one", product, () => null, _ => throw new System.ComponentModel.Win32Exception(5), default));
+        TestAssert.Equal(null, identity.Identify("one", product, () => throw new IOException(), _ => throw new TimeoutException(), CancellationToken.None));
+        TestAssert.Equal(null, identity.Identify("one", product, () => null, _ => throw new System.ComponentModel.Win32Exception(5), CancellationToken.None));
         TestAssert.Throws<OperationCanceledException>(() =>
-            identity.Identify("one", product, () => null, _ => throw new OperationCanceledException(), default));
+            identity.Identify("one", product, () => null, _ => throw new OperationCanceledException(), CancellationToken.None));
         TestAssert.Equal(null, identity.Identify("one", product, () => null, _ =>
         {
             identity.Disconnected();
             return "previous";
-        }, default));
+        }, CancellationToken.None));
         TestAssert.Equal(MsiPsuReader.HardwareId(product, "recovered"),
-            identity.Identify("one", product, () => throw new NotSupportedException(), _ => "recovered", default));
+            identity.Identify("one", product, () => throw new NotSupportedException(), _ => "recovered", CancellationToken.None));
     }
 
     private static void RejectsForeignBusyAndTruncatedReports()

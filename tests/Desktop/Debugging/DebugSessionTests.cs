@@ -26,6 +26,7 @@ internal static class DebugSessionTests
     public static async Task RunAsync(TestRunner runner)
     {
         runner.Run(StartsDisabledAndBuildsAllPluginsWithoutAService);
+        runner.Run(SimulatesMultipleGpusThroughTheHardwareReader);
         runner.Run(EditsEveryMetricWithoutLosingItsIdentity);
         runner.Run(OverridesOnlySelectedMetricsAndPreservesTheLiveFrame);
         runner.Run(DoesNotRefreshLiveTimestampsOnSimulationTicks);
@@ -40,6 +41,57 @@ internal static class DebugSessionTests
         runner.Run(ResolvesSelectionsAgainstTheEffectiveReadings);
         await runner.RunAsync(ConfigurationAndDeviceCommandsRemainLocalAsync);
         await runner.RunAsync(WireViewSettingsAreEditableOnlyForTheCurrentSimulatedDeviceAsync);
+    }
+
+    private static void SimulatesMultipleGpusThroughTheHardwareReader()
+    {
+        var session = new DebugSession { Enabled = true };
+        var workstation = session.Workstation;
+        workstation.Enabled = true;
+        var now = DateTimeOffset.UtcNow;
+        var first = workstation.Cards[0];
+        var second = workstation.Cards[1];
+        var generic = workstation.Cards[2];
+        var frame = session.Compose(now);
+        TestAssert.Equal(3, workstation.Telemetry.Select(gpu => gpu.HardwareId).Distinct().Count());
+        TestAssert.Equal(2, workstation.Telemetry.Count(gpu => gpu.Pins is not null));
+        TestAssert.True(frame.Snapshot.Sensors.All(sensor => sensor.Identity.DeviceId == first.Device.Id), "The dashboard must be scoped to the primary.");
+        var power = frame.Snapshot.Selections.Single(selection => selection.Name == ConnectorProfiles.SelectionName(SensorMetric.Power));
+        TestAssert.True(frame.Snapshot.Sensors.Any(sensor => sensor.Identity.PluginId == "asus-astral" && sensor.Identity.Key == power.SensorKey),
+            "The primary Astral must supply its own connector power even without a service.");
+        second.Pins[0].Amps = 10.1;
+        workstation.Select(second);
+        workstation.Reorder();
+        frame = session.Compose(now);
+        var pin = frame.Snapshot.Sensors.Single(sensor => sensor.Identity is { Component: SensorComponent.GpuPin, Metric: SensorMetric.Current, Channel: 1 });
+        TestAssert.Equal(second.Device.Id, pin.Identity.DeviceId);
+        TestAssert.Equal(10.1, Math.Round(pin.Value!.Value, 1));
+        second.PinsAvailable = false;
+        session.Compose(now);
+        TestAssert.Equal<double?>(second.BoardWatts, workstation.Telemetry.Single(gpu => gpu.Primary).DisplayWatts);
+        second.Connected = false;
+        TestAssert.Equal(0, session.Compose(now).Snapshot.Sensors.Length);
+        second.Connected = true;
+        second.Timeout = true;
+        session.Compose(now);
+        TestAssert.Equal("GPU timed out", workstation.Telemetry.Single(gpu => gpu.Primary).Error);
+        second.Timeout = false;
+        workstation.ResetDriver(second);
+        session.Compose(now);
+        TestAssert.Equal(2, workstation.Telemetry.Count(gpu => gpu.Error is null));
+        session.Compose(now.AddSeconds(6));
+        TestAssert.Equal(3, workstation.Telemetry.Count(gpu => gpu.Error is null));
+        workstation.Select(generic);
+        frame = session.Compose(now.AddSeconds(7));
+        TestAssert.True(frame.Snapshot.Sensors.All(sensor => sensor.Identity.PluginId == "generic-nvidia"), "A generic GPU must not inherit Astral pins.");
+        session.Plugins[0].ModeIndex = (int)DebugSourceMode.Simulated;
+        var external = session.Compose(now.AddSeconds(8)).Snapshot;
+        TestAssert.True(external.Selections.All(item => item.SensorKey is null), "Unassociated meters must not supply a virtual card's power.");
+        workstation.Remove(first);
+        workstation.Add(true);
+        TestAssert.Equal(3, workstation.Cards.Count);
+        session.ResetAll();
+        TestAssert.False(workstation.Enabled, "Reset must leave multi-GPU simulation off.");
     }
 
     private static void StartsDisabledAndBuildsAllPluginsWithoutAService()

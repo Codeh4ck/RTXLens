@@ -339,7 +339,7 @@ internal static class MsiFanCurveTests
         using var reader = new MsiPsuReader(NullLogger<MsiPsuReader>.Instance, power, hardware.Select);
         var options = new MsiOptions { FanControl = MsiFanControl.Curve, FanCurve = Curve(0) };
         var now = DateTimeOffset.UtcNow;
-        TestAssert.Equal<int?>(50, reader.Read(options, now, default)!.TargetFanDutyPercent);
+        TestAssert.Equal<int?>(50, reader.Read(options, now, CancellationToken.None)!.TargetFanDutyPercent);
 
         hardware.BeforeExchange = () =>
         {
@@ -347,20 +347,20 @@ internal static class MsiFanCurveTests
             throw new TimeoutException();
         };
         hardware.Unavailable = true;
-        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(1), default));
-        TestAssert.Equal(null, reader.Read(options, now.AddSeconds(2), default));
+        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(1), CancellationToken.None));
+        TestAssert.Equal(null, reader.Read(options, now.AddSeconds(2), CancellationToken.None));
         TestAssert.Equal(1, hardware.Opens);
 
         hardware.Unavailable = false;
         hardware.Temperature = 60;
         power.OnPowerEvent(0, 0x12, 0);
         now = now.AddHours(1);
-        var first = reader.Read(options, now, default)!;
+        var first = reader.Read(options, now, CancellationToken.None)!;
         TestAssert.Equal("Resuming curve", first.FanControllerState);
         TestAssert.True(first.AutomaticFan && first.TargetFanDutyPercent is null, "Wait in firmware control after sleep.");
         power.OnPowerEvent(0, 0x07, 0);
-        TestAssert.Equal("Resuming curve", reader.Read(options, now.AddSeconds(1), default)!.FanControllerState);
-        var resumed = reader.Read(options, now.AddSeconds(2), default)!;
+        TestAssert.Equal("Resuming curve", reader.Read(options, now.AddSeconds(1), CancellationToken.None)!.FanControllerState);
+        var resumed = reader.Read(options, now.AddSeconds(2), CancellationToken.None)!;
         TestAssert.Equal(2, hardware.Opens);
         TestAssert.Equal("Curve", resumed.FanControllerState);
         TestAssert.Equal<int?>(70, resumed.TargetFanDutyPercent);
@@ -375,26 +375,26 @@ internal static class MsiFanCurveTests
         using var reader = new MsiPsuReader(NullLogger<MsiPsuReader>.Instance, power, hardware.Select);
         var options = new MsiOptions { FanControl = MsiFanControl.Curve, FanCurve = Curve(2) };
         var now = DateTimeOffset.UtcNow;
-        reader.Read(options, now, default);
-        reader.Read(options, now.AddSeconds(2), default);
+        reader.Read(options, now, CancellationToken.None);
+        reader.Read(options, now.AddSeconds(2), CancellationToken.None);
         power.OnPowerEvent(0, 0x04, 0);
         power.OnPowerEvent(0, 0x12, 0);
 
         now = now.AddHours(1);
         hardware.Path = "other";
-        TestAssert.Throws<IOException>(() => reader.Read(options, now, default));
+        TestAssert.Throws<IOException>(() => reader.Read(options, now, CancellationToken.None));
         TestAssert.Equal(1, hardware.Opens);
         hardware.Path = "psu";
-        reader.Read(options, now.AddSeconds(1), default);
+        reader.Read(options, now.AddSeconds(1), CancellationToken.None);
         hardware.BeforeExchange = () => throw new TimeoutException();
-        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(2), default));
+        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(2), CancellationToken.None));
         for (var second = 3; second <= 4; second++)
         {
-            TestAssert.Equal("Resuming curve", reader.Read(options, now.AddSeconds(second), default)!.FanControllerState);
+            TestAssert.Equal("Resuming curve", reader.Read(options, now.AddSeconds(second), CancellationToken.None)!.FanControllerState);
         }
 
-        TestAssert.Equal<int?>(0, reader.Read(options, now.AddSeconds(5), default)!.TargetFanDutyPercent);
-        TestAssert.Equal<int?>(50, reader.Read(options, now.AddSeconds(7), default)!.TargetFanDutyPercent);
+        TestAssert.Equal<int?>(0, reader.Read(options, now.AddSeconds(5), CancellationToken.None)!.TargetFanDutyPercent);
+        TestAssert.Equal<int?>(50, reader.Read(options, now.AddSeconds(7), CancellationToken.None)!.TargetFanDutyPercent);
     }
 
     private static void SleepDoesNotClearControlFaults()
@@ -404,15 +404,15 @@ internal static class MsiFanCurveTests
         using var reader = new MsiPsuReader(NullLogger<MsiPsuReader>.Instance, power, hardware.Select);
         var options = new MsiOptions { FanControl = MsiFanControl.Curve, FanCurve = Curve(0) };
         var now = DateTimeOffset.UtcNow;
-        reader.Read(options, now, default);
+        reader.Read(options, now, CancellationToken.None);
         hardware.BeforeExchange = () => throw new TimeoutException("Unrelated timeout");
-        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(1), default));
+        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(1), CancellationToken.None));
         power.OnPowerEvent(0, 0x04, 0);
         power.OnPowerEvent(0, 0x07, 0);
 
         for (var i = 0; i < 4; i++)
         {
-            var sample = reader.Read(options, now.AddHours(1).AddSeconds(i), default)!;
+            var sample = reader.Read(options, now.AddHours(1).AddSeconds(i), CancellationToken.None)!;
             TestAssert.Equal("Automatic fallback", sample.FanControllerState);
             TestAssert.Equal("Unrelated timeout", sample.FanControllerMessage);
             TestAssert.Equal(1, hardware.Mode);
@@ -426,12 +426,12 @@ internal static class MsiFanCurveTests
         using var reader = new MsiPsuReader(NullLogger<MsiPsuReader>.Instance, power, hardware.Select);
         var options = new MsiOptions { FanControl = MsiFanControl.Curve, FanCurve = Curve(0) };
         var now = DateTimeOffset.UtcNow;
-        reader.Read(options, now, default);
+        reader.Read(options, now, CancellationToken.None);
         power.OnPowerEvent(0, 0x04, 0);
         hardware.Duty = 90;
         power.OnPowerEvent(0, 0x12, 0);
-        TestAssert.Throws<IOException>(() => reader.Read(options, now.AddHours(1), default));
-        TestAssert.Equal("Automatic fallback", reader.Read(options, now.AddHours(1).AddSeconds(1), default)!.FanControllerState);
+        TestAssert.Throws<IOException>(() => reader.Read(options, now.AddHours(1), CancellationToken.None));
+        TestAssert.Equal("Automatic fallback", reader.Read(options, now.AddHours(1).AddSeconds(1), CancellationToken.None)!.FanControllerState);
         TestAssert.Equal(1, hardware.Mode);
     }
 
@@ -442,7 +442,7 @@ internal static class MsiFanCurveTests
         using var reader = new MsiPsuReader(NullLogger<MsiPsuReader>.Instance, power, hardware.Select);
         var options = new MsiOptions { FanControl = MsiFanControl.Curve, FanCurve = Curve(0) };
         var now = DateTimeOffset.UtcNow;
-        reader.Read(options, now, default);
+        reader.Read(options, now, CancellationToken.None);
         hardware.Temperature = 75;
         hardware.BeforeExchange = () =>
         {
@@ -450,10 +450,10 @@ internal static class MsiFanCurveTests
             power.OnPowerEvent(0, 0x12, 0);
         };
 
-        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(1), default));
+        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(1), CancellationToken.None));
         TestAssert.Equal(1, hardware.Writes);
         TestAssert.Equal(50, hardware.Duty);
-        TestAssert.Equal("Resuming curve", reader.Read(options, now.AddMinutes(2), default)!.FanControllerState);
+        TestAssert.Equal("Resuming curve", reader.Read(options, now.AddMinutes(2), CancellationToken.None)!.FanControllerState);
         TestAssert.Equal(1, hardware.Mode);
     }
 

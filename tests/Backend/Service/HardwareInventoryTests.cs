@@ -22,6 +22,7 @@ internal static class HardwareInventoryTests
         runner.Run(RejectsUnusableIdentifiers);
         await runner.RunAsync(IdentifiesGpusAndDetectsReplacementsAsync);
         await runner.RunAsync(RestrictsInventoryToLocalDesktopAsync);
+        await runner.RunAsync(ServesCachedGpuTelemetryAsync);
     }
 
     private static void RejectsUnusableIdentifiers()
@@ -47,8 +48,6 @@ internal static class HardwareInventoryTests
         using var reader = new NvidiaTelemetryReader(source, TimeProvider.System);
         var factory = new GenericNvidiaPluginFactory(reader);
         await using var host = await MonitoringTestHost.StartWithoutPluginsAsync();
-        HardwareInventory Scan() => new HardwareInventoryService(NullLogger<HardwareInventoryService>.Instance, new RuntimeConfigurationFile(host.ConfigurationPath), [factory])
-            .Discover(CancellationToken.None);
 
         var initial = Scan();
         TestAssert.True(initial.MachineId != Guid.Empty, "The installation needs an identity.");
@@ -70,6 +69,28 @@ internal static class HardwareInventoryTests
         TestAssert.Equal(null, changed.Devices[1].PreviousHardwareId);
         TestAssert.Equal(0, source.Reads);
         TestAssert.Equal(0, source.PinReads);
+        return;
+
+        HardwareInventory Scan() => new HardwareInventoryService(NullLogger<HardwareInventoryService>.Instance, new RuntimeConfigurationFile(host.ConfigurationPath), [factory])
+            .Discover(CancellationToken.None);
+    }
+
+    private static async Task ServesCachedGpuTelemetryAsync()
+    {
+        var source = new TestNvidiaHardwareSource
+        {
+            Devices = [new("pci-a", "0", "RTX 5090"), new("pci-b", "1", "RTX 5090")],
+            Sensors = [new("GPU Board", SensorType.Power, 0, 320)],
+            Uuids = { ["pci-a"] = "duplicate", ["pci-b"] = "duplicate" }
+        };
+        await using var host = await MonitoringTestHost.StartWithWireViewAsync(new WireViewTestState(), profileGpu: source);
+        host.GpuReader.ReadGpus(new() { PollingMode = Plugins.GenericNvidia.Contracts.Configuration.GpuPollingMode.All },
+            TimeSpan.FromSeconds(5), null, CancellationToken.None, out _);
+        var readings = await host.Client.GetFromJsonAsync("/hardware/gpus", AppJsonContext.Default.GpuTelemetryArray);
+        TestAssert.Equal(2, readings!.Length);
+        TestAssert.Equal("pci-a", readings.Single(gpu => gpu.Primary).DeviceId);
+        TestAssert.True(readings.All(gpu => gpu.BoardWatts == 320 && gpu.HardwareId is null), "Duplicate identifiers cannot identify a card.");
+        TestAssert.Equal(2, source.Reads);
     }
 
     private static async Task RestrictsInventoryToLocalDesktopAsync()
@@ -79,6 +100,12 @@ internal static class HardwareInventoryTests
         request.Headers.Add("Origin", "https://example.com");
         using var denied = await host.Client.SendAsync(request);
         TestAssert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+
+        using var telemetry = new HttpRequestMessage(HttpMethod.Get, "/hardware/gpus");
+        telemetry.Headers.Add("Origin", "https://example.com");
+        using var forbidden = await host.Client.SendAsync(telemetry);
+        TestAssert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+        TestAssert.Equal("[]", await host.Client.GetStringAsync("/hardware/gpus"));
 
         var inventory = await host.Client.GetFromJsonAsync("/hardware/inventory", AppJsonContext.Default.HardwareInventory);
         TestAssert.Equal(Environment.MachineName, inventory!.MachineName);

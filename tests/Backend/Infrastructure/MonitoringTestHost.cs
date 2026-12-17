@@ -38,6 +38,7 @@ internal sealed class MonitoringTestHost : IAsyncDisposable
     private readonly Uri _sensorStreamAddress;
 
     public HttpClient Client { get; }
+    public NvidiaTelemetryReader GpuReader => _application.Services.GetRequiredService<NvidiaTelemetryReader>();
     public SensorStreamHub SensorHub => _application.Services.GetRequiredService<SensorStreamHub>();
 
     public RTXLens.Core.SensorStateStore SensorStore => _application.Services.GetRequiredService<RTXLens.Core.SensorStateStore>();

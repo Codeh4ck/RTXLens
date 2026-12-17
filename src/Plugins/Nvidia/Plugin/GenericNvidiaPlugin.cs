@@ -31,7 +31,7 @@ public sealed class GenericNvidiaPlugin(PluginSettings settings, NvidiaTelemetry
     public ValueTask<PluginSample> PollAsync(CancellationToken cancellationToken)
     {
         _timings.Clear();
-        var sample = reader.ReadGpu(_options.DeviceId, Descriptor.StaleAfter, diagnostics, cancellationToken, out var readings, _timings);
+        var sample = reader.ReadGpus(_options, Descriptor.StaleAfter, diagnostics, cancellationToken, out var readings, _timings);
 
         cancellationToken.ThrowIfCancellationRequested();
 

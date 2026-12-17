@@ -4,6 +4,7 @@ public static class ServiceRoutes
 {
     public const string Version = "version";
     public const string Health = "health";
+    public const string GpuTelemetry = "hardware/gpus";
     public const string HardwareInventory = "hardware/inventory";
     public const string Plugins = "plugins";
     public const string Configuration = "configuration";

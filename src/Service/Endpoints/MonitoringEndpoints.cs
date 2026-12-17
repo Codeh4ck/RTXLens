@@ -1,4 +1,5 @@
 using RTXLens.Contracts.Monitoring;
+using RTXLens.Hardware.Nvidia;
 using RTXLens.Core.Streaming;
 using RTXLens.Service.Services;
 using System.Globalization;
@@ -95,6 +96,19 @@ internal static class MonitoringEndpoints
             return Results.Json(inventory.Discover(token), AppJsonContext.Default.HardwareInventory);
         }).WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
 
+        app.MapGet("/" + ServiceRoutes.GpuTelemetry, (HttpContext context) =>
+        {
+            if (!IsLocalDesktop(context))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            context.Response.Headers.CacheControl = "no-store";
+
+            var reader = context.RequestServices.GetService<NvidiaTelemetryReader>();
+            return Results.Json(reader?.GetTelemetry() ?? [], AppJsonContext.Default.GpuTelemetryArray);
+        }).WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
+
         app.MapVersionEndpoint();
 
         app.MapConfigurationEndpoints();
@@ -109,20 +123,18 @@ internal static class MonitoringEndpoints
         });
     }
 
-    private static bool IsLocalDesktop(HttpContext context) =>
-        IsLoopbackConnection(context) && WarningProfileEndpoints.IsLocalClient(context.Request);
+    private static bool IsLocalDesktop(HttpContext context) => IsLoopbackConnection(context) && WarningProfileEndpoints.IsLocalClient(context.Request);
 
     private static bool IsLocalWidget(HttpContext context)
     {
-        if (!IsLoopbackConnection(context) || !Uri.TryCreate($"http://{context.Request.Host}", UriKind.Absolute, out var host)
-            || !host.IsLoopback)
+        if (!IsLoopbackConnection(context) || !Uri.TryCreate($"http://{context.Request.Host}", UriKind.Absolute, out var host) || !host.IsLoopback)
         {
             return false;
         }
 
-        // iCUE can serialize its built-in browser origin as file://.
+        // iCUE can serialize its built-in browser origin as file://
         return !context.Request.Headers.TryGetValue("Origin", out var origin) || origin == "null" || origin == "file://"
-            || (Uri.TryCreate(origin.ToString(), UriKind.Absolute, out var uri) && uri.IsLoopback && uri.Scheme is "http" or "https");
+            || (Uri.TryCreate(origin.ToString(), UriKind.Absolute, out var uri) && uri is { IsLoopback: true, Scheme: "http" or "https" });
     }
 
     private static bool IsLoopbackConnection(HttpContext context) =>

@@ -11,6 +11,7 @@ public sealed class WarningEngine
     private readonly Dictionary<string, WarningDefinition> _definitions;
     private readonly Dictionary<string, WarningEntry> _entries = new(StringComparer.Ordinal);
     private readonly string _instanceId = Guid.NewGuid().ToString("N");
+
     private WarningState[] _previous = [];
     private long _notificationSequence;
     private bool _enabled = true;
@@ -71,11 +72,14 @@ public sealed class WarningEngine
             {
                 var definition = configured.GetValueOrDefault(observation.Id)?.Definition ?? _definitions[observation.TypeId];
                 var policy = configured.GetValueOrDefault(observation.Id)?.Policy ?? options.PolicyFor(observation.TypeId);
-                // Keep the readings and limits from the frame that started this episode.
-                var thresholds = observations.Values.Where(item => item.PluginId == observation.PluginId
-                    && item.DeviceId == observation.DeviceId && item.ProfileId == observation.ProfileId
-                    && item.ConnectorId == observation.ConnectorId && item.Threshold is not null)
-                    .Select(item => item.Threshold! with { Detected = item.Available ? item.Active : null }).ToArray();
+
+                var thresholds = observations.Values
+                    .Where(item => item.PluginId == observation.PluginId
+                                   && item.DeviceId == observation.DeviceId && item.ProfileId == observation.ProfileId
+                                   && item.ConnectorId == observation.ConnectorId && item.Threshold is not null)
+                    .Select(item => item.Threshold! with { Detected = item.Available ? item.Active : null })
+                    .ToArray();
+
                 _entries.Add(observation.Id, new WarningEntry(observation, definition, policy, now, thresholds));
             }
         }
@@ -103,6 +107,7 @@ public sealed class WarningEngine
             {
                 entry.Phase = WarningPhase.Unavailable;
                 entry.ClearSince = null;
+
                 continue;
             }
 

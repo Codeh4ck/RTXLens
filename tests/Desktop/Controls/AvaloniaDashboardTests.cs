@@ -92,8 +92,6 @@ internal static class AvaloniaDashboardTests
             Pcie(SensorMetric.TransmitThroughput, SensorUnit.BytesPerSecond, 669 * 1024)
         }).ToArray();
 
-        SensorReading Pcie(SensorMetric metric, SensorUnit unit, double value) =>
-            new(new("asus-astral", "test-gpu", SensorComponent.GpuPcie, metric), unit, value, now);
         var incident = new RTXLens.Contracts.Warnings.WarningIncident(Guid.NewGuid(), "warning", "Pin overcurrent", "asus-astral",
             now.AddMinutes(-3), null, "Interrupted")
         {
@@ -339,6 +337,11 @@ internal static class AvaloniaDashboardTests
             }
         }
         finally { window.Close(); }
+
+        return;
+
+        SensorReading Pcie(SensorMetric metric, SensorUnit unit, double value) =>
+            new(new("asus-astral", "test-gpu", SensorComponent.GpuPcie, metric), unit, value, now);
     }
 
     public static void WarningBannerKeepsDangerColors()
@@ -1499,6 +1502,16 @@ internal static class AvaloniaDashboardTests
             TestAssert.True(scroll.Extent.Height > scroll.Viewport.Height, "The pin table should still scroll in a short window.");
 
             var tabs = console.GetVisualDescendants().OfType<TabControl>().Single(tab => tab.Name == "SimulationPluginTabs");
+            tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "Multi-GPU"));
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal(3, console.GetVisualDescendants().OfType<ItemsControl>().Single(control => control.Name == "SimulatedGpuCards").ItemCount);
+            session.Workstation.Enabled = true;
+            console.Width = 1020;
+            console.Height = 830;
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal(3, session.Workstation.Telemetry.Length);
+            AvaloniaControlsTests.Capture(console, screenshotDirectory, "debug-multi-gpu.png");
+            session.Workstation.Enabled = false;
             tabs.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
             TestAssert.True(console.GetVisualDescendants().OfType<ListBox>()

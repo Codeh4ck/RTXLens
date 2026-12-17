@@ -9,7 +9,7 @@ internal sealed class TestAsusReader(AsusTestState state) : IAsusGpuReader
     public IReadOnlyList<AsusDeviceInfo> Devices => state.Connected
         ? state.Data.Select(data => new AsusDeviceInfo(data.DeviceId, data.HardwareName)).ToArray() : [];
 
-    public AsusGpuData? Read(string? deviceId, CancellationToken cancellationToken, NvidiaPollTimings? timings = null)
+    public AsusGpuData? Read(string? deviceId, CancellationToken cancellationToken, NvidiaPollTimings? timings = null, TimeSpan? staleAfter = null)
     {
         if (Interlocked.Increment(ref state.ActiveOperations) != 1)
         {

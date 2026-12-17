@@ -6,7 +6,10 @@ internal sealed class TestNvidiaHardwareSource : INvidiaHardwareSource
 {
     public NvidiaDevice[] Devices { get; set; } = [];
     public Dictionary<string, string> Uuids { get; } = [];
-    public string? ReadUuid(string deviceId) => Uuids.GetValueOrDefault(deviceId);
+    public Func<string, string?>? ResolveUuid { get; set; }
+    public string? ReadUuid(string deviceId) => ResolveUuid is null ? Uuids.GetValueOrDefault(deviceId) : ResolveUuid(deviceId);
+    public Func<NvidiaDevice, NvidiaSensor[]>? ReadDevice { get; set; }
+    public Func<NvidiaDevice, NvidiaSensor[]>? ReadDevicePins { get; set; }
     public NvidiaSensor[] Sensors { get; set; } = [];
     public int Reads { get; private set; }
     public NvidiaSensor[] Pins { get; set; } = [];
@@ -16,7 +19,7 @@ internal sealed class TestNvidiaHardwareSource : INvidiaHardwareSource
     {
         PinReads++;
         BeforePins?.Invoke();
-        return Pins;
+        return ReadDevicePins?.Invoke(device) ?? Pins;
     }
 
     public int Resets { get; private set; }
@@ -32,7 +35,7 @@ internal sealed class TestNvidiaHardwareSource : INvidiaHardwareSource
     public NvidiaSensor[] Read(NvidiaDevice device)
     {
         Reads++;
-        return Sensors;
+        return ReadDevice?.Invoke(device) ?? Sensors;
     }
 
     public NvidiaSensor[] DomainClocks { get; set; } = [];

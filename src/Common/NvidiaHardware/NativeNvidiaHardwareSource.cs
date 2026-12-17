@@ -6,7 +6,8 @@ public sealed class NativeNvidiaHardwareSource(TimeProvider clock) : INvidiaHard
 {
     private readonly NvidiaIdentityReader _devices = new();
     private readonly NvidiaDiagnosticsReader _management = new(clock);
-    private readonly PawnIoThermalReader _thermals = new(clock);
+    private readonly Dictionary<string, PawnIoThermalReader> _thermals = [];
+
     private NvidiaGpuDriverReader? _gpu;
     private AstralDriverReader? _astral;
 
@@ -19,6 +20,8 @@ public sealed class NativeNvidiaHardwareSource(TimeProvider clock) : INvidiaHard
     public NvidiaDevice[] Discover()
     {
         var devices = _devices.Discover();
+        _management.RefreshDevices();
+
         var topology = devices.Select(device => (device.Id, _devices.Handle(device.Id))).ToArray();
 
         if (_topology.Length > 0 && !_topology.SequenceEqual(topology))
@@ -26,7 +29,7 @@ public sealed class NativeNvidiaHardwareSource(TimeProvider clock) : INvidiaHard
             _gpu = null;
             _astral = null;
 
-            _thermals.Dispose();
+            ClearThermals();
             _management.Reset();
         }
 
@@ -47,9 +50,14 @@ public sealed class NativeNvidiaHardwareSource(TimeProvider clock) : INvidiaHard
         var sensors = _management.ReadBoard(device.Id, out var pci);
         _gpu.Read(handle, device.Name, sensors);
 
-        if (_thermals.Enabled && NvidiaGpuDriverReader.ThermalLayout(device.Name) is { Blackwell: true } && pci.ThermalAddress() is { } address)
+        if (NvidiaGpuDriverReader.ThermalLayout(device.Name) is { Blackwell: true } && pci.ThermalAddress() is { } address)
         {
-            _thermals.Read(address.Bus, address.Device, address.Function, sensors);
+            if (!_thermals.TryGetValue(device.Id, out var thermal))
+            {
+                _thermals[device.Id] = thermal = new PawnIoThermalReader(clock);
+            }
+
+            thermal.Read(address.Bus, address.Device, address.Function, sensors);
         }
         return [.. sensors];
     }
@@ -68,20 +76,32 @@ public sealed class NativeNvidiaHardwareSource(TimeProvider clock) : INvidiaHard
 
     public NvidiaSensor[] ReadDomainClocks(NvidiaDevice device) => _devices.ReadDomainClocks(device.Id);
 
+    private void ClearThermals()
+    {
+        foreach (var reader in _thermals.Values)
+        {
+            reader.Dispose();
+        }
+
+        _thermals.Clear();
+    }
+
     public void Reset()
     {
         _topology = [];
         _astral = null;
         _gpu = null;
 
-        _thermals.Dispose();
+        ClearThermals();
+
         _devices.Dispose();
         _management.Reset();
     }
 
     public void Dispose()
     {
-        _thermals.Dispose();
+        ClearThermals();
+        
         _management.Dispose();
         _devices.Dispose();
     }

@@ -25,6 +25,7 @@ namespace RTXLens.App.Views.Configuration;
 internal sealed class ConfigurationPage : UserControl
 {
     private const string MobileAccessTab = "Mobile Access";
+
     private readonly ContentControl _mobileActions = new() { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly ShellViewModel _shell;
     private readonly ConfigurationEditorViewModel _editor;
@@ -303,6 +304,37 @@ internal sealed class ConfigurationPage : UserControl
             var device = Choice(nvidia.Devices, nvidia, nameof(nvidia.SelectedDevice), item => item.Name);
 
             section.HeaderActions = DeviceActions(plugin, enabled, device, "GPU");
+
+            var polling = new ComboBox
+            {
+                ItemsSource = new[] { "Selected GPU only", "Selected GPU and additional GPUs", "All supported GPUs" },
+                MaxWidth = 380
+            };
+
+            BindTo(polling, SelectingItemsControl.SelectedIndexProperty, nvidia, nameof(nvidia.PollingModeIndex), BindingMode.TwoWay);
+            fields.Children.Add(Field("GPU polling", polling));
+
+            polling.HorizontalAlignment = HorizontalAlignment.Left;
+
+            var additional = new ItemsControl
+            {
+                ItemsSource = nvidia.AdditionalGpus,
+                ItemTemplate = new FuncDataTemplate<GenericNvidiaSettingsEditorViewModel.AdditionalGpu>((item, _) =>
+                {
+                    var check = new CheckBox { Content = item.Name };
+                    BindTo(check, ToggleButton.IsCheckedProperty, item, nameof(item.Included), BindingMode.TwoWay);
+                    Watch(check, nvidia, () => check.IsVisible = nvidia.SelectedDevice.Id != item.Id, nameof(nvidia.SelectedDevice));
+
+                    return check;
+                })
+            };
+
+            Watch(additional, nvidia, () => additional.IsVisible = nvidia.PollingModeIndex == 1, nameof(nvidia.PollingModeIndex));
+            fields.Children.Add(additional);
+
+            var hint = Caption("The selected GPU remains the primary source for GPU Status. Additional cards are monitored separately.");
+            Watch(hint, nvidia, () => hint.IsVisible = nvidia.PollingModeIndex != 0, nameof(nvidia.PollingModeIndex));
+            fields.Children.Add(hint);
 
             var statusTab = Switch("Show GPU status as a separate tab");
             statusTab.IsChecked = !_shell.Dashboard.HasAlternativeGpuStatus || _shell.Preferences.ShowSeparateGpuStatusTab;

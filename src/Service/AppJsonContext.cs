@@ -18,6 +18,7 @@ namespace RTXLens.Service;
 [JsonSerializable(typeof(Contracts.Updates.ServiceVersionResponse))]
 [JsonSerializable(typeof(PluginCatalog))]
 [JsonSerializable(typeof(HardwareInventory))]
+[JsonSerializable(typeof(Hardware.Nvidia.GpuTelemetry[]))]
 [JsonSerializable(typeof(Services.MachineIdentity))]
 [JsonSerializable(typeof(RTXLens.Contracts.Configuration.ConfigurationSnapshot))]
 [JsonSerializable(typeof(RTXLens.Contracts.Configuration.ServiceConfiguration))]

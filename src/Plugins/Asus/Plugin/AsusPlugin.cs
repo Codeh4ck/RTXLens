@@ -23,9 +23,8 @@ public sealed class AsusPlugin(PluginSettings settings, TimeProvider clock, IAsu
     public const string PluginId = AsusIdentity.Id;
 
     private readonly NvidiaPollTimings _timings = new();
-    public string DescribeLastPoll() => _timings.ToString();
-
     private readonly AsusAlertMonitor _alerts = new();
+
     private AsusOptions _options = AsusSettings.GetOptions(settings);
     private string? _deviceId;
     private const string UnknownPowerPath = "Power path undetermined";
@@ -38,6 +37,8 @@ public sealed class AsusPlugin(PluginSettings settings, TimeProvider clock, IAsu
     public PluginDescriptor Descriptor { get; private set; } = Describe(settings);
     public GpuSensorSnapshot? Latest { get; private set; }
     public IReadOnlyList<AsusDeviceInfo> Devices => reader.Devices;
+
+    public string DescribeLastPoll() => _timings.ToString();
 
     public void ApplySettings(PluginSettings settings)
     {
@@ -63,7 +64,7 @@ public sealed class AsusPlugin(PluginSettings settings, TimeProvider clock, IAsu
         {
             _timings.Clear();
 
-            var data = reader.Read(_options.DeviceId, cancellationToken, _timings);
+            var data = reader.Read(_options.DeviceId, cancellationToken, _timings, Descriptor.StaleAfter);
             cancellationToken.ThrowIfCancellationRequested();
 
             if (data is null)
@@ -141,8 +142,8 @@ public sealed class AsusPlugin(PluginSettings settings, TimeProvider clock, IAsu
         var boardPower = data.Sensors.FirstOrDefault(sensor => sensor.Definition is
             { Component: SensorComponent.GpuBoard, Metric: SensorMetric.Power })?.Value;
 
-        var observed = currents.Any(pin => pin.Value > 0.1f) ? "16-pin cable active"
-            : data.CablePinsBelowThreshold && boardPower > 75 ? "Cable load not observed" : UnknownPowerPath;
+        var observed = currents.Any(pin => pin.Value > 0.1f)
+            ? "16-pin cable active" : data.CablePinsBelowThreshold && boardPower > 75 ? "Cable load not observed" : UnknownPowerPath;
 
         var confirmed = observed == _cableObservation && _lastCableObservation is { } last
                                                       && timestamp > last && timestamp - last <= Descriptor.StaleAfter;
