@@ -12,11 +12,24 @@ namespace RTXLens.Plugins.Msi.Device;
 
 public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
 {
+    internal sealed record Device(string Path, int ProductId, Func<IMsiPsuTransport> Open);
+
     private readonly MsiFanControlSession _fan = new(logger);
-    private MsiPsuTransport? _transport;
+    private readonly Func<string?, Device?> _select = SelectDevice;
+    private IMsiPsuTransport? _transport;
+    private MsiPowerNotifications? _power;
+    private int _powerVersion;
     private string? _deviceId;
     private string _model = "";
     private string _revision = "";
+
+    internal MsiPsuReader(ILogger<MsiPsuReader> logger, MsiPowerNotifications power, Func<string?, Device?> select) : this(logger)
+    {
+        _power = power;
+        _select = select;
+    }
+
+    internal MsiPsuIdentity Identity { get; init; } = new();
 
     public MsiDeviceInfo[] Devices => DiscoverDevices();
 
@@ -24,7 +37,7 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
 
     private static MsiDeviceInfo Describe(HidDevice device) => new(device.DevicePath, "MSI " + MsiPsuModels.Name(device.VendorID, device.ProductID));
 
-    internal static (MsiDeviceInfo Device, string? HardwareId)[] Inventory(CancellationToken token)
+    internal static (MsiDeviceInfo Device, string? HardwareId)[] Inventory(MsiPsuIdentity identity, CancellationToken token)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -35,19 +48,7 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
 
         foreach (var device in SupportedDevices())
         {
-            token.ThrowIfCancellationRequested();
-
-            string? serial = null;
-            try
-            {
-                serial = device.GetSerialNumber();
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
-            {
-                // Some HID devices expose only a Windows device path
-            }
-
-            inventory.Add((Describe(device), HardwareId(device.ProductID, serial)));
+            inventory.Add((Describe(device), identity.Identify(device, token)));
         }
 
         return [.. inventory];
@@ -69,10 +70,8 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
         .. DeviceList.Local.GetHidDevices(MsiPsuModels.VendorId).Where(device => MsiPsuModels.Name(device.VendorID, device.ProductID) is not null)
     ];
 
-    public MsiSnapshot? Read(MsiOptions options, DateTimeOffset observedAt, CancellationToken cancellationToken)
+    private static Device? SelectDevice(string? path)
     {
-        options.Validate();
-
         if (!OperatingSystem.IsWindows())
         {
             return null;
@@ -80,9 +79,39 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
 
         var devices = SupportedDevices();
 
-        var device = options.DevicePath is { } path
+        var device = path is not null
             ? devices.SingleOrDefault(item => item.DevicePath == path)
             : devices.Length == 1 ? devices[0] : null;
+
+        return device is null ? null : new Device(device.DevicePath, device.ProductID, () => new MsiPsuTransport(device));
+    }
+
+    public MsiSnapshot? Read(MsiOptions options, DateTimeOffset observedAt, CancellationToken cancellationToken)
+    {
+        options.Validate();
+
+        if (options.FanControl == MsiFanControl.Curve && _power is null && OperatingSystem.IsWindows())
+        {
+            _power = new MsiPowerNotifications();
+            _power.Register(logger);
+        }
+
+        if (_power is not null)
+        {
+            var version = _power.Version;
+            if (version != _powerVersion)
+            {
+                _powerVersion = version;
+                PrepareForResume();
+            }
+
+            if (_power.Suspended)
+            {
+                return null;
+            }
+        }
+
+        var device = _select(options.DevicePath);
 
         if (device is null)
         {
@@ -92,25 +121,29 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
 
         try
         {
-            if (_deviceId != device.DevicePath || _transport is null)
+            if (_fan.ResumeDevice is { } previous && previous != device.Path)
+            {
+                throw new IOException("Waiting for the original MSI PSU before resuming the fan curve.");
+            }
+
+            if (_deviceId != device.Path || _transport is null)
             {
                 Disconnect();
-                _transport = new MsiPsuTransport(device);
+                _transport = device.Open();
 
                 ReadPacket(MsiProtocol.Handshake(), 1, cancellationToken);
                 _model = MsiProtocol.Text(ReadRegister(0x11, 1, cancellationToken));
                 _revision = MsiProtocol.Text(ReadRegister(0x12, 1, cancellationToken));
 
-                if (!MsiPsuModels.Matches(device.ProductID, _model))
+                if (!MsiPsuModels.Matches(device.ProductId, _model))
                 {
                     throw new IOException("The connected PSU model does not match a supported MSI MPG TS device.");
                 }
 
-                _deviceId = device.DevicePath;
+                _deviceId = device.Path;
+                Identity.Connected(_deviceId);
             }
 
-            // Control only uses fresh, physical PSU readings from this transaction cycle.
-            // Desktop simulation and the consumer sensor stream never enter this path.
             var freshness = System.Diagnostics.Stopwatch.StartNew();
             var temperature = MsiProtocol.Linear11(ReadRegister(0x30, 2, cancellationToken), 3);
             var currents = MsiProtocol.Currents(ReadRegister(0xE0, 30, cancellationToken));
@@ -122,6 +155,8 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
                 throw new IOException("Invalid MSI temperature, current or fan telemetry.");
             }
 
+            CheckPowerTransition();
+
             if (freshness.Elapsed > TimeSpan.FromSeconds(5))
             {
                 throw new IOException("The MSI fan control sample expired before it could be applied.");
@@ -132,10 +167,17 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
             var mode = ReadRegister(0x41, 1, cancellationToken)[3];
             var duty = ReadRegister(0x42, 4, cancellationToken)[3];
 
+            if (_fan.ResumeDevice is not null && mode != 1)
+            {
+                throw new IOException("MSI fan left automatic mode during curve recovery.");
+            }
+
             if (mode is not (1 or 3) || duty > 100)
             {
                 throw new IOException("Unknown MSI fan mode or duty response.");
             }
+
+            CheckPowerTransition();
 
             return new MsiSnapshot(_deviceId!, _model, _revision, observedAt, currents, temperature, rpm, mode == 1, duty)
             {
@@ -143,6 +185,11 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
                 FanControllerState = _fan.State(options),
                 FanControllerMessage = _fan.Failure
             };
+        }
+        catch (TimeoutException) when (PowerChanged || _fan.ResumeDevice is not null)
+        {
+            PrepareForResume();
+            throw;
         }
         catch (Exception exception)
         {
@@ -164,17 +211,51 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
         }
 
         _fan.ResetFailure();
+        _power?.Dispose();
+
+        _power = null;
+        _powerVersion = 0;
     }
 
-    private byte[] ExchangeWithoutCancellation(byte[] request, int length) => ReadPacket(request, length, CancellationToken.None);
-    private byte[] ReadRegister(byte register, int length, CancellationToken token) => ReadPacket(MsiProtocol.ReadRequest(register), length, token);
-    private byte[] ReadPacket(byte[] request, int length, CancellationToken token) => (_transport ?? throw new IOException("MSI PSU disconnected.")).Exchange(request, length, token);
+    private void PrepareForResume()
+    {
+        if (_deviceId is not null)
+        {
+            _fan.SuspendCurve(_deviceId);
+        }
 
-    private void Disconnect()
+        // Try to hand back control on suspend. After wake, never write through the stale handle.
+        Disconnect(release: _power?.Suspended == true);
+    }
+
+    private bool PowerChanged => _power is not null && _power.Version != _powerVersion;
+
+    private void CheckPowerTransition()
+    {
+        if (PowerChanged)
+        {
+            throw new TimeoutException("Windows power state changed during the MSI PSU poll.");
+        }
+    }
+
+    private byte[] ExchangeWithoutCancellation(byte[] request, int length) => Transport.Exchange(request, length, CancellationToken.None);
+    private byte[] ReadRegister(byte register, int length, CancellationToken token) => ReadPacket(MsiProtocol.ReadRequest(register), length, token);
+    private IMsiPsuTransport Transport => _transport ?? throw new IOException("MSI PSU disconnected.");
+
+    private byte[] ReadPacket(byte[] request, int length, CancellationToken token)
+    {
+        CheckPowerTransition();
+        var reply = Transport.Exchange(request, length, token);
+        CheckPowerTransition();
+
+        return reply;
+    }
+
+    private void Disconnect(bool release = true)
     {
         try
         {
-            if (_transport is not null)
+            if (release && _transport is not null)
             {
                 _fan.Release(ExchangeWithoutCancellation);
             }
@@ -185,6 +266,7 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
         }
         finally
         {
+            Identity.Disconnected();
             _transport?.Dispose();
             _transport = null;
             _deviceId = null;
@@ -192,5 +274,9 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
         }
     }
 
-    public void Dispose() => Disconnect();
+    public void Dispose()
+    {
+        _power?.Dispose();
+        Disconnect();
+    }
 }

@@ -9,16 +9,70 @@ namespace RTXLens.Plugins.Msi.Control;
 internal sealed class MsiFanControlSession(ILogger logger)
 {
     internal const string ActivitySource = MsiIdentity.PluginName;
+    private const int RequiredResumeSamples = 3;
     private readonly MsiFanCurveController _curve = new();
     private bool _ownsFan;
     private bool _curveInitialized;
     private MsiFanControl _appliedControl;
     private int _appliedDuty;
     private bool _restoreFailed;
+    private int? _previousCurveDuty;
+    private int _resumeSamples;
 
+    public string? ResumeDevice { get; private set; }
     public int? TargetDuty { get; private set; }
     public string? Failure { get; private set; }
-    public string State(MsiOptions options) => Failure is null ? options.FanControl.ToString() : "Automatic fallback";
+
+    public string State(MsiOptions options) =>
+        ResumeDevice is not null ? "Resuming curve" : Failure is null ? options.FanControl.ToString() : "Automatic fallback";
+
+    public void SuspendCurve(string deviceId)
+    {
+        // A sleep cycle must never reset a previously latched control failure
+        if (Failure is not null || ResumeDevice is not null)
+        {
+            return;
+        }
+
+        ResumeDevice = deviceId;
+
+        _previousCurveDuty = _ownsFan && _appliedControl == MsiFanControl.Manual ? _appliedDuty : null;
+        _resumeSamples = 0;
+    }
+
+    private bool ReadyAfterResume(Func<byte[], int, byte[]> exchange)
+    {
+        var (mode, duty) = ReadFan(exchange);
+        if (mode == 3)
+        {
+            if (duty != _previousCurveDuty)
+            {
+                throw new IOException("MSI fan duty changed during sleep. Check for another controller before restarting the curve.");
+            }
+
+            RestoreAutomatic(exchange);
+        }
+
+        _previousCurveDuty = null;
+
+        LogAutomaticRecovery();
+
+        if (++_resumeSamples < RequiredResumeSamples)
+        {
+            return false;
+        }
+
+        ResumeDevice = null;
+
+        _curve.Reset();
+
+        _curveInitialized = true;
+        _ownsFan = true;
+        _appliedControl = MsiFanControl.Automatic;
+        _appliedDuty = 0;
+
+        return true;
+    }
 
     public void Update(MsiOptions options, double temperatureC, DateTimeOffset now, Func<byte[], int, byte[]> exchange)
     {
@@ -27,6 +81,12 @@ internal sealed class MsiFanControlSession(ILogger logger)
         if (mode == MsiFanControl.Unmanaged)
         {
             Release(exchange);
+            return;
+        }
+
+        var resuming = mode == MsiFanControl.Curve && ResumeDevice is not null;
+        if (resuming && !ReadyAfterResume(exchange))
+        {
             return;
         }
 
@@ -48,8 +108,6 @@ internal sealed class MsiFanControlSession(ILogger logger)
         var hardwareMode = mode == MsiFanControl.Automatic || duty == 0
             ? MsiFanControl.Automatic : MsiFanControl.Manual;
 
-        // Check an owned policy before sending a new request, so another controller is not
-        // silently overwritten just because the temperature changed on this tick.
         if (_ownsFan)
         {
             Verify(_appliedControl, _appliedDuty, exchange);
@@ -57,8 +115,9 @@ internal sealed class MsiFanControlSession(ILogger logger)
 
         if (!_ownsFan || _appliedControl != hardwareMode || _appliedDuty != duty)
         {
-            var returningToAutomatic = mode == MsiFanControl.Curve && _ownsFan && _appliedControl == MsiFanControl.Manual
-                && hardwareMode == MsiFanControl.Automatic;
+            var returningToAutomatic = mode == MsiFanControl.Curve && _ownsFan &&
+                                       _appliedControl == MsiFanControl.Manual && hardwareMode == MsiFanControl.Automatic;
+
             _ownsFan = true;
 
             exchange(MsiProtocol.FanRequest(hardwareMode == MsiFanControl.Automatic, duty), 1);
@@ -67,6 +126,7 @@ internal sealed class MsiFanControlSession(ILogger logger)
             _appliedDuty = duty;
 
             Verify(hardwareMode, duty, exchange);
+
             if (hardwareMode == MsiFanControl.Automatic)
             {
                 LogAutomaticRecovery();
@@ -78,11 +138,20 @@ internal sealed class MsiFanControlSession(ILogger logger)
                     "The fan curve handed fan control back to the PSU.");
             }
         }
+
+        if (resuming)
+        {
+            logger.LogActivity(LogLevel.Information, "msi.fan-curve-resumed", ActivitySource,
+                "PSU fan curve resumed after three verified readings following Windows sleep.");
+        }
     }
 
     public void Fail(Exception exception, Func<byte[], int, byte[]> exchange)
     {
+        ResumeDevice = null;
+
         var firstFailure = Failure is null;
+
         Failure ??= exception.Message;
         TargetDuty = null;
 
@@ -92,6 +161,7 @@ internal sealed class MsiFanControlSession(ILogger logger)
         try
         {
             RestoreAutomatic(exchange);
+
             if (firstFailure && exception is not OperationCanceledException)
             {
                 logger.LogActivity(LogLevel.Warning, "msi.fan-fallback", ActivitySource,
@@ -110,6 +180,7 @@ internal sealed class MsiFanControlSession(ILogger logger)
         if (!_restoreFailed)
         {
             _restoreFailed = true;
+
             logger.LogActivity(LogLevel.Error, "msi.fan-restore-failed", ActivitySource,
                 "Could not restore Automatic PSU fan control.", eventViewer: true, exception: error);
         }
@@ -123,28 +194,43 @@ internal sealed class MsiFanControlSession(ILogger logger)
         }
 
         TargetDuty = null;
+
         _curve.Reset();
         _curveInitialized = false;
     }
 
     public void ResetFailure()
     {
+        ResumeDevice = null;
         Failure = null;
         TargetDuty = null;
+
         _curve.Reset();
+
         _curveInitialized = false;
     }
 
     public void Disconnected()
     {
+        _resumeSamples = 0;
         _ownsFan = false;
         _appliedControl = MsiFanControl.Unmanaged;
         TargetDuty = null;
+
         _curve.Reset();
+
         _curveInitialized = false;
     }
 
     private void InitializeCurve(Func<byte[], int, byte[]> exchange)
+    {
+        var (mode, duty) = ReadFan(exchange);
+
+        _curve.Reset(mode == 1 ? 0 : duty);
+        _curveInitialized = true;
+    }
+
+    private static (int Mode, int Duty) ReadFan(Func<byte[], int, byte[]> exchange)
     {
         var mode = exchange(MsiProtocol.ReadRequest(0x41), 1)[3];
         var duty = exchange(MsiProtocol.ReadRequest(0x42), 4)[3];
@@ -154,8 +240,7 @@ internal sealed class MsiFanControlSession(ILogger logger)
             throw new IOException("Unknown MSI fan mode or duty response.");
         }
 
-        _curve.Reset(mode == 1 ? 0 : duty);
-        _curveInitialized = true;
+        return (mode, duty);
     }
 
     private void RestoreAutomatic(Func<byte[], int, byte[]> exchange)
@@ -165,8 +250,10 @@ internal sealed class MsiFanControlSession(ILogger logger)
         exchange(MsiProtocol.FanRequest(true, 0), 1);
         Verify(MsiFanControl.Automatic, 0, exchange);
 
+        _previousCurveDuty = null;
         _ownsFan = false;
         _appliedControl = MsiFanControl.Unmanaged;
+
         LogAutomaticRecovery();
     }
 
@@ -187,8 +274,6 @@ internal sealed class MsiFanControlSession(ILogger logger)
         var automatic = control == MsiFanControl.Automatic;
         var expectedMode = automatic ? 1 : 3;
 
-        // Automatic hands duty selection to the PSU, which can report a nonzero duty.
-        // Manual control must still match the exact requested percentage.
         if (reportedMode != expectedMode || reportedDuty > 100 || (!automatic && reportedDuty != duty))
         {
             var expected = automatic ? "Automatic mode (1)" : $"Manual mode (3), duty {duty}%";

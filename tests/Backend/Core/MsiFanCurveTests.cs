@@ -4,6 +4,7 @@ using RTXLens.Contracts.Configuration;
 using RTXLens.Plugins.Msi.Configuration;
 using RTXLens.Plugins.Msi.Contracts.Configuration;
 using RTXLens.Plugins.Msi.Control;
+using RTXLens.Plugins.Msi.Device;
 using RTXLens.Tests.Infrastructure;
 
 namespace RTXLens.Tests.Core;
@@ -25,6 +26,12 @@ internal static class MsiFanCurveTests
         runner.Run(AutomaticRejectsWrongModeAndInvalidDuty);
         runner.Run(LatchesFallbackAcrossReconnectUntilExplicitReset);
         runner.Run(RestoresAutomaticWhenControlIsReleased);
+        runner.Run(RecoversInterruptedCurveAfterThreeFreshSamples);
+        runner.Run(ResetsRecoveryOnTimeoutAndWaitsForSamePsu);
+        runner.Run(SleepDoesNotClearControlFaults);
+        runner.Run(RejectsAnotherControllersDutyAfterResume);
+        runner.Run(DiscardsSamplesSpanningSleep);
+        runner.Run(RegistersWindowsPowerNotifications);
     }
 
     private static MsiFanCurve Curve(int delay = 5) => new()
@@ -325,8 +332,176 @@ internal static class MsiFanCurveTests
         TestAssert.Equal<int?>(null, session.TargetDuty);
     }
 
-    private sealed class FanHardware
+    private static void RecoversInterruptedCurveAfterThreeFreshSamples()
     {
+        var hardware = new FanHardware();
+        var power = new MsiPowerNotifications();
+        using var reader = new MsiPsuReader(NullLogger<MsiPsuReader>.Instance, power, hardware.Select);
+        var options = new MsiOptions { FanControl = MsiFanControl.Curve, FanCurve = Curve(0) };
+        var now = DateTimeOffset.UtcNow;
+        TestAssert.Equal<int?>(50, reader.Read(options, now, default)!.TargetFanDutyPercent);
+
+        hardware.BeforeExchange = () =>
+        {
+            power.OnPowerEvent(0, 0x04, 0);
+            throw new TimeoutException();
+        };
+        hardware.Unavailable = true;
+        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(1), default));
+        TestAssert.Equal(null, reader.Read(options, now.AddSeconds(2), default));
+        TestAssert.Equal(1, hardware.Opens);
+
+        hardware.Unavailable = false;
+        hardware.Temperature = 60;
+        power.OnPowerEvent(0, 0x12, 0);
+        now = now.AddHours(1);
+        var first = reader.Read(options, now, default)!;
+        TestAssert.Equal("Resuming curve", first.FanControllerState);
+        TestAssert.True(first.AutomaticFan && first.TargetFanDutyPercent is null, "Wait in firmware control after sleep.");
+        power.OnPowerEvent(0, 0x07, 0);
+        TestAssert.Equal("Resuming curve", reader.Read(options, now.AddSeconds(1), default)!.FanControllerState);
+        var resumed = reader.Read(options, now.AddSeconds(2), default)!;
+        TestAssert.Equal(2, hardware.Opens);
+        TestAssert.Equal("Curve", resumed.FanControllerState);
+        TestAssert.Equal<int?>(70, resumed.TargetFanDutyPercent);
+        TestAssert.Equal(70, hardware.Duty);
+        TestAssert.Equal(null, resumed.FanControllerMessage);
+    }
+
+    private static void ResetsRecoveryOnTimeoutAndWaitsForSamePsu()
+    {
+        var hardware = new FanHardware();
+        var power = new MsiPowerNotifications();
+        using var reader = new MsiPsuReader(NullLogger<MsiPsuReader>.Instance, power, hardware.Select);
+        var options = new MsiOptions { FanControl = MsiFanControl.Curve, FanCurve = Curve(2) };
+        var now = DateTimeOffset.UtcNow;
+        reader.Read(options, now, default);
+        reader.Read(options, now.AddSeconds(2), default);
+        power.OnPowerEvent(0, 0x04, 0);
+        power.OnPowerEvent(0, 0x12, 0);
+
+        now = now.AddHours(1);
+        hardware.Path = "other";
+        TestAssert.Throws<IOException>(() => reader.Read(options, now, default));
+        TestAssert.Equal(1, hardware.Opens);
+        hardware.Path = "psu";
+        reader.Read(options, now.AddSeconds(1), default);
+        hardware.BeforeExchange = () => throw new TimeoutException();
+        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(2), default));
+        for (var second = 3; second <= 4; second++)
+        {
+            TestAssert.Equal("Resuming curve", reader.Read(options, now.AddSeconds(second), default)!.FanControllerState);
+        }
+
+        TestAssert.Equal<int?>(0, reader.Read(options, now.AddSeconds(5), default)!.TargetFanDutyPercent);
+        TestAssert.Equal<int?>(50, reader.Read(options, now.AddSeconds(7), default)!.TargetFanDutyPercent);
+    }
+
+    private static void SleepDoesNotClearControlFaults()
+    {
+        var hardware = new FanHardware();
+        var power = new MsiPowerNotifications();
+        using var reader = new MsiPsuReader(NullLogger<MsiPsuReader>.Instance, power, hardware.Select);
+        var options = new MsiOptions { FanControl = MsiFanControl.Curve, FanCurve = Curve(0) };
+        var now = DateTimeOffset.UtcNow;
+        reader.Read(options, now, default);
+        hardware.BeforeExchange = () => throw new TimeoutException("Unrelated timeout");
+        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(1), default));
+        power.OnPowerEvent(0, 0x04, 0);
+        power.OnPowerEvent(0, 0x07, 0);
+
+        for (var i = 0; i < 4; i++)
+        {
+            var sample = reader.Read(options, now.AddHours(1).AddSeconds(i), default)!;
+            TestAssert.Equal("Automatic fallback", sample.FanControllerState);
+            TestAssert.Equal("Unrelated timeout", sample.FanControllerMessage);
+            TestAssert.Equal(1, hardware.Mode);
+        }
+    }
+
+    private static void RejectsAnotherControllersDutyAfterResume()
+    {
+        var hardware = new FanHardware();
+        var power = new MsiPowerNotifications();
+        using var reader = new MsiPsuReader(NullLogger<MsiPsuReader>.Instance, power, hardware.Select);
+        var options = new MsiOptions { FanControl = MsiFanControl.Curve, FanCurve = Curve(0) };
+        var now = DateTimeOffset.UtcNow;
+        reader.Read(options, now, default);
+        power.OnPowerEvent(0, 0x04, 0);
+        hardware.Duty = 90;
+        power.OnPowerEvent(0, 0x12, 0);
+        TestAssert.Throws<IOException>(() => reader.Read(options, now.AddHours(1), default));
+        TestAssert.Equal("Automatic fallback", reader.Read(options, now.AddHours(1).AddSeconds(1), default)!.FanControllerState);
+        TestAssert.Equal(1, hardware.Mode);
+    }
+
+    private static void DiscardsSamplesSpanningSleep()
+    {
+        var hardware = new FanHardware();
+        var power = new MsiPowerNotifications();
+        using var reader = new MsiPsuReader(NullLogger<MsiPsuReader>.Instance, power, hardware.Select);
+        var options = new MsiOptions { FanControl = MsiFanControl.Curve, FanCurve = Curve(0) };
+        var now = DateTimeOffset.UtcNow;
+        reader.Read(options, now, default);
+        hardware.Temperature = 75;
+        hardware.BeforeExchange = () =>
+        {
+            power.OnPowerEvent(0, 0x04, 0);
+            power.OnPowerEvent(0, 0x12, 0);
+        };
+
+        TestAssert.Throws<TimeoutException>(() => reader.Read(options, now.AddSeconds(1), default));
+        TestAssert.Equal(1, hardware.Writes);
+        TestAssert.Equal(50, hardware.Duty);
+        TestAssert.Equal("Resuming curve", reader.Read(options, now.AddMinutes(2), default)!.FanControllerState);
+        TestAssert.Equal(1, hardware.Mode);
+    }
+
+    private static void RegistersWindowsPowerNotifications()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var power = new MsiPowerNotifications();
+            TestAssert.True(power.Register(NullLogger.Instance), "Windows did not register the suspend/resume callback.");
+        }
+    }
+
+    private sealed class FanHardware : IMsiPsuTransport
+    {
+        public int Opens { get; private set; }
+        public string Path { get; set; } = "psu";
+        public int Temperature { get; set; } = 50;
+        public Action? BeforeExchange { get; set; }
+        public bool Unavailable { get; set; }
+
+        public MsiPsuReader.Device Select(string? path) => new(Path, MsiPsuModels.Ai1300TsProductId, () =>
+        {
+            Opens++;
+            return this;
+        });
+
+        public void Dispose() { }
+
+        byte[] IMsiPsuTransport.Exchange(byte[] packet, int length, CancellationToken token)
+        {
+            var before = BeforeExchange;
+            BeforeExchange = null;
+            before?.Invoke();
+            if (Unavailable)
+            {
+                throw new TimeoutException();
+            }
+
+            return packet[2] switch
+            {
+                0x11 => [0, 0x51, 0x11, .. "MPG Ai1300TS"u8],
+                0x12 => [0, 0x51, 0x12, .. "10"u8],
+                0x30 => [0, 0x51, 0x30, (byte)Temperature, 0],
+                0x41 or 0x42 => Exchange(packet, length),
+                _ => new byte[65]
+            };
+        }
+
         public int Mode { get; set; } = 1;
         public int Duty { get; set; }
         public int? AutomaticDuty { get; init; }

@@ -4,7 +4,7 @@ namespace RTXLens.Plugins.Msi.Protocol;
 
 internal static class MsiProtocol
 {
-    public static byte[] ReadRequest(byte register) => register is not (0x10 or 0x11 or 0x12 or 0x30 or 0x40 or 0x41 or 0x42 or 0xE0)
+    public static byte[] ReadRequest(byte register) => register is not (0x10 or 0x11 or 0x12 or 0x13 or 0x30 or 0x40 or 0x41 or 0x42 or 0xE0)
         ? throw new ArgumentOutOfRangeException(nameof(register))
         : Packet(0x51, register, []);
 
@@ -19,7 +19,9 @@ internal static class MsiProtocol
         var packet = new byte[65];
         packet[1] = opcode;
         packet[2] = register;
+
         data.CopyTo(packet.AsSpan(3));
+
         return packet;
     }
 
@@ -69,9 +71,28 @@ internal static class MsiProtocol
 
     public static string Text(byte[] reply) => Encoding.ASCII.GetString(reply.AsSpan(3)).TrimEnd('\0', ' ');
 
+    public static string? Serial(ReadOnlySpan<byte> reply)
+    {
+        // Register 0x13 has a byte count before the ASCII serial, unlike the model and revision
+        if (reply.Length < 4 || reply[0] != 0 || reply[1] != 0x51 || reply[2] != 0x13 || reply[3] is < 4 or > 31 || reply.Length < 4 + reply[3])
+        {
+            return null;
+        }
+
+        var serial = reply.Slice(4, reply[3]);
+        if (serial.IndexOfAnyExceptInRange((byte)0x21, (byte)0x7E) >= 0
+            || serial.IndexOfAnyExcept(serial[0]) < 0 || reply[(4 + serial.Length)..].IndexOfAnyExcept((byte)0) >= 0)
+        {
+            return null;
+        }
+
+        return Encoding.ASCII.GetString(serial);
+    }
+
     public static double[][] Currents(byte[] reply) =>
     [
-        .. Enumerable.Range(0, 2)
+        .. Enumerable
+            .Range(0, 2)
             .Select(connector => Enumerable.Range(0, 6).Select(pin => Linear11(reply, 9 + (connector * 12) + (pin * 2))).ToArray())
     ];
 }

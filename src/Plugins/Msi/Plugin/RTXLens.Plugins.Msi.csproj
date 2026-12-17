@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <ItemGroup>
         <PackageReference Include="HidSharp" />
+        <PackageReference Include="JetBrains.Annotations" />
         <ProjectReference Include="../../../Core/RTXLens.Core.csproj" />
         <ProjectReference Include="../Contracts/RTXLens.Plugins.Msi.Contracts.csproj" />
         <InternalsVisibleTo Include="RTXLens.Tests" />
