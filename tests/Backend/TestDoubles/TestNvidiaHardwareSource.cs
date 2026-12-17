@@ -5,6 +5,8 @@ namespace RTXLens.Tests.TestDoubles;
 internal sealed class TestNvidiaHardwareSource : INvidiaHardwareSource
 {
     public NvidiaDevice[] Devices { get; set; } = [];
+    public Dictionary<string, string> Uuids { get; } = [];
+    public string? ReadUuid(string deviceId) => Uuids.GetValueOrDefault(deviceId);
     public NvidiaSensor[] Sensors { get; set; } = [];
     public int Reads { get; private set; }
     public NvidiaSensor[] Pins { get; set; } = [];

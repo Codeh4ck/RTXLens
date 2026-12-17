@@ -11,6 +11,7 @@ internal static class WireViewPollingTests
 {
     public static void Run(TestRunner runner)
     {
+        runner.Run(InventoryUsesHardwareUidAcrossPortChanges);
         runner.Run(HealthyPollsReadFreshFramesWithoutRediscovery);
         runner.Run(RediscoversAfterUnplugAndRejectsAnUnsupportedReplacement);
         runner.Run(RechecksSamePortIdentityAfterFailedOpen);
@@ -20,6 +21,26 @@ internal static class WireViewPollingTests
         runner.Run(SupportsPhanteksFaultClearAndKeepsSettingsProOnly);
         runner.Run(RejectsStandardWireViewII);
         runner.Run(RejectsMismatchedWireViewWelcomeAndProduct);
+    }
+
+    private static void InventoryUsesHardwareUidAcrossPortChanges()
+    {
+        var bus = new FakeBus();
+        var pro = bus.Plug("COM3");
+        pro.Uid[0] = 7;
+        bus.Plug("COM4", 0x07);
+        bus.Plug("COM5", 0x08);
+        using var reader = bus.CreateReader();
+        var devices = reader.DiscoverDevices(CancellationToken.None);
+        TestAssert.Equal(2, devices.Length);
+        var original = devices.Single(device => device.Port == "com3");
+        TestAssert.True(original.HardwareId is not null && original.SupportsSettings, "Pro devices expose their identity and settings.");
+        var phanteks = devices.Single(device => device.Port == "com5");
+        TestAssert.True(phanteks.HardwareId is null && !phanteks.SupportsSettings, "An empty UID must not become a hardware ID.");
+        bus.Devices.Clear();
+        bus.Plug("COM9").Uid[0] = 7;
+        TestAssert.Equal(original.HardwareId, reader.DiscoverDevices(CancellationToken.None).Single().HardwareId);
+        TestAssert.Equal(0, pro.SensorRequests);
     }
 
     private static void HealthyPollsReadFreshFramesWithoutRediscovery()
@@ -182,6 +203,7 @@ internal static class WireViewPollingTests
     private sealed class Device(byte product)
     {
         public byte Product { get; } = product;
+        public byte[] Uid { get; } = new byte[12];
         public int FrameLength { get; set; } = 100;
         public ushort Millivolts { get; set; } = 12000;
         public int SensorRequests { get; set; }
@@ -256,6 +278,10 @@ internal static class WireViewPollingTests
             {
                 device.IdentityRequests++;
                 reply = [0xef, device.Product, 7];
+            }
+            else if (count == 1 && buffer[offset] == 0x02)
+            {
+                reply = device.Uid;
             }
             else if (count == 1 && buffer[offset] == 0x04)
             {

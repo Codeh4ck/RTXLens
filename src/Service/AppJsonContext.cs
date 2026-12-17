@@ -17,6 +17,8 @@ namespace RTXLens.Service;
 [JsonSerializable(typeof(HealthResponse))]
 [JsonSerializable(typeof(Contracts.Updates.ServiceVersionResponse))]
 [JsonSerializable(typeof(PluginCatalog))]
+[JsonSerializable(typeof(HardwareInventory))]
+[JsonSerializable(typeof(Services.MachineIdentity))]
 [JsonSerializable(typeof(RTXLens.Contracts.Configuration.ConfigurationSnapshot))]
 [JsonSerializable(typeof(RTXLens.Contracts.Configuration.ServiceConfiguration))]
 [JsonSerializable(typeof(RTXLens.Contracts.Configuration.PluginSettings))]

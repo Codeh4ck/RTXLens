@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using HidSharp;
 using Microsoft.Extensions.Logging;
 using RTXLens.Plugins.Msi.Contracts.Configuration;
@@ -18,14 +20,53 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
 
     public MsiDeviceInfo[] Devices => DiscoverDevices();
 
-    internal static MsiDeviceInfo[] DiscoverDevices() => OperatingSystem.IsWindows()
-        ? [.. SupportedDevices().Select(device => new MsiDeviceInfo(device.DevicePath, "MSI " + MsiPsuModels.Name(device.VendorID, device.ProductID)))]
-        : [];
+    internal static MsiDeviceInfo[] DiscoverDevices() => OperatingSystem.IsWindows() ? [.. SupportedDevices().Select(Describe)] : [];
+
+    private static MsiDeviceInfo Describe(HidDevice device) => new(device.DevicePath, "MSI " + MsiPsuModels.Name(device.VendorID, device.ProductID));
+
+    internal static (MsiDeviceInfo Device, string? HardwareId)[] Inventory(CancellationToken token)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return [];
+        }
+
+        var inventory = new List<(MsiDeviceInfo, string?)>();
+
+        foreach (var device in SupportedDevices())
+        {
+            token.ThrowIfCancellationRequested();
+
+            string? serial = null;
+            try
+            {
+                serial = device.GetSerialNumber();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                // Some HID devices expose only a Windows device path
+            }
+
+            inventory.Add((Describe(device), HardwareId(device.ProductID, serial)));
+        }
+
+        return [.. inventory];
+    }
+
+    internal static string? HardwareId(int product, string? serial)
+    {
+        serial = serial?.Trim();
+        if (string.IsNullOrEmpty(serial) || serial.All(character => character == '0'))
+        {
+            return null;
+        }
+
+        return $"msi/{product:x4}/{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(serial)))}";
+    }
 
     private static HidDevice[] SupportedDevices() =>
     [
-        .. DeviceList.Local.GetHidDevices(MsiPsuModels.VendorId)
-            .Where(device => MsiPsuModels.Name(device.VendorID, device.ProductID) is not null)
+        .. DeviceList.Local.GetHidDevices(MsiPsuModels.VendorId).Where(device => MsiPsuModels.Name(device.VendorID, device.ProductID) is not null)
     ];
 
     public MsiSnapshot? Read(MsiOptions options, DateTimeOffset observedAt, CancellationToken cancellationToken)
@@ -38,6 +79,7 @@ public sealed class MsiPsuReader(ILogger<MsiPsuReader> logger) : IMsiPsuReader
         }
 
         var devices = SupportedDevices();
+
         var device = options.DevicePath is { } path
             ? devices.SingleOrDefault(item => item.DevicePath == path)
             : devices.Length == 1 ? devices[0] : null;

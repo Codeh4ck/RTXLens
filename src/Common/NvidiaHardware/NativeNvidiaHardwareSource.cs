@@ -14,6 +14,8 @@ public sealed class NativeNvidiaHardwareSource(TimeProvider clock) : INvidiaHard
 
     private (string Id, nint Handle)[] _topology = [];
 
+    public string? ReadUuid(string deviceId) => _management.ReadUuid(deviceId);
+
     public NvidiaDevice[] Discover()
     {
         var devices = _devices.Discover();

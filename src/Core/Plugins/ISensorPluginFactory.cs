@@ -18,6 +18,8 @@ public interface ISensorPluginFactory
     // null means detection is unsupported or inconclusive, never absence
     bool? HardwarePresent(PluginSettings settings) => null;
 
+    HardwareDevice[] DiscoverHardware(CancellationToken token) => [];
+
     ISensorPlugin Create(PluginSettings settings);
     PluginSettings CreateDefaultSettings() => new();
 

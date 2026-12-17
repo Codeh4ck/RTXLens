@@ -40,6 +40,7 @@ ConnectorProfileTests.Run(runner);
 SettingsProfileTests.Run(runner);
 await DeviceWarningProfileTests.RunAsync(runner);
 HardwareDiscoveryTests.Run(runner);
+await HardwareInventoryTests.RunAsync(runner);
 WarningEngineTests.Run(runner);
 WarningRegistryTests.Run(runner);
 SourceSelectionTests.Run(runner);

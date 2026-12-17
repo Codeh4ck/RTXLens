@@ -3,12 +3,14 @@ using System.Text.Json.Serialization;
 namespace RTXLens.Plugins.GenericNvidia.Contracts.Configuration;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record GenericNvidiaOptions
+[method: JsonConstructor]
+public sealed record GenericNvidiaOptions(
+    string? DeviceId = null,
+    double? CoreTemperatureWarningC = 81,
+    double? MemoryTemperatureWarningC = 85,
+    string ElectricalSource = "Automatic")
 {
-    public string? DeviceId { get; init; }
-    public double? CoreTemperatureWarningC { get; init; } = 81;
-    public double? MemoryTemperatureWarningC { get; init; } = 85;
-    public string ElectricalSource { get; init; } = "Automatic";
+    public GenericNvidiaOptions() : this(DeviceId: null) { }
 
     public void Validate()
     {

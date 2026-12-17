@@ -41,6 +41,39 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
         }
     }
 
+    internal string? ReadUuid(string deviceId)
+    {
+        if (!NvidiaPciIdentity.TryParse(deviceId, out var identity))
+        {
+            return null;
+        }
+
+        lock (_gate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (Open() is not { } api || api.Get<NvmlApi.GetUuid>("nvmlDeviceGetUUID") is not { } read || FindDevice(api, identity, out _) is not { } handle)
+            {
+                return null;
+            }
+
+            var buffer = new byte[96];
+            return NvidiaDriverStatus.Nvml(read(handle, buffer, (uint)buffer.Length)) == 0 ? ParseUuid(buffer) : null;
+        }
+    }
+
+    internal static string? ParseUuid(ReadOnlySpan<byte> buffer)
+    {
+        var end = buffer.IndexOf((byte)0);
+        if (end != 40 || !buffer.StartsWith("GPU-"u8))
+        {
+            return null;
+        }
+
+        var text = System.Text.Encoding.ASCII.GetString(buffer[4..end]);
+        return Guid.TryParseExact(text, "D", out var uuid) && uuid != Guid.Empty ? $"GPU-{uuid:D}" : null;
+    }
+
     private NvmlApi? Open()
     {
         if (_api is null && (_lastInitializationAttempt is not { } lastAttempt || clock.GetElapsedTime(lastAttempt) >= TimeSpan.FromSeconds(5)))
@@ -84,6 +117,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             }
 
             var memory = api.Get<NvmlApi.GetMemory>("nvmlDeviceGetMemoryInfo");
+
             if (memory is not null && _support.CanQuery((handle, "nvmlDeviceGetMemoryInfo", 0))
                 && _support.Nvml((handle, "nvmlDeviceGetMemoryInfo", 0), memory(handle, out var vram))
                 && vram.Total > 0)
@@ -143,6 +177,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             Seconds(HardwareThermalCounter), Seconds(HardwarePowerBrakeCounter), Seconds(SyncBoostCounter));
 
         var rollover = Field(ReplayRolloverCounter);
+
         var pcie = new NvidiaPcieDiagnostics(
             Query("nvmlDeviceGetCurrPcieLinkGeneration"),
             Query("nvmlDeviceGetMaxPcieLinkGeneration"),
@@ -162,8 +197,10 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             rollover <= uint.MaxValue ? (uint?)rollover : null);
 
         var getRange = api.Get<NvmlApi.GetPowerRange>("nvmlDeviceGetPowerManagementLimitConstraints");
+
         uint minimum = 0;
         uint maximum = 0;
+
         var haveRange = getRange is not null && _support.CanQuery((handle, "nvmlDeviceGetPowerManagementLimitConstraints", 0))
                 && _support.Nvml((handle, "nvmlDeviceGetPowerManagementLimitConstraints", 0), getRange(handle, out minimum, out maximum));
 
@@ -231,6 +268,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
     internal static nint? FindDevice(NvmlApi api, (uint Bus, uint Slot, uint DeviceId, uint SubsystemId) identity, out NvmlApi.PciInfo selectedPci)
     {
         selectedPci = default;
+
         var getCount = api.Get<NvmlApi.GetCount>("nvmlDeviceGetCount_v2");
         var getHandle = api.Get<NvmlApi.GetHandle>("nvmlDeviceGetHandleByIndex_v2");
         var getPci = api.Get<NvmlApi.GetPciInfo>("nvmlDeviceGetPciInfo_v3");

@@ -229,6 +229,31 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
         source.Reset();
     }
 
+    public (NvidiaDevice Device, string? Uuid)[] GetInventory(CancellationToken token)
+    {
+        lock (_lock)
+        {
+            var devices = GetDevices();
+            var inventory = new List<(NvidiaDevice, string?)>(devices.Length);
+
+            foreach (var device in devices)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    inventory.Add((device, source.ReadUuid(device.Id)));
+                }
+                catch (NvidiaSessionLostException)
+                {
+                    InvalidateSession(device.Id);
+                    return [.. devices.Select(item => (item, (string?)null))];
+                }
+            }
+
+            return [.. inventory];
+        }
+    }
+
     public NvidiaDevice[] GetDevices(bool refresh = false)
     {
         lock (_lock)
@@ -238,6 +263,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
             try
             {
                 Discover(refresh);
+
                 return [.. _devices];
             }
             catch (NvidiaSessionLostException)
@@ -253,6 +279,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
                 _discoveredAt = DateTimeOffset.MinValue;
 
                 source.Reset();
+
                 throw;
             }
         }
@@ -271,6 +298,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
         }
 
         _devices = source.Discover();
+
         if (_latestGpu is { } gpu && !_devices.Contains(gpu.Device))
         {
             _latestGpu = null;
@@ -295,7 +323,6 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
             }
 
             _disposed = true;
-
             _devices = [];
 
             source.Dispose();

@@ -59,10 +59,16 @@ internal sealed class NvmlApi : IDisposable
     private delegate int Initialize();
 
     [StructLayout(LayoutKind.Sequential)]
-    internal struct Utilization { public uint Gpu, Memory; }
+    internal struct Utilization
+    {
+        public uint Gpu, Memory;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
-    internal struct Memory { public ulong Total, Free, Used; }
+    internal struct Memory
+    {
+        public ulong Total, Free, Used;
+    }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int GetUtilization(nint device, out Utilization value);
@@ -78,6 +84,9 @@ internal sealed class NvmlApi : IDisposable
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int GetPciInfo(nint device, out PciInfo pci);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int GetUuid(nint device, [Out] byte[] value, uint length);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate int GetUInt(nint device, out uint value);
@@ -121,7 +130,8 @@ internal sealed class NvmlApi : IDisposable
                 var id = System.Text.Encoding.ASCII.GetString(address[..end]);
 
                 // PawnIO addresses PCI segment zero only. Check all address fields against NVML
-                if (Bus > 255 || Device > 31 || id.Length < 2 || id[^1] is < '0' or > '7' || !id.Equals($"00000000:{Bus:X2}:{Device:X2}.{id[^1]}", StringComparison.OrdinalIgnoreCase))
+                if (Bus > 255 || Device > 31 || id.Length < 2 || id[^1] is < '0' or > '7' ||
+                    !id.Equals($"00000000:{Bus:X2}:{Device:X2}.{id[^1]}", StringComparison.OrdinalIgnoreCase))
                 {
                     return null;
                 }
@@ -142,11 +152,13 @@ internal sealed class NvmlApi : IDisposable
         public int Result;
         public ulong Value;
 
-        public readonly ulong? UnsignedValue => Result != 0 ? null : ValueType switch
-        {
-            1 or 2 => (uint)Value,
-            3 => Value,
-            _ => null
-        };
+        public readonly ulong? UnsignedValue => Result != 0
+            ? null
+            : ValueType switch
+            {
+                1 or 2 => (uint)Value,
+                3 => Value,
+                _ => null
+            };
     }
 }

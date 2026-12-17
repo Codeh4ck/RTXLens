@@ -50,8 +50,50 @@ internal static class RuntimeJson
 
     public static string Serialize(ServiceConfiguration configuration) => JsonSerializer.Serialize(configuration, Options);
 
-    public static ServiceConfiguration Deserialize(string contents) =>
-        JsonSerializer.Deserialize<ServiceConfiguration>(contents, Options) ?? throw new ArgumentException("Configuration cannot be null.");
+    public static ServiceConfiguration Deserialize(string contents)
+    {
+        using var document = JsonDocument.Parse(contents);
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException("Expected a service configuration object.");
+        }
 
-    public static ServiceConfiguration Clone(ServiceConfiguration configuration) => Deserialize(Serialize(configuration));
+        // Check before binding any fields whose shape could change in a newer release.
+        foreach (var property in document.RootElement.EnumerateObject())
+        {
+            if (!property.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetInt32(out var version)
+                || version is < 0 or > ServiceConfiguration.CurrentSchemaVersion)
+            {
+                throw new NotSupportedException("Unsupported service configuration schema version.");
+            }
+        }
+
+        return document.Deserialize<ServiceConfiguration>(Options)!;
+    }
+
+    public static ServiceConfiguration Upgrade(ServiceConfiguration configuration)
+    {
+        if (configuration.SchemaVersion is < 0 or > ServiceConfiguration.CurrentSchemaVersion)
+        {
+            throw new ArgumentException("Unsupported service configuration schema version.");
+        }
+
+        if (configuration.FleetManagement is null || configuration.Monitoring?.ConnectorProfiles is null
+            || configuration.Monitoring.Selections is null || configuration.Warnings is null || configuration.Widget is null
+            || configuration.Plugins is null || configuration.Plugins.Values.Any(settings => settings is null))
+        {
+            throw new ArgumentException("Invalid service configuration.");
+        }
+
+        // Legacy files have no schema version. Keep their sensor and warning target IDs intact.
+        return configuration with { SchemaVersion = ServiceConfiguration.CurrentSchemaVersion };
+    }
+
+    public static ServiceConfiguration Clone(ServiceConfiguration configuration) =>
+        JsonSerializer.Deserialize<ServiceConfiguration>(Serialize(configuration), Options)!;
 }

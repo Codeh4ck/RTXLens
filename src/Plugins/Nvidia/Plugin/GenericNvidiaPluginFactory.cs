@@ -1,3 +1,4 @@
+using RTXLens.Plugins.Asus.Contracts;
 using RTXLens.Plugins.GenericNvidia.Contracts;
 using RTXLens.Contracts.Enums;
 using RTXLens.Contracts.Sensors;
@@ -23,6 +24,14 @@ public sealed class GenericNvidiaPluginFactory(NvidiaTelemetryReader reader, INv
     public string Name => NvidiaIdentity.PluginName;
     public IWarningSource WarningSource { get; } = new GenericNvidiaWarningSource();
     public PluginCapability[] Capabilities => [PluginCapability.Telemetry, PluginCapability.Configuration, PluginCapability.Restart, PluginCapability.DeviceSelection];
+
+    public HardwareDevice[] DiscoverHardware(CancellationToken token) =>
+    [
+        .. reader.GetInventory(token).Select(item => new HardwareDevice(Id, item.Device.Id, item.Device.Name, item.Uuid, Capabilities)
+        {
+            AdditionalPlugins = item.Device.IsAstral ? [AsusIdentity.Id] : []
+        })
+    ];
 
     public PluginSettings CreateDefaultSettings() => GenericNvidiaSettings.WithOptions(new PluginSettings(), new GenericNvidiaOptions());
 

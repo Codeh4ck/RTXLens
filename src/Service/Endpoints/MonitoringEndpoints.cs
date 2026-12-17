@@ -84,6 +84,17 @@ internal static class MonitoringEndpoints
                 : Results.Text("null", "application/json");
         });
 
+        app.MapGet("/" + ServiceRoutes.HardwareInventory, (HttpContext context, HardwareInventoryService inventory, CancellationToken token) =>
+        {
+            if (!IsLocalDesktop(context))
+            {
+                return Results.StatusCode(StatusCodes.Status403Forbidden);
+            }
+
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Json(inventory.Discover(token), AppJsonContext.Default.HardwareInventory);
+        }).WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
+
         app.MapVersionEndpoint();
 
         app.MapConfigurationEndpoints();

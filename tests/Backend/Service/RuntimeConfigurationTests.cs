@@ -1,10 +1,18 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Net.WebSockets;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+using RTXLens.Core;
+using RTXLens.Core.Plugins;
 using RTXLens.Contracts.Enums;
 using RTXLens.Contracts.Sensors;
 using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Monitoring;
+using RTXLens.Hardware.Nvidia;
+using RTXLens.Plugins.GenericNvidia;
+using RTXLens.Plugins.GenericNvidia.Configuration;
 using RTXLens.Service.Configuration;
 using RTXLens.Tests.Infrastructure;
 using RTXLens.Tests.TestDoubles;
@@ -17,6 +25,8 @@ internal static class RuntimeConfigurationTests
 
     public static async Task RunAsync(TestRunner runner)
     {
+        await runner.RunAsync(UpgradesAndRecoversLegacySettingsAsync);
+        await runner.RunAsync(LegacyClientsPreserveFleetSettingsAsync);
         await runner.RunAsync(ReschedulesPollingWithoutWaitingForTheOldIntervalAsync);
         await runner.RunAsync(DisablesAndReenablesPluginsWithoutClosingTheSharedStreamAsync);
         await runner.RunAsync(ReschedulesPublicationWithoutWaitingForTheOldIntervalAsync);
@@ -34,6 +44,99 @@ internal static class RuntimeConfigurationTests
         await runner.RunAsync(DoesNotWaitForUnchangedHangingPluginsAsync);
         await runner.RunAsync(ReleasesResourcesAcrossRepeatedEnableDisableCyclesAsync);
         await runner.RunAsync(RejectsInvalidExternalSettingsWithoutStoppingThePluginAsync);
+    }
+
+    private static async Task UpgradesAndRecoversLegacySettingsAsync()
+    {
+        var directory = Directory.CreateTempSubdirectory("rtxlens-migration-");
+        var path = Path.Combine(directory.FullName, "appsettings.json");
+        const string original = """
+            {
+              "monitoring": { "streamIntervalMs": 750 },
+              "plugins": {
+                "generic-nvidia": {
+                  "enabled": false,
+                  "options": { "deviceId": "nvidia-pci/02/00/2b8510de/89e31043", "coreTemperatureWarningC": 76 }
+                }
+              }
+            }
+            """;
+        try
+        {
+            await File.WriteAllTextAsync(path, original);
+            var upgraded = await StartAsync();
+            TestAssert.Equal(ServiceConfiguration.CurrentSchemaVersion, upgraded.SchemaVersion);
+            TestAssert.Equal(new FleetManagementOptions(), upgraded.FleetManagement);
+            TestAssert.Equal(750, upgraded.Monitoring.StreamIntervalMs);
+            var options = GenericNvidiaSettings.GetOptions(upgraded.Plugins["generic-nvidia"]);
+            TestAssert.Equal("nvidia-pci/02/00/2b8510de/89e31043", options.DeviceId);
+            TestAssert.Equal<double?>(76, options.CoreTemperatureWarningC);
+            TestAssert.Equal<double?>(85, options.MemoryTemperatureWarningC);
+            TestAssert.Equal("Automatic", options.ElectricalSource);
+            TestAssert.Equal(original, await File.ReadAllTextAsync(path + ".before-migration"));
+            var saved = await File.ReadAllTextAsync(path);
+
+            await StartAsync();
+            TestAssert.Equal(saved, await File.ReadAllTextAsync(path));
+            TestAssert.Equal(original, await File.ReadAllTextAsync(path + ".before-migration"));
+
+            await File.WriteAllTextAsync(path, "{broken");
+            var recovered = await StartAsync();
+            TestAssert.Equal(750, recovered.Monitoring.StreamIntervalMs);
+            TestAssert.Equal("{broken", await File.ReadAllTextAsync(path + ".invalid"));
+            TestAssert.Equal(saved, await File.ReadAllTextAsync(path));
+
+            File.Delete(path);
+            TestAssert.Equal(saved, RuntimeJson.Serialize(await StartAsync()));
+
+            const string newer = """{"schemaVersion":999,"monitoring":"future format"}""";
+            await File.WriteAllTextAsync(path, newer);
+            try
+            {
+                await StartAsync();
+                throw new InvalidOperationException("The service accepted a newer schema.");
+            }
+            catch (NotSupportedException)
+            {
+                TestAssert.Equal(newer, await File.ReadAllTextAsync(path));
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+
+        async Task<ServiceConfiguration> StartAsync()
+        {
+            using var reader = new NvidiaTelemetryReader(new TestNvidiaHardwareSource(), TimeProvider.System);
+            var factory = new GenericNvidiaPluginFactory(reader);
+            await using var runtime = new PluginRuntimeManager([factory], new SensorStateStore([]), TimeProvider.System,
+                NullLogger<PluginRuntimeManager>.Instance);
+            using var service = new RuntimeConfigurationService(runtime, new RuntimeConfigurationFile(path),
+                new ConfigurationBuilder().Build(), NullLogger<RuntimeConfigurationService>.Instance);
+            await service.StartAsync(CancellationToken.None);
+            await service.StopAsync(CancellationToken.None);
+            return service.Current.Configuration;
+        }
+    }
+
+    private static async Task LegacyClientsPreserveFleetSettingsAsync()
+    {
+        await using var host = await MonitoringTestHost.StartWithoutPluginsAsync();
+        var original = (await host.GetConfigurationAsync()).Configuration;
+        var fleet = new FleetManagementOptions(Enabled: true, ManagerEnabled: true);
+        await host.SetConfigurationAsync(original with { FleetManagement = fleet });
+
+        var legacy = JsonNode.Parse(RuntimeJson.Serialize(original))!.AsObject();
+        legacy.Remove("schemaVersion");
+        legacy.Remove("fleetManagement");
+        legacy["monitoring"]!["streamIntervalMs"] = 500;
+        using var response = await host.Client.PutAsJsonAsync("/configuration", legacy);
+        TestAssert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var settings = (await host.GetConfigurationAsync()).Configuration;
+        TestAssert.Equal(fleet, settings.FleetManagement);
+        TestAssert.Equal(500, settings.Monitoring.StreamIntervalMs);
+        TestAssert.Equal(ServiceConfiguration.CurrentSchemaVersion, settings.SchemaVersion);
     }
 
     private static async Task ReschedulesPollingWithoutWaitingForTheOldIntervalAsync()
@@ -238,6 +341,8 @@ internal static class RuntimeConfigurationTests
         TestAssert.Equal(HttpStatusCode.InternalServerError, response.StatusCode);
         var persisted = RuntimeJson.Deserialize(await File.ReadAllTextAsync(host.ConfigurationPath));
         TestAssert.False(persisted.Plugins[PluginId].Enabled, "Failed activation must roll back persisted settings.");
+        var backup = RuntimeJson.Deserialize(await File.ReadAllTextAsync(host.ConfigurationPath + ".bak"));
+        TestAssert.False(backup.Plugins[PluginId].Enabled, "An activation failure must not replace the recovery copy.");
         var effective = await host.GetConfigurationAsync();
         TestAssert.False(effective.Configuration.Plugins[PluginId].Enabled, "Failed activation must retain effective settings.");
         TestAssert.True(effective.LastError?.Contains("were restored") == true, "The rollback outcome must remain visible.");

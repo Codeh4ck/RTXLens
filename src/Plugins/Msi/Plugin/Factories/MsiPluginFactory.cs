@@ -22,13 +22,24 @@ public sealed class MsiPluginFactory(TimeProvider clock, ILoggerFactory loggerFa
     public PluginCapability[] Capabilities => [PluginCapability.Telemetry, PluginCapability.Configuration, PluginCapability.Restart, PluginCapability.DeviceSelection];
     public PluginSettings CreateDefaultSettings() => MsiSettings.WithOptions(new PluginSettings(), new MsiOptions());
     public void ValidateSettings(PluginSettings settings) => MsiSettings.GetOptions(settings);
+
     public ISensorPlugin Create(PluginSettings settings) => new MsiPlugin(settings, clock,
         new MsiPsuReader(loggerFactory.CreateLogger<MsiPsuReader>()), loggerFactory.CreateLogger<MsiPlugin>());
+
     public JsonElement ReadBootstrapOptions(IConfigurationSection section) => JsonSerializer.SerializeToElement(
         section.Get<MsiOptions>(binding => binding.ErrorOnUnknownConfiguration = true) ?? new MsiOptions(), MsiJsonContext.Default.MsiOptions);
 
     private readonly Mapping.MsiConnectorSelection _connector = new(MsiPlugin.PluginId);
+
     public int? Priority(SensorMetric metric) => metric == SensorMetric.Current ? 30 : null;
+
+    public HardwareDevice[] DiscoverHardware(CancellationToken token) =>
+    [
+        .. MsiPsuReader.Inventory(token).Select(item => new HardwareDevice(Id, item.Device.DeviceId, item.Device.Name, item.HardwareId, Capabilities)
+        {
+            Connectors = Hardware.PinProfiles!.Connectors
+        })
+    ];
 
     public bool? HardwarePresent(PluginSettings settings)
     {

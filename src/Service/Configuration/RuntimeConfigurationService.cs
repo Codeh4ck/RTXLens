@@ -1,3 +1,4 @@
+using System.Text.Json;
 using RTXLens.Core.Configuration;
 using RTXLens.Core.Diagnostics;
 using RTXLens.Contracts.Configuration;
@@ -7,10 +8,13 @@ using RTXLens.Core.Utilities;
 
 namespace RTXLens.Service.Configuration;
 
-public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, RuntimeConfigurationFile file,
-    IConfiguration bootstrap, ILogger<RuntimeConfigurationService> logger) : BackgroundService, IRuntimeConfiguration
+public sealed class RuntimeConfigurationService(
+    PluginRuntimeManager runtime,
+    RuntimeConfigurationFile file,
+    IConfiguration bootstrap,
+    ILogger<RuntimeConfigurationService> logger) : BackgroundService, IRuntimeConfiguration
 {
-    private readonly SemaphoreSlim _gate = new(1);
+    private readonly SemaphoreSlim _semaphoreSlim = new(1);
     private readonly AsyncSignal _reload = new();
     private ConfigurationSnapshot _current = new(0, new ServiceConfiguration());
     private FileSystemWatcher? _watcher;
@@ -26,19 +30,33 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
         Directory.CreateDirectory(directory);
 
         ServiceConfiguration configuration;
-        var persistDefaults = false;
+        bool persistDefaults;
 
-        if (File.Exists(file.Path))
+        var backup = file.Path + ".bak";
+        if (File.Exists(file.Path) || File.Exists(backup))
         {
-            _observedContents = await ReadContentsAsync(cancellationToken);
-
-            var original = RuntimeJson.Deserialize(_observedContents);
-            configuration = runtime.MigrateConfiguration(original);
-            persistDefaults |= RuntimeJson.Serialize(original) != RuntimeJson.Serialize(configuration);
-
-            foreach (var (id, settings) in runtime.CreateDefaults().Plugins)
+            try
             {
-                persistDefaults |= configuration.Plugins.TryAdd(id, settings);
+                _observedContents = await ReadContentsAsync(cancellationToken);
+                configuration = LoadConfiguration(_observedContents, out persistDefaults);
+
+                if (persistDefaults)
+                {
+                    SettingsProfileStore.WriteAtomically(file.Path + ".before-migration", _observedContents);
+                }
+            }
+            catch (Exception error) when (File.Exists(backup) && error is FileNotFoundException or JsonException or ArgumentException or InvalidDataException)
+            {
+                configuration = LoadConfiguration(await File.ReadAllTextAsync(backup, cancellationToken), out _);
+                if (_observedContents is not null)
+                {
+                    SettingsProfileStore.WriteAtomically(file.Path + ".invalid", _observedContents);
+                }
+
+                persistDefaults = true;
+
+                logger.LogActivity(LogLevel.Warning, "configuration.recovered", "Configuration",
+                    "Restoring the last valid service configuration from backup.", exception: error);
             }
         }
         else
@@ -49,22 +67,10 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
                 Warnings = RuntimeJson.ReadWarningOptions(bootstrap.GetSection("Warnings"))
             };
 
+            configuration = PrepareStartup(RuntimeJson.Upgrade(configuration));
             persistDefaults = true;
         }
 
-        var upgraded = runtime.WarningRegistry.Migrate(configuration);
-
-        persistDefaults |= RuntimeJson.Serialize(upgraded) != RuntimeJson.Serialize(configuration);
-        configuration = upgraded;
-
-        if (configuration.Monitoring.ConnectorProfiles.Version == 0)
-        {
-            configuration.Monitoring.Selections.Clear();
-            configuration.Monitoring.ConnectorProfiles = runtime.ConnectorProfiles.CreateDefaults();
-            persistDefaults = true;
-        }
-
-        runtime.Validate(configuration);
         if (persistDefaults)
         {
             _observedContents = RuntimeJson.Serialize(configuration);
@@ -72,6 +78,7 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
         }
 
         runtime.Start(configuration);
+        SaveBackup(configuration);
 
         Volatile.Write(ref _current, new ConfigurationSnapshot(1, configuration, Version: CreateVersion(1)));
 
@@ -94,10 +101,55 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
         await base.StartAsync(cancellationToken);
     }
 
+    private ServiceConfiguration LoadConfiguration(string contents, out bool migrated)
+    {
+        var original = RuntimeJson.Deserialize(contents);
+        var before = RuntimeJson.Serialize(original);
+        var configuration = runtime.MigrateConfiguration(RuntimeJson.Upgrade(original));
+
+        foreach (var (id, settings) in runtime.CreateDefaults().Plugins)
+        {
+            configuration.Plugins.TryAdd(id, settings);
+        }
+
+        configuration = PrepareStartup(configuration);
+        migrated = before != RuntimeJson.Serialize(configuration);
+
+        return configuration;
+    }
+
+    private ServiceConfiguration PrepareStartup(ServiceConfiguration configuration)
+    {
+        configuration = runtime.WarningRegistry.Migrate(configuration);
+
+        if (configuration.Monitoring.ConnectorProfiles.Version == 0)
+        {
+            configuration.Monitoring.Selections.Clear();
+            configuration.Monitoring.ConnectorProfiles = runtime.ConnectorProfiles.CreateDefaults();
+        }
+
+        runtime.Validate(configuration);
+        return configuration;
+    }
+
+    private void SaveBackup(ServiceConfiguration configuration)
+    {
+        try
+        {
+            SettingsProfileStore.WriteAtomically(file.Path + ".bak", RuntimeJson.Serialize(configuration));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            logger.LogActivity(LogLevel.Warning, "configuration.backup-failed", "Configuration",
+                "Could not back up the active service configuration.", exception: error);
+        }
+    }
+
     public async Task<ConfigurationSnapshot> UpdateAsync(Func<ServiceConfiguration, ServiceConfiguration> update,
         CancellationToken cancellationToken, string? expectedVersion = null)
     {
-        await _gate.WaitAsync(cancellationToken);
+        await _semaphoreSlim.WaitAsync(cancellationToken);
+
         try
         {
             var previous = Current;
@@ -106,7 +158,14 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
                 throw new ConfigurationConflictException();
             }
 
-            var candidate = runtime.WarningRegistry.Migrate(RuntimeJson.Clone(update(RuntimeJson.Clone(previous.Configuration))));
+            var updated = RuntimeJson.Clone(update(RuntimeJson.Clone(previous.Configuration)));
+            if (updated.SchemaVersion == 0)
+            {
+                updated = updated with { FleetManagement = previous.Configuration.FleetManagement };
+            }
+
+            var candidate = runtime.WarningRegistry.Migrate(RuntimeJson.Upgrade(updated));
+
             await CommitAsync(candidate, null, cancellationToken);
             return Current;
         }
@@ -117,7 +176,7 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
         }
         finally
         {
-            _gate.Release();
+            _semaphoreSlim.Release();
         }
     }
 
@@ -127,38 +186,42 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                // Polling also recovers missed notifications and atomic file replacements.
                 await _reload.WaitAsync(1000, stoppingToken);
                 await ReloadAsync(stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // Normal host shutdown.
         }
     }
 
     private async Task ReloadAsync(CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken);
+        await _semaphoreSlim.WaitAsync(cancellationToken);
+
         var previous = Current;
         string? contents = null;
+
         try
         {
             contents = await ReadContentsAsync(cancellationToken);
+
             if (contents == _observedContents)
             {
                 return;
             }
+
             _observedContents = contents;
-            var candidate = runtime.WarningRegistry.Migrate(runtime.MigrateConfiguration(RuntimeJson.Deserialize(contents)));
-            await CommitAsync(candidate, contents, cancellationToken);
+
+            var original = RuntimeJson.Deserialize(contents);
+            var candidate = runtime.WarningRegistry.Migrate(runtime.MigrateConfiguration(RuntimeJson.Upgrade(original)));
+
+            await CommitAsync(candidate, contents, cancellationToken, original.SchemaVersion != candidate.SchemaVersion);
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             if (contents is null)
             {
-                // The file may reappear with the same contents after a transient read failure.
                 _observedContents = null;
             }
             if (ReferenceEquals(Current, previous) && Current.LastError != exception.Message)
@@ -166,16 +229,17 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
                 logger.LogActivity(LogLevel.Warning, "configuration.reload-rejected", "Configuration",
                     "Settings from disk were rejected. The service retained the last valid configuration.",
                     eventViewer: true, exception: exception);
+
                 Publish(Current with { LastError = exception.Message });
             }
         }
         finally
         {
-            _gate.Release();
+            _semaphoreSlim.Release();
         }
     }
 
-    private async Task CommitAsync(ServiceConfiguration candidate, string? fileContents, CancellationToken cancellationToken)
+    private async Task CommitAsync(ServiceConfiguration candidate, string? fileContents, CancellationToken cancellationToken, bool migrate = false)
     {
         var previous = Current;
         if (candidate.Monitoring.ConnectorProfiles.Version == 0)
@@ -184,12 +248,20 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
         }
 
         runtime.Validate(candidate);
-        var fromDisk = fileContents is not null;
-        var contents = fileContents ?? RuntimeJson.Serialize(candidate);
-        if (!fromDisk)
+
+        if (migrate)
         {
+            SettingsProfileStore.WriteAtomically(file.Path + ".before-migration", fileContents!);
+        }
+
+        var contents = fileContents;
+        if (contents is null || migrate)
+        {
+            contents = RuntimeJson.Serialize(candidate);
             await SaveUpdateAsync(contents, cancellationToken);
         }
+
+        var fromDisk = fileContents is not null;
 
         // After persisting an API update, finish applying even if the caller disconnects.
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(fromDisk ? cancellationToken : CancellationToken.None);
@@ -208,6 +280,7 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
             {
                 var restored = RuntimeJson.Serialize(previous.Configuration);
                 await PersistAsync(restored, CancellationToken.None);
+
                 _observedContents = restored;
             }, async () =>
             {
@@ -232,22 +305,21 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
 
         _observedContents = contents;
 
+        SaveBackup(candidate);
         Publish(new ConfigurationSnapshot(revision, candidate, Version: CreateVersion(revision)));
 
         logger.LogActivity(LogLevel.Information, fromDisk ? "configuration.reloaded" : "configuration.applied",
             "Configuration", fromDisk ? "Service settings reloaded from disk." : "Service settings applied.", $"Revision {revision}.");
     }
 
-    internal static async Task<AggregateException?> RecoverAsync(Exception applyError, long revision,
-        Func<Task> restoreFile, Func<Task> restoreRuntime)
+    internal static async Task<AggregateException?> RecoverAsync(Exception applyError, long revision, Func<Task> restoreFile, Func<Task> restoreRuntime)
     {
         List<Exception> errors = [applyError];
 
         var disk = await Restore("Disk", restoreFile);
         var hardware = await Restore("Runtime", restoreRuntime);
 
-        return errors.Count == 1 ? null : new AggregateException(
-            $"Applying revision {revision} failed: {applyError.Message}. {disk}. {hardware}.", errors);
+        return errors.Count == 1 ? null : new AggregateException($"Applying revision {revision} failed: {applyError.Message}. {disk}. {hardware}.", errors);
 
         async Task<string> Restore(string target, Func<Task> operation)
         {
@@ -381,6 +453,6 @@ public sealed class RuntimeConfigurationService(PluginRuntimeManager runtime, Ru
     {
         _watcher?.Dispose();
         base.Dispose();
-        _gate.Dispose();
+        _semaphoreSlim.Dispose();
     }
 }

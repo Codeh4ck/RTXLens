@@ -4,6 +4,7 @@ using System.IO.Ports;
 using System.Text;
 using System.Security.Cryptography;
 using RTXLens.Core.Configuration;
+// ReSharper disable InconsistentNaming
 
 namespace RTXLens.Plugins.WireView.Device;
 
@@ -53,7 +54,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
     }
 
     private readonly object _portGate = new();
-    private readonly ILogger<WireViewPlugin> logger;
+    private readonly ILogger<WireViewPlugin> _logger;
     private readonly Func<List<string>> _discover;
     private readonly Func<string, IWireViewPort> _createPort;
 
@@ -61,15 +62,11 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
     public WireViewProReader(ILogger<WireViewPlugin> logger)
         : this(logger, Stm32PortFinder.FindMatchingComPorts, name =>
-            new SharedSerialPort(name, Baud, Parity.None, 8, StopBits.One)
-            {
-                ReadTimeout = ReadTimeoutMs,
-                WriteTimeout = ReadTimeoutMs
-            }) { }
+            new SharedSerialPort(name, Baud, Parity.None, 8, StopBits.One) { ReadTimeout = ReadTimeoutMs, WriteTimeout = ReadTimeoutMs }) { }
 
     internal WireViewProReader(ILogger<WireViewPlugin> logger, Func<List<string>> discover, Func<string, IWireViewPort> createPort)
     {
-        this.logger = logger;
+        _logger = logger;
         _discover = discover;
         _createPort = createPort;
     }
@@ -78,6 +75,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
     private byte _firmwareVersion;
     private DeviceProduct _product;
     private int _sensorSize;
+
     private bool UsesProProtocol => _product is DeviceProduct.ProII or DeviceProduct.ProIINoctua;
     public string PortName { get; private set; } = string.Empty;
 
@@ -156,7 +154,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         }
         catch (Exception ex)
         {
-            logger.LogDebug(ex, "Error probing or reading WireView on {Port}", portName);
+            _logger.LogDebug(ex, "Error probing or reading WireView on {Port}", portName);
         }
 
         DisposePort();
@@ -170,7 +168,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         {
             if (!port.Open())
             {
-                logger.LogDebug("Could not open WireView candidate {Port}", PortName);
+                _logger.LogDebug("Could not open WireView candidate {Port}", PortName);
                 return null;
             }
 
@@ -186,7 +184,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
             if (buffer is null)
             {
-                logger.LogDebug("Incomplete WireView sensor response on {Port}", PortName);
+                _logger.LogDebug("Incomplete WireView sensor response on {Port}", PortName);
                 return null;
             }
 
@@ -211,10 +209,11 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             return port.BytesToRead == 0 ? frame : null;
         }
 
-        // Phanteks firmware can send either the compact or fan-field layout.
-        // Measure the first complete reply before selecting the offsets for later polls.
+        // Phanteks firmware can send either the compact or fan-field layout
+        // Measure the first complete reply before selecting the offsets for later polls
         var buffer = new byte[FanSensorSize + 1];
         var length = ReadInto(port, buffer, 0);
+
         if (length is not (CompactSensorSize or FanSensorSize))
         {
             return null;
@@ -228,13 +227,13 @@ public sealed class WireViewProReader : IWireViewDeviceReader
     {
         if (_port is null)
         {
-            logger.LogWarning("Cannot clear faults - no port available");
+            _logger.LogWarning("Cannot clear faults - no port available");
             return false;
         }
 
         if (!Monitor.TryEnter(_portGate, LockTimeoutMs))
         {
-            logger.LogWarning("Could not acquire port lock on {Port}, skipping fault clear", PortName);
+            _logger.LogWarning("Could not acquire port lock on {Port}, skipping fault clear", PortName);
             return false;
         }
 
@@ -265,7 +264,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Failed to clear faults on {Port}", PortName);
+            _logger.LogWarning(ex, "Failed to clear faults on {Port}", PortName);
             return false;
         }
         finally
@@ -378,13 +377,17 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             return null;
         }
 
+        var uid = ReadUid(port);
+        return uid is null ? null : Convert.ToHexString(SHA256.HashData([_firmwareVersion, .. uid, .. payload.AsSpan(2)]));
+    }
+
+    private static byte[]? ReadUid(IWireViewPort port)
+    {
         port.DiscardInBuffer();
         port.Write([CmdReadUid], 0, 1);
 
         var uid = ReadExact(port, 12);
-
-        return uid is null || uid.All(value => value == 0) || uid.All(value => value == byte.MaxValue)
-            ? null : Convert.ToHexString(SHA256.HashData([_firmwareVersion, .. uid, .. payload.AsSpan(2)]));
+        return uid is null || uid.All(value => value == 0) || uid.All(value => value == byte.MaxValue) ? null : uid;
     }
 
     internal static byte[] WriteAndVerifyConfig(byte[] desired, Action<byte[]> send, Func<byte[]?> read, Action<int> delay)
@@ -395,6 +398,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         }
 
         ReadBack(desired, read, delay);
+
         send(NvmFrame(NvmStore));
         delay(250);
 
@@ -437,9 +441,60 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         throw new IOException("WireView did not return the expected settings. Refresh before trying again.");
     }
 
+    internal (string Port, string Model, string? HardwareId, bool SupportsSettings)[] DiscoverDevices(CancellationToken token)
+    {
+        var devices = new List<(string, string, string?, bool)>();
+
+        foreach (var name in _discover())
+        {
+            token.ThrowIfCancellationRequested();
+
+            try
+            {
+                using var port = _createPort(name);
+                if (!port.Open() || Identify(port) is not { } identity)
+                {
+                    continue;
+                }
+
+                var uid = ReadUid(port);
+                var id = uid is null ? null : $"wireview/{Convert.ToHexString(SHA256.HashData(uid))}";
+
+                devices.Add((name.ToLowerInvariant(), identity.Model, id, identity.Product != DeviceProduct.Phanteks));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or TimeoutException)
+            {
+                _logger.LogDebug(error, "Could not identify WireView on {Port}", name);
+            }
+        }
+
+        return [.. devices];
+    }
+
     private bool Handshake(IWireViewPort port)
     {
         _handshakeComplete = false;
+        if (Identify(port) is not { } identity)
+        {
+            return false;
+        }
+
+        if (identity.Product != _product)
+        {
+            _product = identity.Product;
+            _sensorSize = 0;
+        }
+
+        _firmwareVersion = identity.Firmware;
+
+        _logger.LogInformation("Identified {Model} on {Port}, firmware {FirmwareVersion}", identity.Model, port.PortName, identity.Firmware);
+        _handshakeComplete = true;
+
+        return true;
+    }
+
+    private (DeviceProduct Product, string Model, byte Firmware)? Identify(IWireViewPort port)
+    {
         port.DiscardInBuffer();
         string? welcome;
 
@@ -456,8 +511,8 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
         if (welcome is null)
         {
-            logger.LogDebug("No recognized WireView welcome response on {Port}", port.PortName);
-            return false;
+            _logger.LogDebug("No recognized WireView welcome response on {Port}", port.PortName);
+            return null;
         }
 
         port.DiscardInBuffer();
@@ -466,8 +521,8 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         var vendorData = ReadExact(port, 3);
         if (vendorData is null)
         {
-            logger.LogDebug("Incomplete WireView vendor response on {Port}", port.PortName);
-            return false;
+            _logger.LogDebug("Incomplete WireView vendor response on {Port}", port.PortName);
+            return null;
         }
 
         var product = vendorData[0] == 0xEF ? (DeviceProduct)vendorData[1] : DeviceProduct.Unknown;
@@ -481,22 +536,12 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
         if (model is null)
         {
-            logger.LogDebug("Unsupported WireView device on {Port}: vendor {VendorId:X2}, product {ProductId:X2}",
+            _logger.LogDebug("Unsupported WireView device on {Port}: vendor {VendorId:X2}, product {ProductId:X2}",
                 port.PortName, vendorData[0], vendorData[1]);
-            return false;
+            return null;
         }
 
-        if (product != _product)
-        {
-            _product = product;
-            _sensorSize = 0;
-        }
-
-        _firmwareVersion = vendorData[2];
-        logger.LogInformation("Identified {Model} on {Port}, firmware {FirmwareVersion}", model, port.PortName, vendorData[2]);
-        _handshakeComplete = true;
-
-        return true;
+        return (product, model, vendorData[2]);
     }
 
     private static string? ReadWelcome(IWireViewPort port)
@@ -659,14 +704,14 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             var ports = _discover();
             if (ports.Count == 0)
             {
-                logger.LogDebug("No matching WireView COM ports found");
+                _logger.LogDebug("No matching WireView COM ports found");
             }
 
             return ports;
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Failed to enumerate COM ports");
+            _logger.LogWarning(ex, "Failed to enumerate COM ports");
             return [];
         }
     }

@@ -4,6 +4,7 @@ public static class ServiceRoutes
 {
     public const string Version = "version";
     public const string Health = "health";
+    public const string HardwareInventory = "hardware/inventory";
     public const string Plugins = "plugins";
     public const string Configuration = "configuration";
     public const string SettingsProfiles = "settings-profiles";

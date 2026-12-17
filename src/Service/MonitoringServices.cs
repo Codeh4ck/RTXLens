@@ -29,6 +29,7 @@ public static class MonitoringServices
         services.AddKeyedSingleton<SensorStreamHub>(Contracts.Monitoring.ServiceRoutes.WarningStream);
         services.AddSingleton<PluginRuntimeManager>();
         services.AddSingleton<HardwareCatalog>();
+        services.AddSingleton<HardwareInventoryService>();
         services.AddSingleton<ActivityLoggerProvider>();
         services.AddSingleton<ILoggerProvider>(provider => provider.GetRequiredService<ActivityLoggerProvider>());
         services.AddLogging(logging => logging.AddFilter<ActivityLoggerProvider>(null, LogLevel.Information));
