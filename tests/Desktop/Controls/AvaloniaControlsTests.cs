@@ -34,6 +34,7 @@ internal static class AvaloniaControlsTests
         runner.Run(() => AvaloniaDashboardTests.OpensWarningHistory(screenshotDirectory));
 #if TELEMETRY_DEBUG
         runner.Run(AvaloniaDashboardTests.SimulationUsesSavedMsiConnectorProfile);
+        runner.Run(AvaloniaDashboardTests.MultiGpuWarningDevicesFollowTheWorkstation);
 #endif
         if (warningsOnly) { runner.PrintSummary(); return runner.FailedCount == 0 ? 0 : 1; }
         runner.Run(() => RunPreviewChecks(screenshotDirectory));
@@ -44,6 +45,7 @@ internal static class AvaloniaControlsTests
         runner.Run(EditableListVirtualizesRows);
         Application.Current!.RequestedThemeVariant = ThemeVariant.Dark;
         runner.Run(AvaloniaDashboardTests.UpdatesRealHardwareViewsFromFixtureFrames);
+        runner.Run(() => AvaloniaDashboardTests.WarningButtonsSelectTheAffectedWireView(screenshotDirectory));
         runner.Run(AvaloniaDashboardTests.WarningBannerKeepsDangerColors);
 #if TELEMETRY_DEBUG
         runner.Run(AvaloniaDashboardTests.SimulationCanEditWireViewAndReturnsToLiveOnClose);

@@ -39,7 +39,7 @@ internal sealed partial class PerformanceComparisonWindow
             var difference = CreateChart();
             var readout = Caption("Move the pointer over a chart to compare values.");
             var showDifference = new CheckBox { Content = "Show difference", IsChecked = selection.Difference,
-                HorizontalAlignment = HorizontalAlignment.Right, IsVisible = selection.Paired && selection.Choice.Metric.CanSubtract };
+                HorizontalAlignment = HorizontalAlignment.Right, IsVisible = selection is { Paired: true, Choice.Metric.CanSubtract: true } };
             var card = new PlotCard(selection, overlay, difference, readout);
             difference.IsVisible = showDifference.IsVisible && selection.Difference;
             showDifference.IsCheckedChanged += (_, _) =>
@@ -288,7 +288,7 @@ internal sealed partial class PerformanceComparisonWindow
         };
         card.Overlay.Series = lines;
 
-        if (plot.Input.Difference && plot.Input.Baseline is { } a && plot.Input.Comparison is { } b)
+        if (plot.Input is { Difference: true, Baseline: { } a, Comparison: { } b })
         {
             var unit = trace.Unit;
             card.Difference.YAxis = Axis(plot.Difference, "Difference", value => FormatDelta(value, unit), includeZero: true);

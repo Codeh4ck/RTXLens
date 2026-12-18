@@ -51,7 +51,8 @@ public sealed record MobileAccessResponse(
     MobileAccessStatus? Status = null,
     MobilePairingInvite? Invite = null,
     string? Error = null,
-    MobileWarningActionOptions? WarningActions = null);
+    MobileWarningActionOptions? WarningActions = null,
+    bool? SimulationPushQueued = null);
 
 public sealed record MobileAccessStatus(
     bool Enabled,

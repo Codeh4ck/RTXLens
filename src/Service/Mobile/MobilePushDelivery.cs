@@ -12,10 +12,12 @@ internal sealed record MobilePushAlert(string Title, Guid? IncidentId = null, st
 internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushProvider provider, TimeProvider clock, ILogger<MobilePushDelivery> logger, HardwareCatalog? hardware = null) : BackgroundService
 {
     private static readonly TimeSpan AlertLifetime = TimeSpan.FromMinutes(5);
+
     private readonly Channel<RecipientQueue> _newRecipients = Bounded<RecipientQueue>(MobilePairing.DeviceLimit);
     private readonly Dictionary<Guid, RecipientQueue> _recipients = new();
     private readonly Channel<PendingReceipt> _receipts = Bounded<PendingReceipt>(256);
-    private readonly Lock _gate = new();
+    private readonly Lock _lock = new();
+
     private string? _instanceId;
     private long _sequence;
     private DateTimeOffset _nextTest;
@@ -23,7 +25,7 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
 
     public void Observe(WarningSnapshot snapshot)
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (_instanceId != snapshot.InstanceId)
             {
@@ -54,14 +56,14 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
         }
     }
 
-    public void SendSimulation(string title) => Enqueue(new MobilePushAlert("Simulation · " + title, PrivateTitle: "RTX Lens simulation"), pairing.GetPushTargets());
+    public bool SendSimulation(string title) => Enqueue(new MobilePushAlert("Simulation · " + title, PrivateTitle: "RTX Lens simulation"), pairing.GetPushTargets());
 
     public void SendSafeguard(Guid id, int connector, DateTimeOffset startedAt) =>
         Enqueue(new MobilePushAlert($"Safeguard+ triggered on connector {connector}", id, "safeguard", MobileWarningCategory.Safeguard), pairing.GetPushTargets(), startedAt);
 
     public bool SendTest(Guid id)
     {
-        lock (_gate)
+        lock (_lock)
         {
             var now = clock.GetUtcNow();
             if (now < _nextTest || !Enqueue(new MobilePushAlert("RTX Lens test notification"), pairing.GetPushTargets(id)))
@@ -76,8 +78,9 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
 
     protected override Task ExecuteAsync(CancellationToken stoppingToken) =>
         Task.WhenAll(
-            Parallel.ForEachAsync(_newRecipients.Reader.ReadAllAsync(stoppingToken), new ParallelOptions { MaxDegreeOfParallelism = MobilePairing.DeviceLimit, CancellationToken = stoppingToken },
-            DeliverToRecipientAsync),
+            Parallel.ForEachAsync(_newRecipients.Reader.ReadAllAsync(stoppingToken),
+                new ParallelOptions { MaxDegreeOfParallelism = MobilePairing.DeviceLimit, CancellationToken = stoppingToken },
+                DeliverToRecipientAsync),
             CheckReceiptsAsync(stoppingToken));
 
     private bool Enqueue(MobilePushAlert alert, MobilePushTarget[] targets, DateTimeOffset? startedAt = null)
@@ -96,7 +99,7 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
         var queued = 0;
         var missed = 0;
 
-        lock (_gate)
+        lock (_lock)
         {
             foreach (var target in targets)
             {
@@ -128,7 +131,8 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
         }
         if (missed > 0)
         {
-            logger.LogActivity(LogLevel.Warning, "mobile.push-queue-full", "Mobile access", "The mobile notification queue is full.", $"Skipped recipients: {missed}.");
+            logger.LogActivity(LogLevel.Warning, "mobile.push-queue-full", "Mobile access", "The mobile notification queue is full.",
+                $"Skipped recipients: {missed}.");
         }
         return queued > 0;
     }
@@ -149,7 +153,7 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
         }
         finally
         {
-            lock (_gate)
+            lock (_lock)
             {
                 _recipients.Remove(recipient.Id);
                 recipient.Alerts.Writer.TryComplete();
@@ -194,7 +198,7 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
 
     private void QueueReceipt(PendingReceipt receipt)
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (!_receipts.Writer.TryWrite(receipt))
             {

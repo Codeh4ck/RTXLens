@@ -145,12 +145,21 @@ public sealed class MonitoringApiClient(HttpClient http) : IMonitoringApi
     public async Task<ConfigurationSnapshot> GetConfigurationAsync(CancellationToken token) =>
         NormalizeConfiguration(await GetAsync(ServiceRoutes.Configuration, ClientJsonContext.Default.ConfigurationSnapshot, token));
 
-    public Task<DeviceConfig> GetWireViewConfigurationAsync(CancellationToken token) =>
-        GetAsync(WireViewIdentity.Route + WireViewIdentity.DeviceConfigPath, ClientJsonContext.Default.DeviceConfig, token);
-
-    public async Task<DeviceConfig> ApplyWireViewConfigurationAsync(DeviceConfig changes, CancellationToken token)
+    private static string WireViewDevicePath(string deviceId)
     {
-        using var response = await http.PutAsJsonAsync(WireViewIdentity.Route + WireViewIdentity.DeviceConfigPath, changes,
+        ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);
+
+        return deviceId is "." or ".."
+            ? throw new ArgumentException("Invalid WireView device.", nameof(deviceId))
+            : $"{WireViewIdentity.Route}/devices/{Uri.EscapeDataString(deviceId)}";
+    }
+
+    public Task<DeviceConfig> GetWireViewConfigurationAsync(string deviceId, CancellationToken token) =>
+        GetAsync(WireViewDevicePath(deviceId) + WireViewIdentity.DeviceConfigPath, ClientJsonContext.Default.DeviceConfig, token);
+
+    public async Task<DeviceConfig> ApplyWireViewConfigurationAsync(string deviceId, DeviceConfig changes, CancellationToken token)
+    {
+        using var response = await http.PutAsJsonAsync(WireViewDevicePath(deviceId) + WireViewIdentity.DeviceConfigPath, changes,
             ClientJsonContext.Default.DeviceConfig, token);
 
         await EnsureSuccessAsync(response, token);
@@ -207,9 +216,9 @@ public sealed class MonitoringApiClient(HttpClient http) : IMonitoringApi
         return snapshot with { Configuration = snapshot.Configuration with { Warnings = warnings } };
     }
 
-    public async Task ClearWireViewFaultsAsync(ClearFaultsRequest request, CancellationToken token)
+    public async Task ClearWireViewFaultsAsync(string deviceId, ClearFaultsRequest request, CancellationToken token)
     {
-        using var response = await http.PostAsJsonAsync(WireViewIdentity.Route + WireViewIdentity.ClearFaultsPath, request, ClientJsonContext.Default.ClearFaultsRequest, token);
+        using var response = await http.PostAsJsonAsync(WireViewDevicePath(deviceId) + WireViewIdentity.ClearFaultsPath, request, ClientJsonContext.Default.ClearFaultsRequest, token);
         await EnsureSuccessAsync(response, token);
     }
 

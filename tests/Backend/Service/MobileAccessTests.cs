@@ -42,7 +42,7 @@ internal static class MobileAccessTests
         {
             runner.Run(PublicFirewallScopeIsLimitedToTheLocalSubnet);
         }
-        await runner.RunAsync(DebugSimulationWarningsStayOffTheLocalSensorStreamAsync);
+        await runner.RunAsync(SimulationWarningsReachPairedPhonesAndStayOffTheLocalSensorStreamAsync);
         await runner.RunAsync(ReportsPortConflictAndRecoversAsync);
         await runner.RunAsync(NetworkSetupFailureKeepsTheListenerAvailableAsync);
         await runner.RunAsync(PairedPhoneReadsPersistedWarningHistoryAsync);
@@ -623,27 +623,32 @@ internal static class MobileAccessTests
         }
     }
 
-    private static async Task DebugSimulationWarningsStayOffTheLocalSensorStreamAsync()
+    private static async Task SimulationWarningsReachPairedPhonesAndStayOffTheLocalSensorStreamAsync()
     {
         await using var local = await MonitoringTestHost.StartWithTestPluginsAsync();
         var clock = TimeProvider.System;
         var pairing = new MobilePairing(new TestStore(), clock, NullLogger.Instance);
         using var providerClient = new HttpClient();
         var updater = new NoIpUpdater(providerClient, clock, NullLogger.Instance);
+        using var handler = new RecordingPushHandler();
+        using var pushClient = new HttpClient(handler);
+        using var delivery = new MobilePushDelivery(pairing, new ExpoMobilePushProvider(pushClient), clock, NullLogger<MobilePushDelivery>.Instance);
         using var service = new MobileAccessService(pairing, local.SensorHub, clock, updater, new TestNetwork(),
-            NullLogger<MobileAccessService>.Instance, IPAddress.Loopback, debugInstance: true);
+            NullLogger<MobileAccessService>.Instance, IPAddress.Loopback, push: delivery);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var cancellationToken = timeout.Token;
         var warning = new MobileSimulationWarning("Current imbalance", "Simulation from the desktop warning engine");
-        TestAssert.False(await service.PublishSimulationWarningAsync(warning, cancellationToken), "The listener is off.");
+        TestAssert.False((await service.PublishSimulationWarningAsync(warning, cancellationToken)).Success, "The listener is off.");
+        await delivery.StartAsync(cancellationToken);
         await service.StartAsync(cancellationToken);
 
         try
         {
             var settings = new MobileAccessSettings(Enabled: true, Port: GetUnusedPort());
             var status = await service.ConfigureAsync(settings, cancellationToken);
-            TestAssert.True(status.Listening, status.Error ?? "The Debug listener did not start.");
+            TestAssert.True(status.Listening, status.Error ?? "The mobile listener did not start.");
+            TestAssert.False((await service.PublishSimulationWarningAsync(warning, cancellationToken)).Success, "No phone is paired.");
 
             var invite = (await service.CreateInviteAsync(cancellationToken))!;
             var address = service.ListenerAddress!;
@@ -651,7 +656,17 @@ internal static class MobileAccessTests
             var credential = await PairAsync(client, pairing, invite, cancellationToken);
             using var localSocket = await local.ConnectSensorClientAsync(cancellationToken);
             using var remoteSocket = await ConnectAsync(address, invite.PublicKeyFingerprint, credential.Token, cancellationToken);
-            TestAssert.True(await service.PublishSimulationWarningAsync(warning, cancellationToken), "The Debug listener should accept the warning.");
+            var streamOnly = await service.PublishSimulationWarningAsync(warning, cancellationToken);
+            TestAssert.True(streamOnly is { Success: true, SimulationPushQueued: false }, "An unregistered phone should only receive the stream.");
+            const string token = "ExpoPushToken[simulation_test_phone]";
+            TestAssert.True(pairing.SetPushToken(credential.DeviceId, token), "The phone should register for push.");
+            var voltage = new MobileSimulationWarning("Low pin voltage", "P1: 10.6 V");
+            var result = await service.PublishSimulationWarningAsync(voltage, cancellationToken);
+            TestAssert.True(result is { Success: true, SimulationPushQueued: true }, "The paired phone should receive a push.");
+            using var alert = JsonDocument.Parse(await handler.Messages.Reader.ReadAsync(cancellationToken));
+            TestAssert.Equal(token, alert.RootElement.GetProperty("to").GetString());
+            TestAssert.Equal("Simulation · Low pin voltage", alert.RootElement.GetProperty("title").GetString());
+            TestAssert.False(alert.RootElement.GetRawText().Contains(voltage.Detail), "Sensor details must stay out of the push payload.");
             while (true)
             {
                 using var frame = await WebSocketMessageReader.ReadJsonAsync(remoteSocket, cancellationToken);
@@ -669,6 +684,7 @@ internal static class MobileAccessTests
         finally
         {
             await service.StopAsync(CancellationToken.None);
+            await delivery.StopAsync(CancellationToken.None);
         }
     }
 
@@ -698,8 +714,6 @@ internal static class MobileAccessTests
 
             status = await service.ConfigureAsync(settings, cancellationToken);
             TestAssert.True(status is { Listening: true, Error: null }, status.Error ?? "The listener should recover when the port is released.");
-            TestAssert.False(await service.PublishSimulationWarningAsync(new MobileSimulationWarning("Test", ""), cancellationToken),
-                "The release listener should never accept simulated warnings.");
         }
         finally
         {

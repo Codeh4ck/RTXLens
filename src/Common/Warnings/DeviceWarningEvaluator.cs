@@ -11,17 +11,18 @@ namespace RTXLens.Warnings;
 public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?> findHardware,
     Func<string, string?, bool>? includeConnector = null)
 {
-    private readonly Dictionary<(string ProfileId, string? ConnectorId), TargetState> _targets = [];
+    private readonly Dictionary<(string ProfileId, string? ConnectorId, string DeviceId), TargetState> _targets = [];
 
     public DeviceWarningEvaluation Evaluate(SensorSnapshot snapshot, ServiceConfiguration configuration, DeviceWarningProfile[] profiles,
-        SettingsProfile? automatic)
+        SettingsProfile? automatic, IReadOnlyDictionary<string, ConnectorWarningLimits>? deviceDefaults = null)
     {
         var preset = automatic?.GpuModel == "5080" ? SettingsProfile.Rtx5080 : SettingsProfile.Rtx5090;
-        return Evaluate(snapshot, configuration, profiles, ConnectorWarningLimits.From(preset), ConnectorWarningLimits.From(automatic ?? preset));
+        return Evaluate(snapshot, configuration, profiles, ConnectorWarningLimits.From(preset), ConnectorWarningLimits.From(automatic ?? preset), deviceDefaults);
     }
 
     public DeviceWarningEvaluation Evaluate(SensorSnapshot snapshot, ServiceConfiguration configuration, DeviceWarningProfile[] profiles,
-        ConnectorWarningLimits defaults, ConnectorWarningLimits automaticLimits)
+        ConnectorWarningLimits defaults, ConnectorWarningLimits automaticLimits,
+        IReadOnlyDictionary<string, ConnectorWarningLimits>? deviceDefaults = null)
     {
         var contributions = new List<ConfiguredWarning>();
         var shutdowns = new List<WarningShutdownCandidate>();
@@ -30,10 +31,10 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
         var alerts = snapshot.Alerts.Where(alert => findHardware(alert.PluginId)?.PinProfiles is not { UpdateDetectionFlags: true } support
                                                     || (alert.Kind != support.OvercurrentAlert && alert.Kind != support.ImbalanceAlert)).ToList();
 
-        var seen = new HashSet<(string ProfileId, string? ConnectorId)>();
-        var groups = snapshot.Sensors.Where(IsPinReading).ToLookup(reading => reading.Identity.PluginId);
+        var seen = new HashSet<(string ProfileId, string? ConnectorId, string DeviceId)>();
+        var groups = snapshot.AllSensors().Where(IsPinReading).ToLookup(reading => reading.Identity.PluginId);
 
-        foreach (var (profile, isConnectorDefault, includeConnectorInId) in ExpandProfiles())
+        foreach (var (profile, isConnectorDefault, includeConnectorInId, deviceId) in ExpandDevices())
         {
             if (includeConnector?.Invoke(profile.PluginId, profile.ConnectorId) == false)
             {
@@ -47,32 +48,33 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
             }
 
             var readings = groups[profile.PluginId]
-                .Where(reading => support.Connectors.Length == 0 || reading.Identity.ConnectorId == profile.ConnectorId)
+                .Where(reading => reading.Identity.DeviceId == deviceId
+                    && (support.Connectors.Length == 0 || reading.Identity.ConnectorId == profile.ConnectorId))
                 .ToArray();
 
-            var targetKey = (profile.Id, profile.ConnectorId);
+            var targetKey = (profile.Id, profile.ConnectorId, deviceId);
             var previous = _targets.GetValueOrDefault(targetKey);
             var available = snapshot.Plugins.Any(health => health.PluginId == profile.PluginId && health.State == PluginState.Ready);
             var maxAge = TimeSpan.FromMilliseconds(plugin.StaleAfterMs);
 
-            var fresh = available
+            var pins = available
                 ? readings.Where(reading => reading is { Quality: ReadingQuality.Valid, Value: { } value }
                                             && double.IsFinite(value) && value >= 0 && snapshot.Timestamp - reading.ObservedAt <= maxAge
                                             && reading.ObservedAt <= snapshot.Timestamp).ToArray()
                 : [];
 
-            var deviceIds = fresh.Select(reading => reading.Identity.DeviceId).Distinct(StringComparer.Ordinal).Take(2).ToArray();
-            var deviceId = profile.DeviceId ?? (deviceIds.Length == 1 ? deviceIds[0] : previous?.DeviceId);
-
-            if (deviceId is null || (isConnectorDefault && profiles.Any(other => other.Enabled && other.Id != profile.Id
+            if (isConnectorDefault && profiles.Any(other => other.Enabled && other.Id != profile.Id
                     && other.PluginId == profile.PluginId
                     && (other.ConnectorId is null || other.ConnectorId == profile.ConnectorId)
-                    && (other.DeviceId is null || other.DeviceId == deviceId))))
+                    && (other.DeviceId is null || other.DeviceId == deviceId)))
             {
                 continue;
             }
 
-            var limits = profile.Limits ?? (support.UseAutomaticLimits ? automaticLimits : defaults);
+            var limits = profile.Limits ?? (support.UseAutomaticLimits
+                ? deviceDefaults?.GetValueOrDefault(deviceId) ?? automaticLimits
+                : defaults);
+
             var state = previous;
 
             if (state is null || state.Profile != profile || state.DeviceId != deviceId || state.Limits != limits || state.MaxAge != maxAge)
@@ -83,11 +85,7 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
 
             seen.Add(targetKey);
 
-            var pins = profile.DeviceId is null && deviceIds.Length != 1
-                ? []
-                : fresh.Where(reading => reading.Identity.DeviceId == deviceId).ToArray();
-
-            if (support.PublishPinLimits && (profile.ConnectorId is null || pins.Length > 0))
+            if (support.PublishPinLimits && (profile.ConnectorId is null ? readings.Length > 0 || profile.DeviceId is not null : pins.Length > 0))
             {
                 var limitKey = (profile.PluginId, deviceId, profile.ConnectorId);
                 pinLimits[limitKey] = Math.Min(pinLimits.GetValueOrDefault(limitKey, double.PositiveInfinity), limits.OvercurrentAmperes);
@@ -171,6 +169,7 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
                 }
 
                 var definition = new WarningDefinition(typeId, profile.PluginId, $"{source} · {title}", icon);
+
                 var observation =
                     new WarningObservation(profile.PluginId, deviceId, typeId, complete || offending.Count > 0, offending.Count > 0, detail)
                     {
@@ -183,6 +182,15 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
                             [.. offending.Select(reading => new WarningThresholdPin(reading.Identity.Channel!.Value, reading.Value!.Value))]
                         }
                     };
+
+                if (observation.Active)
+                {
+                    state.Active.Add(kind);
+                }
+                else if (observation.Available)
+                {
+                    state.Active.Remove(kind);
+                }
 
                 contributions.Add(new(definition, observation, profile.NotificationPolicy
                                                                ?? (support.LegacyWarningIds.TryGetValue(kind, out var legacyId)
@@ -224,6 +232,7 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
             {
                 Alerts = [.. alerts],
                 Sensors = [.. snapshot.Sensors.Select(UpdateDetectionFlag)],
+                AdditionalSensors = [.. snapshot.AdditionalSensors.Select(UpdateDetectionFlag)],
                 PinWarningLimits =
                 [
                     .. pinLimits.Select(entry => new PinWarningLimit(entry.Key.PluginId, entry.Key.DeviceId, entry.Value)
@@ -233,12 +242,39 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
                 ]
             }, contributions, shutdowns);
 
+        IEnumerable<(DeviceWarningProfile Profile, bool IsConnectorDefault, bool IncludeConnectorInId, string DeviceId)> ExpandDevices()
+        {
+            foreach (var (profile, isDefault, includeConnectorId) in ExpandProfiles())
+            {
+                if (profile.DeviceId is { } selected)
+                {
+                    yield return (profile, isDefault, includeConnectorId, selected);
+                    continue;
+                }
+
+                var missing = _targets.Values
+                    .Where(target => target.Profile == profile && target.Active.Count > 0)
+                    .Select(target => target.DeviceId)
+                    .ToArray();
+
+                var devices = groups[profile.PluginId]
+                    .Select(item => item.Identity.DeviceId)
+                    .Union(missing, StringComparer.Ordinal);
+
+                foreach (var id in devices)
+                {
+                    yield return (profile, isDefault, includeConnectorId, id);
+                }
+            }
+        }
+
         IEnumerable<(DeviceWarningProfile Profile, bool IsConnectorDefault, bool IncludeConnectorInId)> ExpandProfiles()
         {
             foreach (var profile in profiles.Where(item => item.Enabled))
             {
                 var support = findHardware(profile.PluginId)?.PinProfiles;
                 var isConnectorDefault = support is { SupportsAllConnectors: true } && profile.Id == support.DefaultProfile?.Id;
+
                 if (profile.ConnectorId is null && support is { SupportsAllConnectors: true, Connectors.Length: > 0 })
                 {
                     foreach (var connector in support.Connectors)
@@ -285,6 +321,7 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
     private sealed record TargetState(DeviceWarningProfile Profile, string DeviceId, ConnectorWarningLimits Limits, TimeSpan MaxAge)
     {
         private readonly Dictionary<int, (DateTimeOffset Start, DateTimeOffset Last)> _pending = [];
+        public HashSet<string> Active { get; } = [];
 
         public bool Sustained(int key, DateTimeOffset? observedAt, int milliseconds)
         {

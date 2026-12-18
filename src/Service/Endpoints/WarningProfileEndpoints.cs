@@ -18,7 +18,13 @@ internal static class WarningProfileEndpoints
         profiles.MapGet("", (DeviceWarningProfileStore store, SettingsProfileResolver settings, IRuntimeConfiguration config, WarningPowerService power) =>
         {
             var catalog = store.Catalog(settings.Automatic, config.Current.Configuration);
-            return Results.Json(catalog with { PowerTargets = power.Targets(), HeldLimits = power.Held }, AppJsonContext.Default.DeviceWarningProfileCatalog);
+
+            return Results.Json(catalog with
+            {
+                PowerTargets = power.Targets(),
+                HeldLimits = power.Held,
+                AstralDefaultsByDevice = settings.AstralDefaultsByDevice
+            }, AppJsonContext.Default.DeviceWarningProfileCatalog);
         });
 
         profiles.MapPut("", (JsonElement profile, HttpContext context, DeviceWarningProfileStore store, WarningPowerService power,
@@ -41,12 +47,13 @@ internal static class WarningProfileEndpoints
                         throw new ArgumentException("Choose a reporting GPU and a limit inside its driver range.");
                     }
 
-                    if (draft.PluginId == Plugins.Asus.Contracts.AsusIdentity.Id && draft.DeviceId is not null && draft.DeviceId != target.Id)
+                    if (draft is { PluginId: Plugins.Asus.Contracts.AsusIdentity.Id, DeviceId: not null } && draft.DeviceId != target.Id)
                     {
                         throw new ArgumentException("An Astral warning must reduce power on the same GPU.");
                     }
                 }
             }
+
             store.Save(draft);
             return Results.NoContent();
         }).AddEndpointFilter<ApiExceptionFilter>();
@@ -110,6 +117,7 @@ internal static class WarningProfileEndpoints
     internal static bool IsLocalClient(HttpRequest request)
     {
         var host = request.Host.Host.Trim('[', ']');
+
         return !request.Headers.ContainsKey("Origin") && !request.Headers.ContainsKey("Sec-Fetch-Site")
             && (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
                 || (IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address)));

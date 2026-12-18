@@ -195,7 +195,7 @@ internal sealed class WarningSnapshotView : StackPanel
         if ((imbalanceCheck?.OutsideLimit ?? imbalanceFlag > 0) && imbalancePins.Count == 0)
         {
             var currents = rows.Select(row => (Pin: row.Key, Current: Value(row, SensorMetric.Current)))
-                .Where(p => p.Pin.HasValue && p.Current.HasValue).ToArray();
+                .Where(p => p is { Pin: not null, Current: not null }).ToArray();
             if (currents.Length >= 2)
             {
                 var low = currents.MinBy(p => p.Current);

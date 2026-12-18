@@ -1,5 +1,6 @@
 using RTXLens.Core.Plugins;
 using System.Text.Json;
+using JetBrains.Annotations;
 using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Enums;
 using RTXLens.Contracts.Sensors;
@@ -16,7 +17,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
         PropertyNameCaseInsensitive = true
     });
 
-    private readonly Lock _gate = new();
+    private readonly Lock _lock = new();
 
     private DeviceWarningProfile[]? _profiles;
     private WarningProfileTarget[] _targets = [];
@@ -25,7 +26,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
 
     public DeviceWarningProfileCatalog Catalog(SettingsProfile? automatic, ServiceConfiguration configuration)
     {
-        lock (_gate)
+        lock (_lock)
         {
             var defaults = automatic?.GpuModel == "5080" ? SettingsProfile.Rtx5080 : SettingsProfile.Rtx5090;
 
@@ -41,29 +42,33 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
                 ConnectorWarningLimits.From(automatic ?? defaults),
                 defaults.GpuModel,
                 configuration.Warnings.Defaults
-            ) { Sources = hardware.PinSources() };
+            )
+            {
+                Sources = hardware.PinSources()
+            };
         }
     }
 
     public DeviceWarningProfile[] PowerReactionProfiles()
     {
-        lock (_gate)
+        lock (_lock)
         {
             return [.. Load().Where(profile => profile is { Enabled: true, PowerReduction: not null })];
         }
     }
 
-    public void Evaluate(SensorSnapshot snapshot, Action<DeviceWarningProfile[]> evaluate)
+    public void Evaluate(SensorSnapshot snapshot, [InstantHandle] Action<DeviceWarningProfile[]> evaluate)
     {
-        lock (_gate)
+        lock (_lock)
         {
             var reporting = snapshot.Plugins
                 .Where(plugin => plugin.State == PluginState.Ready)
-                .Select(plugin => plugin.PluginId).ToHashSet(StringComparer.Ordinal);
+                .Select(plugin => plugin.PluginId)
+                .ToHashSet(StringComparer.Ordinal);
 
             _targets =
             [
-                .. snapshot.Sensors
+                .. snapshot.AllSensors()
                     .Select(sensor => sensor.Identity)
                     .Where(identity => reporting.Contains(identity.PluginId) && hardware.Find(identity.PluginId)?.PinProfiles?.Component == identity.Component)
                     .Select(identity => new WarningProfileTarget(identity.PluginId, identity.DeviceId, identity.DeviceId))
@@ -82,7 +87,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
             throw new ArgumentException("Check the source, thresholds, notification policy, and shutdown delay.");
         }
 
-        lock (_gate)
+        lock (_lock)
         {
             var profiles = Load().ToList();
             var index = profiles.FindIndex(existing => existing.Id == profile.Id);
@@ -108,7 +113,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
 
     public void Delete(string id)
     {
-        lock (_gate)
+        lock (_lock)
         {
             var profiles = Load();
             var removed = profiles.FirstOrDefault(profile => profile.Id == id);
@@ -141,6 +146,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
             using var document = JsonDocument.Parse(File.ReadAllText(PathOnDisk));
 
             var legacy = document.RootElement.ValueKind == JsonValueKind.Array;
+
             var entries = legacy
                 ? document.RootElement
                 : document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("profiles", out var profiles)

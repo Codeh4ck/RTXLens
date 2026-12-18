@@ -14,6 +14,7 @@ using RTXLens.Core.Plugins;
 using RTXLens.Plugins.WireView.Contracts.Input;
 using RTXLens.Plugins.WireView.Contracts.Output;
 using RTXLens.Plugins.WireView.Services;
+using RTXLens.Plugins.WireView.Device;
 using RTXLens.Plugins.WireView.Serialization;
 
 namespace RTXLens.Plugins.WireView.Endpoints;
@@ -56,9 +57,25 @@ internal static class WireViewDeviceEndpoints
 
     public static void MapWireViewDeviceEndpoints(this RouteGroupBuilder group)
     {
-        group.MapGet(WireViewIdentity.DeviceConfigPath, async (PluginRuntimeManager runtime, ILogger<WireViewPlugin> logger, CancellationToken token) =>
+        MapCommands(group);
+        MapCommands(group.MapGroup("/devices/{deviceId}"));
+    }
+
+    private static IWireViewDeviceReader Target(WireViewPlugin plugin, HttpContext context)
+    {
+        if (context.Request.RouteValues["deviceId"] is not string id)
         {
-            var configuration = await WireViewAccess.ExecuteAsync(runtime, plugin => plugin.Reader.ReadConfig(), token);
+            return plugin.Reader;
+        }
+
+        return plugin.Reader.FindDevice(id) ?? throw new PluginUnavailableException("The selected WireView is no longer available.");
+    }
+
+    private static void MapCommands(RouteGroupBuilder group)
+    {
+        group.MapGet(WireViewIdentity.DeviceConfigPath, async (HttpContext context, PluginRuntimeManager runtime, ILogger<WireViewPlugin> logger, CancellationToken token) =>
+        {
+            var configuration = await WireViewAccess.ExecuteAsync(runtime, plugin => Target(plugin, context).ReadConfig(), token);
 
             if (configuration is null)
             {
@@ -89,7 +106,7 @@ internal static class WireViewDeviceEndpoints
             try
             {
                 var changes = ReadWriteRequest(body);
-                var applied = await WireViewAccess.ExecuteAsync(runtime, plugin => plugin.Reader.ApplyConfig(changes), token);
+                var applied = await WireViewAccess.ExecuteAsync(runtime, plugin => Target(plugin, context).ApplyConfig(changes), token);
 
                 logger.LogActivity(LogLevel.Information, "wireview.config-applied", ActivitySource, "Device settings saved and verified.");
 
@@ -105,20 +122,20 @@ internal static class WireViewDeviceEndpoints
             }
         }).WithMetadata(new DisableCorsAttribute());
 
-        group.MapGet("/device/config/raw", async (PluginRuntimeManager runtime, CancellationToken token) =>
+        group.MapGet("/device/config/raw", async (HttpContext context, PluginRuntimeManager runtime, CancellationToken token) =>
         {
-            var bytes = await WireViewAccess.ExecuteAsync(runtime, plugin => plugin.Reader.ReadConfigRaw(), token);
+            var bytes = await WireViewAccess.ExecuteAsync(runtime, plugin => Target(plugin, context).ReadConfigRaw(), token);
 
             return bytes is not null
                 ? Results.Json(new RawConfigResponse(BitConverter.ToString(bytes), bytes.Length), WireViewJsonContext.Default.RawConfigResponse)
                 : throw new IOException("Failed to read raw WireView device configuration.");
         });
 
-        group.MapPost(WireViewIdentity.ClearFaultsPath, async (ClearFaultsRequest request, PluginRuntimeManager runtime, ILogger<WireViewPlugin> logger, CancellationToken token) =>
+        group.MapPost(WireViewIdentity.ClearFaultsPath, async (ClearFaultsRequest request, HttpContext context, PluginRuntimeManager runtime, ILogger<WireViewPlugin> logger, CancellationToken token) =>
         {
             var statusMask = (ushort)~request.FaultStatusMask;
             var logMask = (ushort)~request.FaultLogMask;
-            var sent = await WireViewAccess.ExecuteAsync(runtime, plugin => plugin.Reader.ClearFaults(statusMask, logMask), token);
+            var sent = await WireViewAccess.ExecuteAsync(runtime, plugin => Target(plugin, context).ClearFaults(statusMask, logMask), token);
 
             if (sent)
             {

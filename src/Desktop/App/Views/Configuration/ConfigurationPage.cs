@@ -321,6 +321,11 @@ internal sealed class ConfigurationPage : UserControl
                 ItemsSource = nvidia.AdditionalGpus,
                 ItemTemplate = new FuncDataTemplate<GenericNvidiaSettingsEditorViewModel.AdditionalGpu>((item, _) =>
                 {
+                    if (item is null)
+                    {
+                        return null;
+                    }
+
                     var check = new CheckBox { Content = item.Name };
                     BindTo(check, ToggleButton.IsCheckedProperty, item, nameof(item.Included), BindingMode.TwoWay);
                     Watch(check, nvidia, () => check.IsVisible = nvidia.SelectedDevice.Id != item.Id, nameof(nvidia.SelectedDevice));
@@ -332,8 +337,7 @@ internal sealed class ConfigurationPage : UserControl
             Watch(additional, nvidia, () => additional.IsVisible = nvidia.PollingModeIndex == 1, nameof(nvidia.PollingModeIndex));
             fields.Children.Add(additional);
 
-            var hint = Caption("The selected GPU remains the primary source for GPU Status. Additional cards are monitored separately.");
-            Watch(hint, nvidia, () => hint.IsVisible = nvidia.PollingModeIndex != 0, nameof(nvidia.PollingModeIndex));
+            var hint = Caption("The selected GPU remains primary. The ROG Astral plugin also monitors all detected Astral cards.");
             fields.Children.Add(hint);
 
             var statusTab = Switch("Show GPU status as a separate tab");

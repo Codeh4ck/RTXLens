@@ -67,10 +67,18 @@ public sealed class AsusPlugin(PluginSettings settings, TimeProvider clock, IAsu
             var data = reader.Read(_options.DeviceId, cancellationToken, _timings, Descriptor.StaleAfter);
             cancellationToken.ThrowIfCancellationRequested();
 
+            var additional = reader.AdditionalDevices
+                .SelectMany(device => AsusSnapshotMapper.CreateReadings(device, new AsusAlertMonitor(), AsusSnapshotMapper.GetPinCurrents(device),
+                    device.ObservedAt ?? clock.GetUtcNow()))
+                .ToArray();
+
             if (data is null)
             {
                 ClearLatest();
-                return ValueTask.FromResult(new PluginSample(PluginState.NoDevice, [], "Matching GPU or sensor data not available."));
+
+                return ValueTask.FromResult(additional.Length == 0
+                    ? new PluginSample(PluginState.NoDevice, [], "Matching GPU or sensor data not available.")
+                    : new PluginSample(PluginState.Ready, []) { AdditionalSensors = additional });
             }
 
             if (_deviceId != data.DeviceId)
@@ -110,7 +118,10 @@ public sealed class AsusPlugin(PluginSettings settings, TimeProvider clock, IAsu
                     break;
             }
 
-            return ValueTask.FromResult(new PluginSample(PluginState.Ready, readings, message, AsusAlertMapper.Create(data.DeviceId, _alerts, now)));
+            return ValueTask.FromResult(new PluginSample(PluginState.Ready, readings, message, AsusAlertMapper.Create(data.DeviceId, _alerts, now))
+            {
+                AdditionalSensors = additional
+            });
         }
         catch
         {

@@ -37,6 +37,7 @@ internal static class DeviceWarningProfileTests
         await runner.RunAsync(PreservesLegacyProfileDefaultsAsync);
         await runner.RunAsync(DiscoversAnUnfamiliarPinSourceAsync);
         runner.Run(ProfilesUseIndependentSourcesAndReminderPolicies);
+        runner.Run(AllDetectedDevicesKeepIndependentWarningTimers);
         runner.Run(MsiDefaultTracksBothConnectorsAndYieldsToCustomLimits);
         runner.Run(Uses5080ActivationAndRequiresFreshSustainedSamples);
         runner.Run(ShutdownRequiresContinuousWarningAndSurvivesReboot);
@@ -140,6 +141,55 @@ internal static class DeviceWarningProfileTests
                 Sensors = [.. pins.Select(reading => reading with { Identity = reading.Identity with { PluginId = id, ConnectorId = "aux" } })],
                 Plugins = [new PluginHealth(id, PluginState.Ready, frame.Timestamp, null)]
             }, configuration, [profile], SettingsProfile.Rtx5090);
+        }
+    }
+
+    private static void AllDetectedDevicesKeepIndependentWarningTimers()
+    {
+        var evaluator = new DeviceWarningEvaluator(TestHardwareCatalog.Installed.Find);
+        var wire = new DeviceWarningProfile { Id = "wire", Name = "WireView", PluginId = "wireview-pro2" };
+        var limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5080) with { OvercurrentMilliseconds = 2000 };
+        var profiles = new[] { Astral, wire, Msi }.Select(profile => profile with { Limits = limits, ShutdownAfterSeconds = 30 }).ToArray();
+        var configuration = Configuration();
+
+        Evaluate(0, 5);
+        Evaluate(1, 7);
+        var first = Evaluate(2, 7);
+        TestAssert.Equal(9, first.Snapshot.PinWarningLimits!.Length);
+        TestAssert.Equal(6, first.Warnings.Count(item => item.Observation.Active));
+        TestAssert.False(first.Warnings.Any(item => item.Observation is { Active: true, DeviceId: "third" }),
+            "The third device started later and cannot inherit another device's timer.");
+
+        var all = Evaluate(3, 7);
+        var active = all.Warnings.Where(item => item.Observation.Active).Select(item => item.Observation).ToArray();
+        TestAssert.Equal(9, active.Select(item => item.Id).Distinct().Count());
+        TestAssert.Equal(9, all.Shutdowns.Select(item => item.Observation.Id).Distinct().Count());
+        TestAssert.True(active.All(item => item.PluginId != Msi.PluginId || item.ConnectorId == "2"), "Respect MSI connector filtering.");
+
+        var cleared = Evaluate(4, 1);
+        TestAssert.Equal(6, cleared.Warnings.Count(item => item.Observation.Active));
+        TestAssert.True(cleared.Warnings.All(item => !item.Observation.Active || item.Observation.DeviceId != "third"), "Devices recover independently.");
+
+        var disconnected = evaluator.Evaluate(Frame(5, 7, 7, 7), configuration, profiles, SettingsProfile.Rtx5080);
+        var missing = disconnected.Warnings.Where(item => item.Observation.DeviceId == "second").ToArray();
+        TestAssert.True(missing.Length > 0 && missing.All(item => !item.Observation.Available), "A disconnect must not count as recovery.");
+        TestAssert.True(disconnected.Shutdowns.All(item => item.Observation.DeviceId != "second"), "Only current readings may trigger a shutdown.");
+        TestAssert.True(disconnected.Snapshot.PinWarningLimits!.All(item => item.DeviceId != "second"), "Do not publish headroom for missing devices.");
+
+        profiles = [wire with { DeviceId = "second" }];
+        var exact = Evaluate(5, 7);
+        TestAssert.Equal("second", exact.Snapshot.PinWarningLimits!.Single().DeviceId);
+
+        DeviceWarningEvaluation Evaluate(int seconds, double third)
+        {
+            var frame = Frame(seconds, 7, 7, 7);
+            var pins = frame.Sensors.Where(item => item.Identity.Component is SensorComponent.GpuPin or SensorComponent.PsuPin);
+            var extra = new[] { "second", "third" }.SelectMany(id => pins.Select(pin => pin with
+            {
+                Identity = pin.Identity with { DeviceId = id },
+                Value = id == "third" && pin.Identity.Metric == SensorMetric.Current ? third : pin.Value
+            }));
+            return evaluator.Evaluate(frame with { AdditionalSensors = [.. extra] }, configuration, profiles, SettingsProfile.Rtx5080);
         }
     }
 

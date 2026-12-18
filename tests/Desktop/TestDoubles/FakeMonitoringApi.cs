@@ -49,9 +49,9 @@ internal sealed class FakeMonitoringApi : IMonitoringApi
         Configuration = new ConfigurationSnapshot(Configuration.Revision + 1, configuration, Version: "test:" + (Configuration.Revision + 1));
         return Task.FromResult(Configuration);
     }
-    public Task<DeviceConfig> GetWireViewConfigurationAsync(CancellationToken token) => Task.FromResult(new DeviceConfig());
+    public Task<DeviceConfig> GetWireViewConfigurationAsync(string deviceId, CancellationToken token) => Task.FromResult(new DeviceConfig());
     public Task<AsusDeviceInfo[]> GetAsusDevicesAsync(CancellationToken token) => Task.FromResult<AsusDeviceInfo[]>([]);
-    public Task ClearWireViewFaultsAsync(ClearFaultsRequest request, CancellationToken token) => Task.CompletedTask;
+    public Task ClearWireViewFaultsAsync(string deviceId, ClearFaultsRequest request, CancellationToken token) => Task.CompletedTask;
     public Task RestartPluginAsync(string pluginId, CancellationToken token) => Task.CompletedTask;
     public Task RestartServiceAsync(CancellationToken token) => Task.CompletedTask;
     public async IAsyncEnumerable<SensorSnapshot> ReadSensorsAsync([EnumeratorCancellation] CancellationToken token)

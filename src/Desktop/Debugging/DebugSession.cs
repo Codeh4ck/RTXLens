@@ -25,7 +25,7 @@ namespace RTXLens.Debugging;
 public sealed class DebugSession : ObservableObject
 {
     private readonly Core.ConnectorProfileResolver _connectorProfiles = SimulationConnectorProfiles.CreateResolver();
-    private readonly ConnectorProfiles _workstationProfiles = new Core.ConnectorProfileResolver(
+    private readonly ConnectorProfiles _workstationConnectors = new Core.ConnectorProfileResolver(
         [new SimulationConnectorSourceProvider(NvidiaIdentity.Id), new SimulationConnectorSourceProvider(AsusIdentity.Id)]).CreateDefaults();
 
     private long _revision = 1;
@@ -33,8 +33,7 @@ public sealed class DebugSession : ObservableObject
     private PluginCatalog _liveCatalog = new(1, []);
     private ConfigurationSnapshot _liveConfiguration = new(0, new ServiceConfiguration());
     private SensorSnapshot? _liveSnapshot;
-    private DeviceConfig? _wireViewConfiguration;
-    private string? _wireViewDeviceId;
+    private readonly Dictionary<string, DeviceConfig> _wireViewConfigurations = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PluginSettings> _configurationOverrides = new(StringComparer.Ordinal);
     private readonly DebugAsusAlerts _asus = new();
     private bool _batch;
@@ -52,7 +51,8 @@ public sealed class DebugSession : ObservableObject
 
     public void SetWarningProfiles(DeviceWarningProfileCatalog? catalog, string? status)
     {
-        _profileWarnings.Catalog = catalog;
+        _profileWarnings.Saved = catalog;
+        _profileWarnings.LocalProfiles = null;
         SavedWarningProfilesStatus = status;
 
         if (Enabled)
@@ -60,6 +60,24 @@ public sealed class DebugSession : ObservableObject
             Changed?.Invoke(false);
         }
     }
+
+    public DeviceWarningProfileCatalog? WorkstationCatalog => Enabled && Workstation.Enabled ? _profileWarnings.CreateCatalog() : null;
+
+    internal void UpdateWorkstationProfiles(DeviceWarningProfile[] profiles)
+    {
+        if (!Enabled || !Workstation.Enabled)
+        {
+            throw new ArgumentException("Multi-GPU simulation has ended.");
+        }
+
+        _profileWarnings.LocalProfiles = profiles;
+        SavedWarningProfilesStatus = "Using local profile edits. Reload to restore saved profiles.";
+        Changed?.Invoke(false);
+    }
+
+    public string? MobileStatus { get; private set => Set(ref field, value); }
+
+    public void ReportMobileStatus(string status) => MobileStatus = status;
 
     public string LastNotification { get; private set => Set(ref field, value); } = "No debug notifications yet.";
 
@@ -82,14 +100,14 @@ public sealed class DebugSession : ObservableObject
                 return;
             }
 
-            _wireViewConfiguration = null;
-            _wireViewDeviceId = null;
+            _wireViewConfigurations.Clear();
 
             _asus.Reset();
 
             _warningEngine = new WarningEngine(DebugWarningCatalog.Registry);
-            _profileWarnings = new DebugProfileWarnings(Plugins);
+            _profileWarnings = new DebugProfileWarnings(Plugins, Workstation);
             SavedWarningProfilesStatus = null;
+            MobileStatus = null;
             _revision++;
 
             Changed?.Invoke(true);
@@ -100,6 +118,16 @@ public sealed class DebugSession : ObservableObject
 
     public DebugSession()
     {
+        _profileWarnings = new DebugProfileWarnings(Plugins, Workstation);
+        Workstation.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName == nameof(Workstation.Enabled) && !Workstation.Enabled && _profileWarnings.LocalProfiles is not null)
+            {
+                _profileWarnings.LocalProfiles = null;
+                SavedWarningProfilesStatus = "Local Multi-GPU profile edits discarded.";
+            }
+        };
+        Workstation.WireViewChanged += structural => Edited(structural, WireViewIdentity.Id);
         Workstation.Changed += structural =>
         {
             if (structural)
@@ -109,7 +137,6 @@ public sealed class DebugSession : ObservableObject
 
             Edited(structural, AsusIdentity.Id);
         };
-        _profileWarnings = new DebugProfileWarnings(Plugins);
         foreach (var plugin in Plugins)
         {
             plugin.Edited += structural => Edited(structural, plugin.Id);
@@ -143,7 +170,16 @@ public sealed class DebugSession : ObservableObject
         _revision++;
     }
 
-    public void ReceiveSnapshot(SensorSnapshot? snapshot) => _liveSnapshot = snapshot;
+    public void ReceiveSnapshot(SensorSnapshot? snapshot)
+    {
+        _liveSnapshot = snapshot;
+        var previous = Workstation.Live;
+        Workstation.UpdateLive(snapshot);
+        if (Workstation.Enabled && previous != Workstation.Live)
+        {
+            _revision++;
+        }
+    }
 
     public void RestartAlerts()
     {
@@ -157,13 +193,14 @@ public sealed class DebugSession : ObservableObject
 
         try
         {
-            Plugins.Single(plugin => plugin.Id == id).Reset();
+            var plugin = Plugins.Single(plugin => plugin.Id == id);
+            var deviceId = plugin.DeviceId;
+            plugin.Reset();
             _configurationOverrides.Remove(id);
 
             if (id == WireViewIdentity.Id)
             {
-                _wireViewConfiguration = null;
-                _wireViewDeviceId = null;
+                _wireViewConfigurations.Remove(deviceId);
             }
         }
         finally
@@ -201,29 +238,37 @@ public sealed class DebugSession : ObservableObject
         Edited(true, AsusIdentity.Id);
     }
 
-    public DeviceConfig? GetSimulatedWireViewConfiguration()
+    public DebugPluginViewModel? FindWireView(string? deviceId)
     {
-        var wireView = Plugins.Single(plugin => plugin.Id == WireViewIdentity.Id);
-
-        if (!Enabled || wireView is not { IsSimulated: true, Installed: true, Enabled: true, State: PluginState.Ready })
+        if (!Enabled || deviceId is null)
         {
             return null;
         }
 
-        if (_wireViewConfiguration is not null && _wireViewDeviceId == wireView.DeviceId)
-        {
-            return _wireViewConfiguration;
-        }
-
-        _wireViewDeviceId = wireView.DeviceId;
-        _wireViewConfiguration = DebugDeviceDefaults.WireView() with { EditToken = Guid.NewGuid().ToString("N") };
-
-        return _wireViewConfiguration;
+        var wireView = Plugins.Single(plugin => plugin.Id == WireViewIdentity.Id);
+        return wireView is { IsSimulated: true, Installed: true, Enabled: true, State: PluginState.Ready } && wireView.DeviceId == deviceId
+            ? wireView : Workstation.WireViews().FirstOrDefault(meter => meter.Editor.DeviceId == deviceId)?.Editor;
     }
 
-    public DeviceConfig ApplySimulatedWireViewConfiguration(DeviceConfig changes)
+    public DeviceConfig? GetSimulatedWireViewConfiguration(string deviceId)
     {
-        var current = GetSimulatedWireViewConfiguration() ?? throw new InvalidOperationException("The simulated WireView Pro II is not available.");
+        if (FindWireView(deviceId) is null)
+        {
+            return null;
+        }
+
+        if (!_wireViewConfigurations.TryGetValue(deviceId, out var configuration))
+        {
+            configuration = DebugDeviceDefaults.WireView() with { EditToken = Guid.NewGuid().ToString("N") };
+            _wireViewConfigurations.Add(deviceId, configuration);
+        }
+
+        return configuration;
+    }
+
+    public DeviceConfig ApplySimulatedWireViewConfiguration(string deviceId, DeviceConfig changes)
+    {
+        var current = GetSimulatedWireViewConfiguration(deviceId) ?? throw new InvalidOperationException("The simulated WireView Pro II is not available.");
 
         if (changes.EditToken != current.EditToken)
         {
@@ -232,8 +277,9 @@ public sealed class DebugSession : ObservableObject
 
         WireViewSettingsValidation.Validate(current, changes, current.FirmwareVersion.GetValueOrDefault());
 
-        _wireViewConfiguration = changes with { EditToken = Guid.NewGuid().ToString("N") };
-        return _wireViewConfiguration;
+        var saved = changes with { EditToken = Guid.NewGuid().ToString("N") };
+        _wireViewConfigurations[deviceId] = saved;
+        return saved;
     }
 
     public void SetConfiguration(ServiceConfiguration configuration, string version)
@@ -309,28 +355,41 @@ public sealed class DebugSession : ObservableObject
             settings[id] = value;
         }
 
-        if (Workstation.Enabled)
+        if (Workstation is { Enabled: true, Live: { } installed })
+        {
+            readings.RemoveAll(item => item.Identity.PluginId is NvidiaIdentity.Id or AsusIdentity.Id && item.Identity.DeviceId != installed.DeviceId);
+            alerts.RemoveAll(item => item.PluginId is NvidiaIdentity.Id or AsusIdentity.Id && item.DeviceId != installed.DeviceId);
+        }
+
+        void ApplyWorkstation()
         {
             var nvidia = settings.GetValueOrDefault(NvidiaIdentity.Id) ?? Defaults(NvidiaIdentity.Id);
             var options = Workstation.Selection(nvidia.Options?.Deserialize(ClientJsonContext.Default.GenericNvidiaOptions) ?? new());
             var gpu = Workstation.Poll(now, TimeSpan.FromMilliseconds(nvidia.StaleAfterMs));
             var asus = settings.GetValueOrDefault(AsusIdentity.Id) ?? Defaults(AsusIdentity.Id);
-            var pinOptions = (asus.Options?.Deserialize(ClientJsonContext.Default.AsusOptions) ?? new AsusOptions()) with { DeviceId = gpu?.DeviceId };
-
-            ReplaceGpu(NvidiaIdentity.Id, nvidia with { Options = JsonSerializer.SerializeToElement(options, ClientJsonContext.Default.GenericNvidiaOptions) },
-                gpu?.Readings ?? []);
-            var pins = gpu is null ? [] : DebugGpuWorkstation.AstralReadings(gpu);
-            if (gpu is not null && pins.Count > 0)
+            if (Workstation.LivePrimary)
             {
-                var plugin = Plugins.Single(item => item.Id == AsusIdentity.Id);
-                var pinAlerts = _asus.Evaluate(plugin, pins, gpu.DeviceId, pinOptions, now, asus.StaleAfterMs);
-                ReplaceGpu(AsusIdentity.Id, asus with { Options = JsonSerializer.SerializeToElement(pinOptions, ClientJsonContext.Default.AsusOptions) }, pins);
-                alerts.AddRange(pinAlerts);
+                settings[NvidiaIdentity.Id] = nvidia with { Options = JsonSerializer.SerializeToElement(options, ClientJsonContext.Default.GenericNvidiaOptions) };
             }
             else
             {
-                _asus.Reset();
-                ReplaceGpu(AsusIdentity.Id, asus, []);
+                var pinOptions = (asus.Options?.Deserialize(ClientJsonContext.Default.AsusOptions) ?? new AsusOptions()) with { DeviceId = gpu?.DeviceId };
+
+                ReplaceGpu(NvidiaIdentity.Id, nvidia with { Options = JsonSerializer.SerializeToElement(options, ClientJsonContext.Default.GenericNvidiaOptions) },
+                    gpu?.Readings ?? []);
+                var pins = gpu is null ? [] : DebugGpuWorkstation.AstralReadings(gpu);
+                if (gpu is not null && pins.Count > 0)
+                {
+                    var plugin = Plugins.Single(item => item.Id == AsusIdentity.Id);
+                    var pinAlerts = _asus.Evaluate(plugin, pins, gpu.DeviceId, pinOptions, now, asus.StaleAfterMs);
+                    ReplaceGpu(AsusIdentity.Id, asus with { Options = JsonSerializer.SerializeToElement(pinOptions, ClientJsonContext.Default.AsusOptions) }, pins);
+                    alerts.AddRange(pinAlerts);
+                }
+                else
+                {
+                    _asus.Reset();
+                    ReplaceGpu(AsusIdentity.Id, asus, []);
+                }
             }
 
             void ReplaceGpu(string id, PluginSettings pluginSettings, IReadOnlyCollection<SensorReading> sensors)
@@ -352,7 +411,7 @@ public sealed class DebugSession : ObservableObject
 
         foreach (var plugin in Plugins)
         {
-            if (plugin.Mode == DebugSourceMode.Live || (Workstation.Enabled && plugin.Id is AsusIdentity.Id or NvidiaIdentity.Id))
+            if (plugin.Mode == DebugSourceMode.Live || (Workstation.Enabled && plugin is { IsSimulated: true, Id: AsusIdentity.Id or NvidiaIdentity.Id }))
             {
                 continue;
             }
@@ -439,7 +498,8 @@ public sealed class DebugSession : ObservableObject
                 }
             }
 
-            if (plugin.Id == AsusIdentity.Id && (plugin.IsSimulated || plugin.Metrics.Any(metric =>
+            if (plugin.Id == AsusIdentity.Id && (!Workstation.Enabled || Workstation.LivePrimary)
+                && (plugin.IsSimulated || plugin.Metrics.Any(metric =>
                     metric.Mode != DebugMetricMode.Live &&
                     (metric.Definition.Metric is SensorMetric.ImbalanceDetected or SensorMetric.ImbalancePercentage
                         or SensorMetric.OvercurrentDetected || metric.Definition is
@@ -454,12 +514,42 @@ public sealed class DebugSession : ObservableObject
             readings.AddRange(effective);
         }
 
+        var meters = Workstation.WireViews().ToArray();
+        var effectiveLive = _liveSnapshot;
+        if (Workstation.Enabled)
+        {
+            // Keep installed GPU overrides for explicit warning targets before projecting the virtual primary.
+            if (!Workstation.LivePrimary && effectiveLive is not null)
+            {
+                effectiveLive = effectiveLive with { Sensors = [.. readings.Where(item => item.Identity.PluginId is AsusIdentity.Id or NvidiaIdentity.Id)] };
+            }
+
+            ApplyWorkstation();
+
+            if (meters.Length > 0)
+            {
+                const string id = WireViewIdentity.Id;
+                var plugin = catalog.FirstOrDefault(item => item.Id == id);
+                if (plugin is null || !health.Any(item => item is { PluginId: id, State: PluginState.Ready }))
+                {
+                    catalog.RemoveAll(item => item.Id == id);
+                    catalog.Add(new PluginInfo(id, WireViewIdentity.DisplayName, true, PluginState.Ready, now,
+                        "Simulated WireView", [PluginCapability.Telemetry, PluginCapability.DeviceConfigurationRead, PluginCapability.FaultClear]) { Warnings = DebugWarningCatalog.ForPlugin(id) });
+                    readings.RemoveAll(item => item.Identity.PluginId == id);
+                }
+
+                settings[id] = (settings.GetValueOrDefault(id) ?? Defaults(id)) with { Enabled = true, AutomaticallyDisabled = false };
+                health.RemoveAll(item => item.PluginId == id);
+                health.Add(new PluginHealth(id, PluginState.Ready, now, "Simulated WireView"));
+            }
+        }
+
         var sourceMonitoring = _monitoringOverride ?? _liveConfiguration.Configuration.Monitoring;
 
         var monitoring = new MonitoringOptions
         {
             // A live external meter has no physical association with a virtual GPU.
-            ConnectorProfiles = Workstation.Enabled ? _workstationProfiles : sourceMonitoring.ConnectorProfiles,
+            ConnectorProfiles = Workstation is { Enabled: true, LivePrimary: false } ? _workstationConnectors : sourceMonitoring.ConnectorProfiles,
             StreamIntervalMs = sourceMonitoring.StreamIntervalMs,
             EventLogRetentionDays = sourceMonitoring.EventLogRetentionDays,
             EventLogStorageMb = sourceMonitoring.EventLogStorageMb,
@@ -481,16 +571,55 @@ public sealed class DebugSession : ObservableObject
         var snapshot = new SensorSnapshot(1, ++_sequence, now, [.. readings], [.. health], selections, _revision) { Alerts = [.. alerts] };
 
         snapshot = _connectorProfiles.Resolve(snapshot, configuration.Configuration);
-        snapshot = _profileWarnings.Apply(snapshot, configuration.Configuration, _warningEngine);
+        var additional = _liveSnapshot?.AdditionalSensors.Where(reading => !Plugins.Any(plugin =>
+            plugin.Id == reading.Identity.PluginId && plugin.IsSimulated)).ToList() ?? [];
+
+        if (Workstation.Enabled)
+        {
+            if (!Workstation.LivePrimary && effectiveLive is not null)
+            {
+                additional.AddRange(effectiveLive.Sensors.Where(item => item.Identity.PluginId is NvidiaIdentity.Id or AsusIdentity.Id
+                    && effectiveLive.Plugins.Any(plugin => plugin.PluginId == item.Identity.PluginId && plugin.State == PluginState.Ready)));
+            }
+
+            // Attached meters have their own identities and never replace the standalone WireView or its controls.
+            foreach (var meter in meters)
+            {
+                additional.AddRange(meter.Read(now, Workstation.LivePrimary ? snapshot : effectiveLive));
+            }
+
+            foreach (var card in Workstation.Telemetry.Where(card => card.Error is null && (!card.Primary || Workstation.LivePrimary)))
+            {
+                additional.AddRange(card.Readings);
+                if (card.PinError is null)
+                {
+                    additional.AddRange(DebugGpuWorkstation.AstralReadings(card));
+                }
+            }
+
+            foreach (var id in additional.Select(item => item.Identity.PluginId).Distinct().Where(id => id is NvidiaIdentity.Id or AsusIdentity.Id))
+            {
+                if (!health.Any(plugin => plugin.PluginId == id && plugin.State == PluginState.Ready))
+                {
+                    health.RemoveAll(plugin => plugin.PluginId == id);
+                    health.Add(new(id, PluginState.Ready, now, null));
+                }
+            }
+        }
+
+        snapshot = snapshot with { AdditionalSensors = [.. additional], Plugins = [.. health] };
+        snapshot = _profileWarnings.Apply(snapshot, configuration.Configuration, _warningEngine, effectiveLive);
 
         foreach (var plugin in Plugins)
         {
+            var effectiveSensors = Workstation is { Enabled: true, LivePrimary: false } && plugin is { Mode: DebugSourceMode.Override, Id: AsusIdentity.Id or NvidiaIdentity.Id } ? effectiveLive?.Sensors ?? [] : snapshot.Sensors;
+
             foreach (var metric in plugin.Metrics)
             {
                 var live = _liveSnapshot?.Sensors.FirstOrDefault(reading => reading.Identity.PluginId == plugin.Id && metric.Definition.Matches(reading.Identity));
                 metric.UpdateLive(live is { Quality: ReadingQuality.Valid } ? live.Value : null);
 
-                var effective = snapshot.Sensors.FirstOrDefault(reading => reading.Identity.PluginId == plugin.Id && metric.Definition.Matches(reading.Identity));
+                var effective = effectiveSensors.FirstOrDefault(reading => reading.Identity.PluginId == plugin.Id && metric.Definition.Matches(reading.Identity));
                 metric.UpdateEffective(effective?.Value, effective?.Quality.ToString() ?? DebugMetricViewModel.NotReported);
             }
         }

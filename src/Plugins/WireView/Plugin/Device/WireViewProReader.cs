@@ -53,10 +53,11 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         Phanteks = 0x08
     }
 
-    private readonly object _portGate = new();
+    private readonly object _portLock = new();
     private readonly ILogger<WireViewPlugin> _logger;
     private readonly Func<List<string>> _discover;
     private readonly Func<string, IWireViewPort> _createPort;
+    private readonly Dictionary<string, WireViewProReader> _additional = new(StringComparer.OrdinalIgnoreCase);
 
     private IWireViewPort? _port;
 
@@ -80,12 +81,72 @@ public sealed class WireViewProReader : IWireViewDeviceReader
     public string PortName { get; private set; } = string.Empty;
 
     public WireViewSensorData? TryReadSensors(CancellationToken token) => ReadAvailableSensors(token);
-    public void Dispose() => DisposePort();
-    public void Reset() => DisposePort();
+
+    private long _nextDiscovery;
+    private string? _primary;
+
+    public IWireViewDeviceReader? FindDevice(string deviceId)
+    {
+        if (PortName.Equals(deviceId, StringComparison.OrdinalIgnoreCase))
+        {
+            return _handshakeComplete ? this : null;
+        }
+
+        return _additional.TryGetValue(deviceId, out var reader) && reader._handshakeComplete ? reader : null;
+    }
+
+    public IEnumerable<(string Port, WireViewSensorData Data)> ReadAdditional(CancellationToken token)
+    {
+        var discover = _primary != PortName || Environment.TickCount64 >= _nextDiscovery;
+        if (discover)
+        {
+            _primary = PortName;
+            _nextDiscovery = Environment.TickCount64 + 3000;
+
+            var ports = FindComPorts().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            ports.Remove(PortName);
+
+            foreach (var removed in _additional.Keys.Where(port => !ports.Contains(port)).ToArray())
+            {
+                _additional[removed].Dispose();
+                _additional.Remove(removed);
+            }
+
+            foreach (var port in ports.Where(port => !_additional.ContainsKey(port)))
+            {
+                _additional.Add(port, new WireViewProReader(_logger, () => [port], _createPort));
+            }
+        }
+
+        foreach (var (port, reader) in _additional)
+        {
+            token.ThrowIfCancellationRequested();
+
+            if ((discover || reader._handshakeComplete) && reader.TryReadPort(port) is { } data)
+            {
+                yield return (port, data);
+            }
+        }
+    }
+
+    public void Dispose() => Reset();
+
+    public void Reset()
+    {
+        DisposePort();
+
+        foreach (var reader in _additional.Values)
+        {
+            reader.DisposePort();
+        }
+
+        _additional.Clear();
+        _primary = null;
+    }
 
     private void DisposePort()
     {
-        lock (_portGate)
+        lock (_portLock)
         {
             try
             {
@@ -106,7 +167,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
     private WireViewSensorData? ReadAvailableSensors(CancellationToken token)
     {
-        lock (_portGate)
+        lock (_portLock)
         {
             if (token.IsCancellationRequested)
             {
@@ -231,7 +292,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             return false;
         }
 
-        if (!Monitor.TryEnter(_portGate, LockTimeoutMs))
+        if (!Monitor.TryEnter(_portLock, LockTimeoutMs))
         {
             _logger.LogWarning("Could not acquire port lock on {Port}, skipping fault clear", PortName);
             return false;
@@ -270,7 +331,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         finally
         {
             _port?.Close();
-            Monitor.Exit(_portGate);
+            Monitor.Exit(_portLock);
         }
     }
 
@@ -306,7 +367,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
     private T? WithConfigPort<T>(Func<IWireViewPort, byte[], T> operation) where T : class
     {
-        if (!Monitor.TryEnter(_portGate, LockTimeoutMs))
+        if (!Monitor.TryEnter(_portLock, LockTimeoutMs))
         {
             return null;
         }
@@ -329,7 +390,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         finally
         {
             _port?.Close();
-            Monitor.Exit(_portGate);
+            Monitor.Exit(_portLock);
         }
     }
 

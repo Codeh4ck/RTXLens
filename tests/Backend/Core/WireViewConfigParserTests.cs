@@ -207,7 +207,7 @@ internal static class WireViewConfigParserTests
         }
     }
 
-    private static byte[] CreateConfigBytes(int size)
+    internal static byte[] CreateConfigBytes(int size)
     {
         var bytes = new byte[size];
         Encoding.ASCII.GetBytes("Test device").CopyTo(bytes, 3);

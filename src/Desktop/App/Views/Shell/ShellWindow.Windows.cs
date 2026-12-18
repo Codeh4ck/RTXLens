@@ -46,7 +46,7 @@ internal sealed partial class ShellWindow
             }
         }));
 
-        Program.Instance?.ListenForWarnings(() => Dispatcher.UIThread.Post(() =>
+        Program.Instance?.ListenForWarnings(device => Dispatcher.UIThread.Post(() =>
         {
             if (_closed)
             {
@@ -54,7 +54,7 @@ internal sealed partial class ShellWindow
             }
 
             RestoreWindow();
-            ShowCurrentWarnings();
+            ShowWarningTarget(device);
         }));
 
         _model.WarningRaised += OnWarningRaised;
@@ -88,6 +88,7 @@ internal sealed partial class ShellWindow
         {
             var rows = _model.Dashboard.CurrentWarnings.Where(s => _localEpisodes.Contains(s.EpisodeId)).ToArray();
             _localEpisodes.IntersectWith(rows.Select(s => s.EpisodeId));
+
             if (rows.Length == 0 || !_model.IsSimulation || !_model.Preferences.WarningNotifications)
             {
                 popup.Close();
@@ -120,12 +121,16 @@ internal sealed partial class ShellWindow
         if (prefs.PlayWarningSound && (!loop || !_simulationSoundLooping))
         {
             _simulationSoundLooping = false;
+
             try
             {
                 WarningSoundPlayer.Play(prefs, _model.PreferencesDirectory, loop);
                 _simulationSoundLooping = loop;
             }
-            catch (IOException error) { System.Diagnostics.Debug.WriteLine(error); }
+            catch (IOException error)
+            {
+                System.Diagnostics.Debug.WriteLine(error);
+            }
         }
 
         if (!prefs.WarningNotifications)
@@ -140,14 +145,18 @@ internal sealed partial class ShellWindow
                 _safeguardPopup = new WarningPopup(() =>
                 {
                     RestoreWindow();
+
                     if (OperatingSystem.IsWindows())
                     {
                         _model.OpenSafeguardHistory(this);
                     }
                 });
+
                 _safeguardPopup.Closed += (_, _) => _safeguardPopup = null;
             }
+
             _safeguardPopup.Update(notification.Title, notification.Message, "MSI PSU");
+
             if (!_safeguardPopup.IsVisible)
             {
                 _safeguardPopup.Show();
@@ -158,18 +167,32 @@ internal sealed partial class ShellWindow
 
         if (_localPopup is null)
         {
-            _localPopup = new WarningPopup(() => { RestoreWindow(); ShowCurrentWarnings(); });
+            _localPopup = new WarningPopup(() =>
+            {
+                RestoreWindow();
+                ShowCurrentWarnings();
+            }, device =>
+            {
+                RestoreWindow();
+                ShowWireView(device);
+            });
+
             _localPopup.Closed += (_, _) =>
             {
                 _localPopup = null;
+
                 _localEpisodes.Clear();
                 StopLocalWarningSound();
             };
         }
 
         _localEpisodes.UnionWith(notification.Episodes.Select(s => s.EpisodeId));
-        var rows = _model.Dashboard.CurrentWarnings.Where(s => _localEpisodes.Contains(s.EpisodeId))
-            .Concat(notification.Episodes).DistinctBy(s => s.EpisodeId).ToArray();
+
+        var rows = _model.Dashboard.CurrentWarnings
+            .Where(s => _localEpisodes.Contains(s.EpisodeId))
+            .Concat(notification.Episodes).DistinctBy(s => s.EpisodeId)
+            .ToArray();
+
         _localPopup.Update(rows, simulation: true);
 
         if (!_localPopup.IsVisible)

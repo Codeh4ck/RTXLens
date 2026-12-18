@@ -1,3 +1,10 @@
+1.3.0 - Multi-device monitoring
+- Switch between reporting devices on the ROG Astral, WireView Pro II, MSI PSU and GPU Status tabs. Changing the view keeps your primary device and warning targets in place.
+- Warning profiles now default to All detected devices. Each device has its own timers and pin headroom. Choose a specific device to monitor it separately.
+- Use detected limits for each RTX 5080 or RTX 5090 Astral, or set custom thresholds for the whole profile.
+- Choose which NVIDIA GPUs to poll in Configuration. Monitor the selected GPU, additional cards or all supported GPUs.
+- Added support for the WireView II Phanteks Edition.
+
 1.2.4 - Foreground application frame rate
 - The desktop navigation bar displays live FPS for the foreground application, including apps that render in a separate process. Enable or hide it from Settings > Appearance. The tooltip identifies the display refresh rate fallback when frame data is unavailable.
 - The iCUE widget has independent clock and FPS settings for WireView Pro II, ROG Astral, and MSI PSU. Pin views default to Pin Distribution and accept custom titles of up to 25 characters.

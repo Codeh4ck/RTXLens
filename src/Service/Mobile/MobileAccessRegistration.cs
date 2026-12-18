@@ -45,7 +45,7 @@ internal static class MobileAccessRegistration
             provider.GetRequiredService<MobilePairing>(), provider.GetRequiredService<SensorStreamHub>(),
             provider.GetRequiredService<TimeProvider>(), provider.GetRequiredService<NoIpUpdater>(),
             provider.GetRequiredService<IMobileNetworkAccess>(), provider.GetRequiredService<ILogger<MobileAccessService>>(),
-            IPAddress.Any, debugInstance, provider.GetRequiredService<MobileWarningHistory>(),
+            IPAddress.Any, provider.GetRequiredService<MobileWarningHistory>(),
             provider.GetRequiredService<MobileHistoryEndpoints>(), provider.GetRequiredService<MobilePushDelivery>(),
             provider.GetRequiredService<MobileWarningActions>()));
 

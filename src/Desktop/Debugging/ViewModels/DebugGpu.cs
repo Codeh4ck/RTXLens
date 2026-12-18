@@ -1,4 +1,5 @@
 using RTXLens.Hardware.Nvidia;
+using RTXLens.Plugins.GenericNvidia.Contracts.Devices;
 using RTXLens.Presentation.Infrastructure;
 
 namespace RTXLens.Debugging.ViewModels;
@@ -12,11 +13,13 @@ public sealed class DebugGpu : EditableObject
         var model = astral ? "ROG Astral RTX 5090" : "Gigabyte RTX 5080";
         var board = astral ? "2b8510de/89e31043" : "2c0210de/00001458";
 
-        Device = new NvidiaDevice($"nvidia-pci/{slot + 128:x2}/00/{board}", $"/gpu-nvidia/{slot - 1}", model)
+        Device = new NvidiaDevice($"debug-nvidia-pci/{slot + 128:x2}/00/{board}", $"/gpu-nvidia/{slot - 1}", model)
         {
             SubsystemId = astral ? 0x89E31043 : 0x00001458
         };
 
+        WireView = new DebugWireView(Device.Id, this);
+        PowerLimits = astral ? new(600, 600, 400, 600) : new(360, 360, 250, 400);
         HardwareId = $"GPU-00000000-0000-4000-8000-{slot:x12}";
         BoardWatts = slot switch { 1 => 452, 2 => 324, _ => 190 };
         CoreC = slot switch { 1 => 71, 2 => 62, _ => 51 };
@@ -37,9 +40,12 @@ public sealed class DebugGpu : EditableObject
     }
 
     public int Slot { get; }
+    public string Name => $"Virtual GPU {Slot} · {Device.Name}";
     public NvidiaDevice Device { get; }
+    internal NvidiaPowerLimits PowerLimits { get; }
     public string HardwareId { get; }
     public Pin[] Pins { get; }
+    public DebugWireView WireView { get; }
     public bool Connected { get; set => Edit(ref field, value); } = true;
     public bool Timeout { get; set => Edit(ref field, value); }
     public bool PinsAvailable { get; set => Edit(ref field, value); } = true;

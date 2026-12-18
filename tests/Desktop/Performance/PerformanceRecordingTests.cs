@@ -19,6 +19,8 @@ internal static class PerformanceRecordingTests
         runner.Run(RecordsDesktopRefreshRateOnItsOwnLine);
         runner.Run(RecordsFrameTimesOnlyWhenSelectedAndPreservesCaptureBreaks);
         runner.Run(RecordsGpuDiagnosticsPerPhysicalCard);
+        runner.Run(RestoresLiveSourcesAfterSimulation);
+        runner.Run(KeepsSimulatedSamplesOutOfLiveSelectors);
         runner.Run(BulkSelectionIsScopedAndNotifiesOnce);
         runner.Run(MsiSelectorsHideUnusedConnectorsAndKeepRecordedHistory);
         runner.Run(DisplayFramesBoundMemoryAndKeepExactHoverAndExport);
@@ -297,6 +299,71 @@ internal static class PerformanceRecordingTests
         TestAssert.Equal<double?>(850, session.Series.Single(series => series.Trace.Group == "GPU core voltage").Samples[0].Value);
         AssertSameSamples(session, PerformanceRecordingFile.Deserialize(PerformanceRecordingFile.Serialize(session)));
         AssertSameSamples(session, PerformanceRecordingFile.Deserialize(PerformanceHtmlExporter.Export(session)));
+    }
+
+    private static void RestoresLiveSourcesAfterSimulation()
+    {
+        var clock = new RecordingClock();
+        var frame = Frame(clock, 1);
+        foreach (var astral in new[] { true, false })
+        {
+            var recorder = Create(clock);
+            var live = astral ? frame : frame with { Sensors = [.. frame.Sensors.Where(reading => reading.Identity.PluginId == "generic-nvidia")] };
+            var brand = astral ? "ROG Astral" : "NVIDIA";
+            recorder.Accept(live);
+            var original = recorder.ReadFrame(null, new Dictionary<string, int>()).Series;
+            var key = original.First(series => series.Trace.DeviceId == "gpu0").Trace.Key;
+            recorder.Select(key, true);
+
+            recorder.SwitchMode("simulation");
+            recorder.Accept(live with
+            {
+                Sensors = [.. live.Sensors, .. live.Sensors.Select(reading => reading with
+                {
+                    Identity = reading.Identity with { DeviceId = "debug-" + reading.Identity.DeviceId }
+                })]
+            });
+            var simulated = recorder.ReadFrame(null, new Dictionary<string, int>()).Series;
+            TestAssert.Equal($"{brand} (gpu0)", simulated.Single(series => series.Trace.Key == key).Trace.Source);
+            TestAssert.True(simulated.Any(series => series.Trace.Source == $"{brand} (debug-gpu0)"), "The second card must have a distinct label.");
+
+            recorder.SwitchMode("live");
+            recorder.Accept(live);
+            var restored = recorder.ReadFrame(null, new Dictionary<string, int>()).Series;
+            TestAssert.Equal(original.Length, restored.Length);
+            TestAssert.True(restored.Single(series => series.Trace.Key == key) is { Selected: true, Available: true }, "Keep live selections.");
+            TestAssert.True(restored.Where(series => series.Trace.DeviceId == "gpu0").All(series =>
+                series.Trace.Source == brand && series.Trace.Label.StartsWith($"{brand} · ", StringComparison.Ordinal)),
+                "Single-card source and metric labels must omit device IDs.");
+        }
+    }
+
+    private static void KeepsSimulatedSamplesOutOfLiveSelectors()
+    {
+        var clock = new RecordingClock();
+        var recorder = Create(clock);
+        var live = Frame(clock, 1);
+        var simulated = live with
+        {
+            Sensors = [.. live.Sensors.Select(reading => reading with { Identity = reading.Identity with { DeviceId = "debug-card" } })]
+        };
+
+        recorder.SwitchMode("simulation");
+        recorder.Accept(simulated);
+        var pin = recorder.ReadFrame(null, new Dictionary<string, int>()).Series.First(series => series.Trace.Group == "Pin current");
+        recorder.Select(pin.Trace.Key, true);
+        recorder.Start();
+        recorder.Accept(simulated);
+        recorder.SwitchMode("live");
+        recorder.Accept(live);
+
+        var restored = recorder.ReadFrame(null, new Dictionary<string, int>()).Series;
+        TestAssert.True(restored.Single(series => series.Trace.DeviceId == "debug-card").SelectorTrace is null, "Keep recorded pins off the live selector.");
+        TestAssert.True(restored.Any(series => series.Trace.Label == "ROG Astral · P1"), "A recorded card must not affect live pin labels.");
+        TestAssert.Equal(pin.Trace.Key, recorder.CompletedSession().Series.Single().Trace.Key);
+        recorder.Clear();
+        TestAssert.False(recorder.ReadFrame(null, new Dictionary<string, int>()).Series.Any(series => series.Trace.DeviceId == "debug-card"),
+            "Clearing the recording should release the remaining simulated traces.");
     }
 
     private static void RecordsGpuDiagnosticsPerPhysicalCard()

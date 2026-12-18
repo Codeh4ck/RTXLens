@@ -15,21 +15,28 @@ public sealed partial record PopupWarning(string Title, string Source, string De
     public static PopupWarning FromState(WarningState state, bool simulation = false)
     {
         var (source, title) = Describe(state.Title, state.PluginId, simulation);
+        if (WireViewWarningLinks.IsWireView(state))
+        {
+            source += " · " + WireViewWarningLinks.Label(state.DeviceId);
+        }
+
         return Create(title, source, state.Detail, state.Phase);
     }
 
-    public static PopupWarning FromIncident(WarningIncident incident, string source, string title) =>
-        Create(title, source, incident.Detail ?? "");
+    public static PopupWarning FromIncident(WarningIncident incident, string source, string title) => Create(title, source, incident.Detail ?? "");
 
     public static (string Source, string Title) Describe(string title, string pluginId, bool simulation = false)
     {
         const string debugPrefix = "Debug · ";
+
         if (title.StartsWith(debugPrefix, StringComparison.OrdinalIgnoreCase))
         {
             simulation = true;
             title = title[debugPrefix.Length..];
         }
+
         var split = title.LastIndexOf(" · ", StringComparison.Ordinal);
+
         var source = split >= 0 ? title[..split] : pluginId switch
         {
             AsusIdentity.Id => AsusIdentity.DisplayName,
@@ -38,6 +45,7 @@ public sealed partial record PopupWarning(string Title, string Source, string De
             "generic-nvidia" => "NVIDIA",
             _ => pluginId
         };
+
         if (simulation)
         {
             source = "Debug · " + source;
@@ -50,22 +58,26 @@ public sealed partial record PopupWarning(string Title, string Source, string De
     {
         var context = "";
         var profile = detail.IndexOf(" (Profile: ", StringComparison.Ordinal);
+
         if (profile >= 0 && detail.EndsWith(')'))
         {
             context = detail[(profile + 2)..^1];
             detail = detail[..profile];
         }
+
         if (phase != WarningPhase.Active)
         {
             var status = phase == WarningPhase.Unavailable ? "Unable to verify" : phase.ToString();
             context = context.Length == 0 ? status : $"{status} · {context}";
         }
 
-        // Only replace the known telemetry format. Keep arbitrary firmware messages intact.
+        // Only replace the known telemetry format. Keep arbitrary firmware messages intact
         var temperature = TemperatureDetail().Match(detail);
+
         if (temperature.Success)
         {
-            return new(title, source, "", context, [new("Measured", temperature.Groups[1].Value), new("Threshold", temperature.Groups[2].Value)]);
+            return new(title, source, "", context, [new("Measured", temperature.Groups[1].Value),
+                new("Threshold", temperature.Groups[2].Value)]);
         }
 
         var match = PinDetail().Match(detail);
@@ -77,6 +89,7 @@ public sealed partial record PopupWarning(string Title, string Source, string De
         var pins = match.Groups["pin"].Captures;
         var values = match.Groups["value"].Captures;
         var readings = new List<PopupReading>(pins.Count + 1);
+
         for (var i = 0; i < pins.Count; i++)
         {
             readings.Add(new(pins[i].Value, values[i].Value));

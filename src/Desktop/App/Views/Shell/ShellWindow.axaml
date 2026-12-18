@@ -3,6 +3,7 @@
         xmlns:views="using:RTXLens.App.Views.Shell"
         xmlns:svg="clr-namespace:Avalonia.Svg;assembly=Svg.Controls.Avalonia"
         xmlns:shell="using:RTXLens.App.ViewModels.Shell"
+        xmlns:warnings="using:RTXLens.WarningUI"
         xmlns:telemetry="using:RTXLens.Presentation.Telemetry"
         x:Class="RTXLens.App.Views.Shell.ShellWindow"
         x:DataType="shell:ShellViewModel"
@@ -49,7 +50,10 @@
                         BorderBrush="{DynamicResource ErrorBrush}" BorderThickness="3,0,0,0" CornerRadius="6" Padding="12,8" Margin="0,0,0,8">
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10">
                         <PathIcon Width="18" Height="18" Foreground="{DynamicResource ErrorBrush}" Data="M12 2L24 22H0ZM11 8V15H13V8ZM11 17V19H13V17Z"/>
-                        <TextBlock Grid.Column="1" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" Text="{Binding Dashboard.WarningBanner}"/>
+                        <WrapPanel Grid.Column="1" VerticalAlignment="Center" ItemSpacing="12" LineSpacing="6">
+                            <TextBlock VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource TextBrush}" Text="{Binding Dashboard.WarningBanner}"/>
+                            <warnings:WireViewWarningLinks x:Name="WarningDevices"/>
+                        </WrapPanel>
                         <Button Grid.Column="2" Content="View warnings" Click="OpenCurrentWarnings" Classes="desktop-action error-action"/>
                     </Grid>
                 </Border>

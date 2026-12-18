@@ -1,6 +1,8 @@
 using RTXLens.Plugins.Asus.Contracts.Warnings;
 using System.Text.Json;
 using RTXLens.Client.Serialization;
+using RTXLens.App.ViewModels.Shell;
+using RTXLens.Contracts.Mobile;
 using RTXLens.Contracts.Alerts;
 using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Discovery;
@@ -26,9 +28,15 @@ internal static class DebugSessionTests
     public static async Task RunAsync(TestRunner runner)
     {
         runner.Run(StartsDisabledAndBuildsAllPluginsWithoutAService);
+        await runner.RunAsync(SimulationAlertsFollowTheSelectedServiceAsync);
         runner.Run(SimulatesMultipleGpusThroughTheHardwareReader);
+        runner.Run(SwitchingDevicesDoesNotChangeThePrimaryOrMixReadings);
+        await runner.RunAsync(SimulatesIndependentWireViewsOnLiveAndVirtualCardsAsync);
+        await runner.RunAsync(CombinesLiveAndVirtualGpusWithoutMixingReadingsAsync);
         runner.Run(EditsEveryMetricWithoutLosingItsIdentity);
         runner.Run(OverridesOnlySelectedMetricsAndPreservesTheLiveFrame);
+        runner.Run(MultiGpuOverridesFollowOnlyTheInstalledAstral);
+        runner.Run(SimulationKeepsLiveHeadroomUntilPinsAreOverridden);
         runner.Run(DoesNotRefreshLiveTimestampsOnSimulationTicks);
         runner.Run(SimulatesPluginInstallationEnablementAndRecovery);
         runner.Run(SupportsMissingStaleAndResetMetrics);
@@ -41,6 +49,171 @@ internal static class DebugSessionTests
         runner.Run(ResolvesSelectionsAgainstTheEffectiveReadings);
         await runner.RunAsync(ConfigurationAndDeviceCommandsRemainLocalAsync);
         await runner.RunAsync(WireViewSettingsAreEditableOnlyForTheCurrentSimulatedDeviceAsync);
+    }
+
+    private static async Task SimulationAlertsFollowTheSelectedServiceAsync()
+    {
+        var warning = new WarningNotification("test", "Low pin voltage", "P1: 10.6 V");
+        var calls = new List<bool>();
+        var response = new MobileAccessResponse(true, SimulationPushQueued: true);
+
+        Task<MobileAccessResponse> Send(bool debug, MobileAccessRequest request, CancellationToken token)
+        {
+            calls.Add(debug);
+            TestAssert.Equal(MobileAccessOperation.PublishSimulationWarning, request.Operation);
+            TestAssert.Equal(new MobileSimulationWarning(warning.Title, warning.Message), request.SimulationWarning);
+            return Task.FromResult(response);
+        }
+
+        Task<string> Publish(string host, int port) =>
+            ShellViewModel.SendMobileSimulationWarningAsync(new Uri($"http://{host}:{port}/"), warning, Send, CancellationToken.None);
+
+        TestAssert.Equal("Mobile push queued.", await Publish("localhost", ServiceEndpoint.LivePort));
+        response = new(true, SimulationPushQueued: false);
+        TestAssert.True((await Publish("127.0.0.1", ServiceEndpoint.DebugPort)).Contains("In-app alert only"), "Push was not queued.");
+        response = new(false, Error: "Simulation warnings require the Debug mobile listener.");
+        TestAssert.True((await Publish("localhost", ServiceEndpoint.LivePort)).Contains("Update the installed"), "Old services require an update.");
+        await Publish("workstation", ServiceEndpoint.LivePort);
+        await Publish("localhost", 8000);
+        TestAssert.True(calls.SequenceEqual([false, true, false]), "Only the selected local service should receive each alert.");
+    }
+
+    private static async Task SimulatesIndependentWireViewsOnLiveAndVirtualCardsAsync()
+    {
+        const string wire = "wireview-pro2";
+        var now = DateTimeOffset.UtcNow;
+        var session = Live(now);
+        var workstation = session.Workstation;
+        workstation.Enabled = true;
+        var api = new DebugMonitoringApi(session, TimeProvider.System);
+        var first = workstation.Cards[0];
+        var generic = workstation.Cards[2];
+        var installed = workstation.LiveWireView!.Editor;
+        var astralMeter = first.WireView.Editor;
+        var genericMeter = generic.WireView.Editor;
+        TestAssert.False(session.Compose(now).Snapshot.AllSensors().Any(item => item.Identity.PluginId == wire), "Meters start disabled.");
+
+        installed.Enabled = astralMeter.Enabled = genericMeter.Enabled = true;
+        var targets = session.WorkstationCatalog!.Targets.Where(target => target.PluginId == wire).ToArray();
+        TestAssert.Equal(3, targets.Select(target => target.DeviceId).Distinct().Count());
+        var profile = new DeviceWarningProfile { Id = "wire", Name = "WireView", PluginId = wire,
+            Limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5090) with { OvercurrentMilliseconds = 500 } };
+        await api.SaveDeviceWarningProfileAsync(profile, CancellationToken.None);
+        var current = Pin(genericMeter, SensorMetric.Current, 1);
+        Set(current, 11);
+        Set(genericMeter.Metrics.Single(item => item.Definition is { Component: SensorComponent.MonitorBoard, Metric: SensorMetric.Temperature, Channel: 1 }), 72);
+        Set(astralMeter.Metrics.Single(item => item.Definition.Metric == SensorMetric.FaultStatus), 8);
+        Set(installed.Metrics.Single(item => item.Definition.Metric == SensorMetric.FaultLog), 32);
+        session.Compose(now);
+        var frame = session.Compose(now.AddSeconds(1));
+        var snapshot = frame.Snapshot;
+        TestAssert.Equal(3, snapshot.PinWarningLimits!.Count(item => item.PluginId == wire));
+        TestAssert.Equal(5d, Read(installed, SensorMetric.Current, 1));
+        TestAssert.Equal(first.Pins[0].Amps, Read(astralMeter, SensorMetric.Current, 1));
+        TestAssert.Equal(11d, Read(genericMeter, SensorMetric.Current, 1));
+        TestAssert.Equal(132d, Read(genericMeter, SensorMetric.Power, 1));
+        TestAssert.Equal(72d, Read(genericMeter, SensorMetric.Temperature, 1));
+        TestAssert.Equal(40d, Read(astralMeter, SensorMetric.Temperature, 1));
+        TestAssert.Equal(32d, Read(installed, SensorMetric.FaultLog));
+        TestAssert.Equal(0d, Read(installed, SensorMetric.FaultStatus));
+        TestAssert.Equal(astralMeter.DeviceId, snapshot.Warnings!.States.Single(item => item is { PluginId: wire, ProfileId: null }).DeviceId);
+        TestAssert.True(snapshot.Warnings.States.Any(item => item.ProfileId == profile.Id && item.DeviceId == genericMeter.DeviceId),
+            "An attached meter should trigger its own warning profile.");
+
+        var dashboard = new DashboardViewModel { FindWireViewGpu = workstation.FindWireViewGpu };
+        dashboard.SetCatalog(frame.Catalog);
+        dashboard.SetConfiguration(frame.Configuration);
+        dashboard.Apply(snapshot, new(), snapshot.Timestamp);
+        var panel = dashboard.ReportingPanels.Single(item => item.IsWireView);
+        dashboard.SelectDevice(panel, genericMeter.DeviceId);
+        TestAssert.Equal(11d, panel.Pins[0].Current);
+        TestAssert.Equal(generic.Device.Id, dashboard.GpuStatus.DeviceText);
+        TestAssert.True(first.Primary, "Selecting a meter must not change the primary GPU.");
+
+        await api.SaveDeviceWarningProfileAsync(profile with { DeviceId = installed.DeviceId }, CancellationToken.None);
+        workstation.SelectLive();
+        var astral = session.Plugins[1];
+        astral.ModeIndex = (int)DebugSourceMode.Override;
+        Set(Pin(astral, SensorMetric.Current, 1), 7.5);
+        snapshot = session.Compose(now.AddMilliseconds(1500)).Snapshot;
+        TestAssert.Equal(installed.DeviceId, snapshot.PinWarningLimits!.Single(item => item.PluginId == wire).DeviceId);
+        TestAssert.Equal(7.5d, Read(installed, SensorMetric.Current, 1));
+        TestAssert.Equal(11d, Read(genericMeter, SensorMetric.Current, 1));
+
+        var config = await api.GetWireViewConfigurationAsync(astralMeter.DeviceId, CancellationToken.None);
+        var other = await api.GetWireViewConfigurationAsync(installed.DeviceId, CancellationToken.None);
+        TestAssert.Throws<InvalidOperationException>(() => session.ApplySimulatedWireViewConfiguration(installed.DeviceId, config));
+        var saved = await api.ApplyWireViewConfigurationAsync(astralMeter.DeviceId, config with { FriendlyName = "First meter" }, CancellationToken.None);
+        TestAssert.Equal(other, await api.GetWireViewConfigurationAsync(installed.DeviceId, CancellationToken.None));
+        await api.ClearWireViewFaultsAsync(installed.DeviceId, new ClearFaultsRequest { FaultLogMask = 32 }, CancellationToken.None);
+
+        workstation.Reorder();
+        workstation.Select(generic);
+        TestAssert.Equal(saved, await api.GetWireViewConfigurationAsync(astralMeter.DeviceId, CancellationToken.None));
+        snapshot = session.Compose(now.AddSeconds(2)).Snapshot;
+        TestAssert.Equal(11d, Read(genericMeter, SensorMetric.Current, 1));
+        TestAssert.Equal(7.5d, Read(installed, SensorMetric.Current, 1));
+        TestAssert.Equal(0d, Read(installed, SensorMetric.FaultLog));
+        TestAssert.Equal(8d, Read(astralMeter, SensorMetric.FaultStatus));
+        generic.Connected = false;
+        TestAssert.False(session.WorkstationCatalog!.Targets.Any(target => target.DeviceId == genericMeter.DeviceId), "Disconnected meters leave the picker.");
+        generic.Connected = true;
+        current.Reset();
+        snapshot = session.Compose(now.AddSeconds(3)).Snapshot;
+        TestAssert.Equal(generic.Pins[0].Amps, Read(genericMeter, SensorMetric.Current, 1));
+        TestAssert.Equal(8d, Read(astralMeter, SensorMetric.FaultStatus));
+        workstation.Remove(first);
+        installed.Enabled = genericMeter.Enabled = false;
+        TestAssert.False(session.Compose(now.AddSeconds(4)).Catalog.Plugins.Any(item => item.Id == wire), "The last meter should remove the virtual plugin.");
+        var standalone = session.Plugins.Single(item => item.Id == wire);
+        standalone.ModeIndex = (int)DebugSourceMode.Simulated;
+        snapshot = session.Compose(now.AddSeconds(5)).Snapshot;
+        TestAssert.False(snapshot.PinWarningLimits!.Any(item => item.PluginId == wire && item.DeviceId == standalone.DeviceId), "A detached meter's profile must not transfer to the standalone meter.");
+        session.ResetAll();
+        TestAssert.False(workstation.Cards.Any(card => card.WireView.Editor.Enabled), "Reset clears meter attachments.");
+
+        double? Read(DebugPluginViewModel meter, SensorMetric metric, int? pin = null) =>
+            snapshot.AllSensors().Single(item => item.Identity.PluginId == wire && item.Identity.DeviceId == meter.DeviceId
+                && item.Identity.Component == (metric == SensorMetric.Temperature || pin is null ? SensorComponent.MonitorBoard : SensorComponent.GpuPin)
+                && item.Identity.Metric == metric && item.Identity.Channel == pin).Value;
+
+        static void Set(DebugMetricViewModel metric, double value)
+        {
+            metric.ModeIndex = (int)DebugMetricMode.Fixed;
+            metric.Value = value;
+        }
+    }
+
+    private static void SwitchingDevicesDoesNotChangeThePrimaryOrMixReadings()
+    {
+        var session = new DebugSession { Enabled = true };
+        var workstation = session.Workstation;
+        workstation.Enabled = true;
+        var first = workstation.Cards[0];
+        var second = workstation.Cards[1];
+        second.Pins[0].Amps = 8.25;
+        var now = DateTimeOffset.UtcNow;
+        var frame = session.Compose(now);
+        var dashboard = new DashboardViewModel();
+        dashboard.SetCatalog(frame.Catalog);
+        dashboard.SetConfiguration(frame.Configuration);
+        dashboard.Apply(frame.Snapshot, new(), now);
+        var astral = dashboard.Panels.Single(panel => panel.IsAsus);
+        var nvidia = dashboard.Panels.Single(panel => panel.IsNvidia);
+        TestAssert.Equal(2, astral.DeviceIds.Length);
+        TestAssert.Equal(3, nvidia.DeviceIds.Length);
+        dashboard.SelectDevice(astral, second.Device.Id);
+        TestAssert.Equal<double?>(8.25, astral.Pins[0].Current);
+        TestAssert.Equal(second.Device.Id, dashboard.GpuStatus.DeviceText);
+        TestAssert.Equal(first.Device.Id, nvidia.DisplayedDeviceId);
+        TestAssert.True(first.Primary, "Viewing a different card must not change the primary.");
+        workstation.Reorder();
+        dashboard.Apply(session.Compose(now).Snapshot, new(), now, detailPanelId: astral.Id);
+        TestAssert.Equal(second.Device.Id, astral.DisplayedDeviceId);
+        second.Connected = false;
+        dashboard.Apply(session.Compose(now).Snapshot, new(), now, detailPanelId: astral.Id);
+        TestAssert.Equal(first.Device.Id, astral.DisplayedDeviceId);
+        TestAssert.Equal(1, astral.DeviceIds.Length);
     }
 
     private static void SimulatesMultipleGpusThroughTheHardwareReader()
@@ -94,6 +267,70 @@ internal static class DebugSessionTests
         TestAssert.False(workstation.Enabled, "Reset must leave multi-GPU simulation off.");
     }
 
+    private static async Task CombinesLiveAndVirtualGpusWithoutMixingReadingsAsync()
+    {
+        const string astral = "asus-astral";
+        var now = DateTimeOffset.UtcNow;
+        var session = Live(now);
+        var workstation = session.Workstation;
+        workstation.Enabled = true;
+        var api = new DebugMonitoringApi(session, TimeProvider.System);
+        var first = workstation.Cards[0];
+        var second = workstation.Cards[1];
+        var limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5090) with { OvercurrentAmperes = 9, OvercurrentMilliseconds = 500 };
+        var profile = new DeviceWarningProfile { Name = "Astral", Id = "automatic", PluginId = astral, Limits = limits };
+        session.SetWarningProfiles(new([profile], [new(astral, "gpu", "Installed")], limits, limits, "5090", new()), null);
+
+        var catalog = await api.GetDeviceWarningProfilesAsync(CancellationToken.None);
+        TestAssert.Equal(3, catalog.Targets.Length);
+        TestAssert.Equal(3, (await api.GetAsusDevicesAsync(CancellationToken.None)).Length);
+        TestAssert.Equal(4, (await api.GetNvidiaDevicesAsync(CancellationToken.None)).Length);
+        TestAssert.True(catalog.Targets.Select(item => item.DeviceId).ToHashSet().SetEquals(["gpu", first.Device.Id, second.Device.Id]),
+            "Only the installed Astral and the two connected virtual Astrals should be pin targets.");
+
+        var frame = session.Compose(now);
+        var gpu = new GpuStatusViewModel();
+        gpu.Apply(frame.Snapshot, frame.Configuration, new AppPreferences(), now);
+        TestAssert.True(gpu is { HasSecondFan: true, HasVramUsage: true, HasHotspotTemperature: true, HasSystemClock: true, HasCrossbarClock: true }
+                        && gpu.CoreVoltageText.Contains("mV") && gpu.CoreClock.Value.Contains("MHz") && gpu.MemoryClock.Value.Contains("MHz"),
+            "A virtual primary should provide the full GPU status panel.");
+        TestAssert.True(frame.Snapshot.Sensors.Any(item => item.Identity.Component == SensorComponent.GpuPcie)
+            && frame.Snapshot.Sensors.Any(item => item.Identity.Component == SensorComponent.GpuPowerLimits), "Include PCIe and power diagnostics.");
+
+        var panel = new HardwarePanelViewModel(frame.Catalog.Plugins.Single(item => item.Id == astral));
+        panel.Apply(frame.Snapshot, new AppPreferences(), now);
+        TestAssert.True(panel.Pins.All(pin => pin.Headroom.EndsWith(" A", StringComparison.Ordinal)), "All six pins should have headroom.");
+        TestAssert.True(frame.Snapshot.PinWarningLimits!.Select(limit => limit.DeviceId).ToHashSet().SetEquals(["gpu", first.Device.Id, second.Device.Id]),
+            "Automatic profiles must monitor installed and virtual Astrals together.");
+
+        var pinned = profile with { Id = "secondary", DeviceId = second.Device.Id, Limits = limits with { OvercurrentAmperes = 7 } };
+        await api.SaveDeviceWarningProfileAsync(pinned, CancellationToken.None);
+        second.Pins[0].Amps = 8;
+        session.Compose(now);
+        var snapshot = session.Compose(now.AddSeconds(1)).Snapshot;
+        TestAssert.True(snapshot.Warnings!.States.Any(state => state.ProfileId == pinned.Id && state.DeviceId == second.Device.Id),
+            "An explicit secondary target should trigger while the primary is being displayed.");
+        TestAssert.True(snapshot.Sensors.All(item => item.Identity.DeviceId == first.Device.Id), "Secondary pins must stay off the primary dashboard.");
+        TestAssert.Equal(9d, snapshot.PinWarningLimits!.Single(limit => limit.DeviceId == first.Device.Id).OvercurrentAmperes);
+
+        workstation.Select(second);
+        TestAssert.Equal(7d, session.Compose(now.AddSeconds(2)).Snapshot.PinWarningLimits!.Single(limit => limit.DeviceId == second.Device.Id).OvercurrentAmperes);
+        await api.DeleteDeviceWarningProfileAsync(pinned.Id, CancellationToken.None);
+        await api.DeleteDeviceWarningProfileAsync(profile.Id, CancellationToken.None);
+        TestAssert.Equal(0, session.Compose(now.AddSeconds(2)).Snapshot.PinWarningLimits!.Length);
+        await api.SaveDeviceWarningProfileAsync(profile, CancellationToken.None);
+        workstation.SelectLive();
+        snapshot = session.Compose(now.AddSeconds(3)).Snapshot;
+        TestAssert.Equal(9d, snapshot.PinWarningLimits!.Single(limit => limit.DeviceId == "gpu").OvercurrentAmperes);
+        TestAssert.True(snapshot.Sensors.Length == 2 && snapshot.Sensors.All(item => item.Identity.DeviceId == "gpu" && item.ObservedAt == now),
+            "The live primary must retain its original readings and time.");
+        session.ReceiveSnapshot(null);
+        TestAssert.Equal(0, session.Compose(now.AddSeconds(4)).Snapshot.Sensors.Length);
+        workstation.Enabled = false;
+        workstation.Enabled = true;
+        TestAssert.Equal(profile, (await api.GetDeviceWarningProfilesAsync(CancellationToken.None)).Profiles.Single());
+    }
+
     private static void StartsDisabledAndBuildsAllPluginsWithoutAService()
     {
         var session = new DebugSession();
@@ -145,6 +382,93 @@ internal static class DebugSessionTests
         TestAssert.Equal<double?>(5, frame.Snapshot.Sensors.Single(reading => reading.Identity.Metric == SensorMetric.Current).Value);
         session.Enabled = false;
         TestAssert.Throws<InvalidOperationException>(() => session.Compose(now));
+    }
+
+    private static void MultiGpuOverridesFollowOnlyTheInstalledAstral()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var session = Live(now);
+        var astral = session.Plugins[1];
+        var pins = Enumerable.Range(1, 6).Select(pin => new SensorReading(
+            new SensorIdentity(astral.Id, "gpu", SensorComponent.GpuPin, SensorMetric.Current, pin), SensorUnit.Amperes, 0.52, now)).ToArray();
+        session.ReceiveSnapshot(new SensorSnapshot(1, 1, now, pins, [new PluginHealth(astral.Id, PluginState.Ready, now, null)], []));
+        var limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5090) with { OvercurrentAmperes = 9, OvercurrentMilliseconds = 500 };
+        var profile = new DeviceWarningProfile { Id = "installed", Name = "Installed", PluginId = astral.Id, DeviceId = "gpu", Limits = limits };
+        session.SetWarningProfiles(new([profile], [], limits, limits, "5090", new()), null);
+        var workstation = session.Workstation;
+        workstation.Enabled = true;
+        workstation.SelectLive();
+        astral.ModeIndex = (int)DebugSourceMode.Override;
+        var p1 = Pin(astral, SensorMetric.Current, 1);
+        p1.ModeIndex = (int)DebugMetricMode.Fixed;
+        p1.Value = 14.7;
+
+        var frame = session.Compose(now);
+        TestAssert.Equal($"{0.52:0.###} A", p1.LiveText);
+        TestAssert.Equal($"{14.7:0.###} A", p1.EffectiveValueText);
+        var panel = new HardwarePanelViewModel(frame.Catalog.Plugins.Single(item => item.Id == astral.Id));
+        panel.Apply(frame.Snapshot, new AppPreferences(), now);
+        TestAssert.Equal<double?>(14.7, panel.Pins[0].Current);
+        TestAssert.Equal<double?>(0.52, panel.Pins[1].Current);
+        TestAssert.Equal($"{-5.7:0.##} A", panel.Pins[0].Headroom);
+        TestAssert.True(session.Compose(now.AddSeconds(1)).Snapshot.Warnings!.States.Any(item =>
+            item.ProfileId == profile.Id && item.DeviceId == "gpu" && item.TypeId.EndsWith("/monitor-overcurrent", StringComparison.Ordinal)),
+            "A fixed live pin must trigger its local warning after the configured delay.");
+
+        workstation.Select(workstation.Cards[0]);
+        frame = session.Compose(now.AddSeconds(2));
+        TestAssert.True(frame.Snapshot.Sensors.All(item => item.Identity.DeviceId == workstation.Cards[0].Device.Id),
+            "An installed GPU override must not change the virtual primary.");
+        TestAssert.True(frame.Snapshot.Warnings!.States.Any(item => item.DeviceId == "gpu" && item.ProfileId == profile.Id),
+            "Explicit profiles for the installed GPU must still see its effective readings.");
+        TestAssert.Equal($"{14.7:0.###} A", p1.EffectiveValueText);
+        workstation.SelectLive();
+        p1.Reset();
+        session.Compose(now.AddSeconds(3));
+        TestAssert.Equal(p1.LiveText, p1.EffectiveValueText);
+        TestAssert.Equal<double?>(0.52, pins[0].Value);
+    }
+
+    private static void SimulationKeepsLiveHeadroomUntilPinsAreOverridden()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var session = Live(now);
+        var astral = session.Plugins[1];
+        var live = session.Compose(now).Snapshot with { PinWarningLimits = [new(astral.Id, "gpu", 9)] };
+        session.ReceiveSnapshot(live);
+        var panel = new HardwarePanelViewModel(session.Compose(now).Catalog.Plugins.Single(item => item.Id == astral.Id));
+
+        void CheckHeadroom(string expected)
+        {
+            var snapshot = session.Compose(now).Snapshot;
+            panel.Apply(snapshot, new AppPreferences(), now);
+            TestAssert.Equal(expected, panel.Pins[0].Headroom);
+            TestAssert.Equal(1, snapshot.PinWarningLimits!.Count(limit => limit.DeviceId == "gpu"));
+        }
+
+        CheckHeadroom("+4 A");
+        var limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5090) with { OvercurrentAmperes = 8 };
+        var profile = new DeviceWarningProfile { Id = "astral", Name = "Astral", PluginId = astral.Id, Limits = limits };
+        session.SetWarningProfiles(new([profile], [], limits, limits, "5090", new()), null);
+        CheckHeadroom("+4 A");
+        session.Workstation.Enabled = true;
+        session.Workstation.SelectLive();
+        CheckHeadroom("+3 A");
+        session.Workstation.Enabled = false;
+        CheckHeadroom("+4 A");
+
+        astral.ModeIndex = (int)DebugSourceMode.Override;
+        CheckHeadroom("+4 A");
+        var pin = Pin(astral, SensorMetric.Current, 1);
+        pin.ModeIndex = (int)DebugMetricMode.Fixed;
+        pin.Value = 7;
+        CheckHeadroom("+1 A");
+        astral.ModeIndex = (int)DebugSourceMode.Live;
+        CheckHeadroom("+4 A");
+
+        session.ReceiveSnapshot(live with { PinWarningLimits = [] });
+        panel.Apply(session.Compose(now).Snapshot, new AppPreferences(), now);
+        TestAssert.Equal("—", panel.Pins[0].Headroom);
     }
 
     private static void DoesNotRefreshLiveTimestampsOnSimulationTicks()
@@ -326,7 +650,7 @@ internal static class DebugSessionTests
         TestAssert.Equal<double?>(75, snapshot.Sensors.Single(reading => reading.Identity.PluginId == plugin.Id && reading.Identity.Metric == SensorMetric.FanDuty).Value);
         await api.RestartServiceAsync(CancellationToken.None);
         await api.RestartPluginAsync(plugin.Id, CancellationToken.None);
-        await api.ClearWireViewFaultsAsync(new ClearFaultsRequest { FaultStatusMask = ushort.MaxValue }, CancellationToken.None);
+        TestAssert.Throws<IOException>(() => api.ClearWireViewFaultsAsync("missing", new ClearFaultsRequest { FaultStatusMask = ushort.MaxValue }, CancellationToken.None));
         TestAssert.Equal("debug.invalid", api.Address.Host);
         TestAssert.Throws<InvalidOperationException>(() => session.SetConfiguration(original.Configuration, original.Version!));
     }
@@ -336,33 +660,33 @@ internal static class DebugSessionTests
         var session = Simulated();
         var wireView = session.Plugins.Single(plugin => plugin.Id == "wireview-pro2");
         var api = new DebugMonitoringApi(session, TimeProvider.System);
-        var initial = await api.GetWireViewConfigurationAsync(CancellationToken.None);
+        var initial = await api.GetWireViewConfigurationAsync(wireView.DeviceId, CancellationToken.None);
         var display = initial.Display ?? throw new InvalidOperationException("The editor requires a complete display configuration.");
 
-        TestAssert.Throws<ArgumentException>(() => session.ApplySimulatedWireViewConfiguration(
+        TestAssert.Throws<ArgumentException>(() => session.ApplySimulatedWireViewConfiguration(wireView.DeviceId,
             initial with { WireOcpFaultThresholdA = 9.25 }));
 
         var changes = initial with { FriendlyName = "Edited in simulation", Display = display with { Rotation = 1 } };
-        var saved = await api.ApplyWireViewConfigurationAsync(changes, CancellationToken.None);
+        var saved = await api.ApplyWireViewConfigurationAsync(wireView.DeviceId, changes, CancellationToken.None);
 
         TestAssert.Equal(changes.FriendlyName, saved.FriendlyName);
         TestAssert.Equal(changes.Display, saved.Display);
-        var reloaded = await api.GetWireViewConfigurationAsync(CancellationToken.None);
+        var reloaded = await api.GetWireViewConfigurationAsync(wireView.DeviceId, CancellationToken.None);
         TestAssert.Equal(saved, reloaded);
         TestAssert.False(ReferenceEquals(saved, reloaded), "Refresh must return a new snapshot so the editor discards unsaved edits.");
-        TestAssert.Throws<InvalidOperationException>(() => session.ApplySimulatedWireViewConfiguration(changes));
+        TestAssert.Throws<InvalidOperationException>(() => session.ApplySimulatedWireViewConfiguration(wireView.DeviceId, changes));
 
         wireView.ModeIndex = (int)DebugSourceMode.Override;
-        TestAssert.Equal(null, session.GetSimulatedWireViewConfiguration());
-        TestAssert.Throws<InvalidOperationException>(() => session.ApplySimulatedWireViewConfiguration(saved));
+        TestAssert.Equal(null, session.GetSimulatedWireViewConfiguration(wireView.DeviceId));
+        TestAssert.Throws<InvalidOperationException>(() => session.ApplySimulatedWireViewConfiguration(wireView.DeviceId, saved));
 
         wireView.ModeIndex = (int)DebugSourceMode.Simulated;
         wireView.DeviceId = "debug-wireview-replacement";
-        TestAssert.Throws<InvalidOperationException>(() => session.ApplySimulatedWireViewConfiguration(saved));
+        TestAssert.Throws<InvalidOperationException>(() => session.ApplySimulatedWireViewConfiguration(wireView.DeviceId, saved));
 
         session.Enabled = false;
         session.Enabled = true;
-        var restarted = await api.GetWireViewConfigurationAsync(CancellationToken.None);
+        var restarted = await api.GetWireViewConfigurationAsync(wireView.DeviceId, CancellationToken.None);
         TestAssert.Equal(initial.FriendlyName, restarted.FriendlyName);
         TestAssert.Equal(display, restarted.Display);
         TestAssert.True(initial.EditToken != restarted.EditToken, "A new simulation must reject drafts from the previous session.");

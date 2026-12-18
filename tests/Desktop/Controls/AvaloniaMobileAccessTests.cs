@@ -164,9 +164,9 @@ internal static class AvaloniaMobileAccessTests
             var actionWindow = (MobileWarningActionsWindow)window.OwnedWindows.Single();
             var slider = actionWindow.GetVisualDescendants().OfType<Slider>()
                 .Single(control => AutomationProperties.GetName(control) == "Remote GPU power limit (watts)");
-            TestAssert.True(slider.IsEffectivelyVisible && !slider.IsEffectivelyEnabled,
+            TestAssert.True(slider is { IsEffectivelyVisible: true, IsEffectivelyEnabled: false },
                 "Show the slider as disabled while remote power reduction is off.");
-            TestAssert.True(slider.Minimum == 400 && slider.Maximum == 825.125 && slider.IsSnapToTickEnabled,
+            TestAssert.True(slider is { Minimum: 400, Maximum: 825.125, IsSnapToTickEnabled: true },
                 "Use the warning profile slider’s bounds and tick behavior, including XOC ranges.");
             var lowPower = actionWindow.GetVisualDescendants().OfType<ToggleSwitch>()
                 .Single(control => AutomationProperties.GetName(control) == "Allow remote GPU power reduction");
@@ -175,7 +175,7 @@ internal static class AvaloniaMobileAccessTests
 
             slider.Value = 500;
             var mismatch = actionWindow.GetVisualDescendants().OfType<ContentControl>().Single(control =>
-                control.IsVisible && control.Content is string text && text.Contains("• Lower limit", StringComparison.Ordinal));
+                control is { IsVisible: true, Content: string text } && text.Contains("• Lower limit", StringComparison.Ordinal));
             TestAssert.True(mismatch.Content is string warnings && warnings.Contains("• Higher limit", StringComparison.Ordinal)
                 && !warnings.Contains("• Matching limit", StringComparison.Ordinal) && !warnings.Contains("• Other GPU", StringComparison.Ordinal),
                 "List higher and lower limits on the chosen GPU, skipping matching limits and other GPUs.");

@@ -26,9 +26,11 @@ internal sealed partial class NotifierApp : Application
     private readonly HashSet<string> _visibleEpisodes = [];
     private readonly string _directory;
     private readonly EventWaitHandle _previewEvent;
+    private readonly HashSet<string> _soundingEpisodes = [];
+    private readonly DispatcherTimer _reload = new() { Interval = TimeSpan.FromMilliseconds(200) };
+
     private AppPreferences _prefs = new();
     private WarningSnapshot? _latest;
-    private readonly HashSet<string> _soundingEpisodes = [];
     private bool _previewPlaying;
     private IDisposable? _previewTimeout;
     private WarningPopup? _popup;
@@ -38,7 +40,6 @@ internal sealed partial class NotifierApp : Application
     private AppearanceViewModel _appearance = null!;
     private PreferencesStore _preferences = null!;
     private FileSystemWatcher? _watcher;
-    private readonly DispatcherTimer _reload = new() { Interval = TimeSpan.FromMilliseconds(200) };
 
     public NotifierApp() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         DesktopBuild.DataDirectoryName, "Avalonia"), Program.PreviewSignal) { }
@@ -63,11 +64,14 @@ internal sealed partial class NotifierApp : Application
         desktop.Exit += (_, _) =>
         {
             _stop.Cancel();
+
             foreground?.Dispose();
             _watcher?.Dispose();
+
             _reload.Stop();
             _previewTimeout?.Dispose();
             _previewSignal?.Unregister(null);
+
             WarningSoundPlayer.Stop();
         };
 
@@ -327,19 +331,25 @@ internal sealed partial class NotifierApp : Application
     private WarningPopup CreatePopup()
     {
         var desktop = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "Desktop", "RTXLens.App.exe"));
+        return !File.Exists(desktop) ? new WarningPopup() : new WarningPopup(() => Open(null), Open);
 
-        return new WarningPopup(File.Exists(desktop)
-            ? () =>
+        void Open(string? deviceId)
+        {
+            try
             {
-                try
+                var start = new ProcessStartInfo(desktop) { UseShellExecute = true, ArgumentList = { "--warnings" } };
+                if (deviceId is not null)
                 {
-                    Process.Start(new ProcessStartInfo(desktop, "--warnings") { UseShellExecute = true });
+                    start.ArgumentList.Add(deviceId);
                 }
-                catch (Win32Exception error)
-                {
-                    Log("Dashboard did not open", error);
-                }
-            } : null);
+
+                Process.Start(start);
+            }
+            catch (Win32Exception error)
+            {
+                Log("Dashboard did not open", error);
+            }
+        }
     }
 
     private void Play()

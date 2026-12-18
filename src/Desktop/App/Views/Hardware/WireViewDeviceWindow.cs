@@ -27,8 +27,10 @@ internal sealed class WireViewDeviceWindow : LensWindow
     private readonly ContentControl _editorHost = new();
     private readonly Button _refresh;
     private readonly Button _apply;
+
     private WireViewSettingsEditor? _editor;
     private DeviceConfig? _loaded;
+
     private bool _busy;
     private bool _closed;
 
@@ -37,11 +39,11 @@ internal sealed class WireViewDeviceWindow : LensWindow
         _shell = shell;
         _panel = panel;
         _api = shell.Api;
-        _device = panel.DeviceText;
+        _device = panel.DisplayedDeviceId ?? throw new InvalidOperationException("Select a WireView first.");
         _simulated = shell.IsSimulation;
         _lifetime = CancellationTokenSource.CreateLinkedTokenSource(shell.StopToken);
 
-        Title = "RTX Lens - WireView Pro II device settings";
+        Title = $"RTX Lens - WireView Pro II device settings · {_device}";
         Width = 830;
         Height = 780;
         MinWidth = 620;
@@ -50,30 +52,41 @@ internal sealed class WireViewDeviceWindow : LensWindow
 
         _refresh = ActionButton("Refresh", "refresh", RefreshAsync);
         _apply = CommitButton("Apply", ApplyAsync);
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _refresh, _apply } };
+
+
         var header = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), ColumnSpacing = 12 };
         header.Children.Add(new StackPanel { Spacing = 4, Children = { _firmware, _description } });
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { _refresh, _apply } };
         Grid.SetColumn(actions, 1);
         header.Children.Add(actions);
 
         var scroll = Scroll(_editorHost);
         _editorHost.Margin = new Thickness(0, 0, PageScrollbarGutter, 0);
+
         var layout = new Grid { Margin = new Thickness(20), RowDefinitions = new RowDefinitions("Auto,Auto,*"), RowSpacing = 12 };
         layout.Children.Add(header);
+
         Grid.SetRow(_alert, 1);
         layout.Children.Add(_alert);
+
         Grid.SetRow(scroll, 2);
         layout.Children.Add(scroll);
+
         Body = layout;
 
         Opened += async (_, _) => await RefreshAsync();
+
         _panel.PropertyChanged += PanelChanged;
         _shell.PropertyChanged += ShellChanged;
+
         Closed += (_, _) =>
         {
             _closed = true;
+
             _panel.PropertyChanged -= PanelChanged;
             _shell.PropertyChanged -= ShellChanged;
+
             _lifetime.Cancel();
             _lifetime.Dispose();
         };
@@ -81,12 +94,12 @@ internal sealed class WireViewDeviceWindow : LensWindow
         UpdateActions();
     }
 
-    private bool IsCurrent => !_closed && ReferenceEquals(_shell.Api, _api)
-        && _shell.CanOpenWireViewSettings && _shell.Dashboard.Panels.Contains(_panel) && _panel.IsReporting && _panel.DeviceText == _device;
+    internal bool IsCurrent => !_closed && ReferenceEquals(_shell.Api, _api)
+        && _shell.CanOpenWireViewSettings && _shell.Dashboard.Panels.Contains(_panel) && _panel.IsReporting && _panel.DisplayedDeviceId == _device;
 
     private void PanelChanged(object? sender, PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(HardwarePanelViewModel.IsReporting) or nameof(HardwarePanelViewModel.DeviceText))
+        if (args.PropertyName is nameof(HardwarePanelViewModel.IsReporting) or nameof(HardwarePanelViewModel.DisplayedDeviceId))
         {
             if (!IsCurrent)
             {
@@ -115,11 +128,13 @@ internal sealed class WireViewDeviceWindow : LensWindow
 
         _busy = true;
         _loaded = null;
+
         UpdateActions();
         SetAlert(_alert, "Reading WireView Pro II settings...");
+
         try
         {
-            var config = await _api.GetWireViewConfigurationAsync(_lifetime.Token);
+            var config = await _api.GetWireViewConfigurationAsync(_device, _lifetime.Token);
             if (IsCurrent)
             {
                 ShowConfiguration(config);
@@ -148,8 +163,10 @@ internal sealed class WireViewDeviceWindow : LensWindow
         }
 
         _busy = true;
+
         UpdateActions();
         var writing = false;
+
         try
         {
             var changes = editor.Read();
@@ -159,18 +176,21 @@ internal sealed class WireViewDeviceWindow : LensWindow
                 return;
             }
 
-            var confirmed = await ConfirmAsync(this, "Apply WireView Pro II settings?",
+            var confirmed = await ConfirmAsync(this, $"Apply WireView Pro II settings to {_device}?",
                 _simulated ? "These changes only affect this simulation."
                     : "These settings will be written to the device. Review any changes to fan settings, fault thresholds, or shutdown actions.",
                 "Apply");
+
             if (!confirmed || !IsCurrent || !ReferenceEquals(original, _loaded))
             {
                 return;
             }
 
             writing = true;
+
             SetAlert(_alert, "Writing and verifying settings...");
-            var verified = await _api.ApplyWireViewConfigurationAsync(changes, _lifetime.Token);
+
+            var verified = await _api.ApplyWireViewConfigurationAsync(_device, changes, _lifetime.Token);
             if (IsCurrent)
             {
                 ShowConfiguration(verified);
@@ -200,6 +220,7 @@ internal sealed class WireViewDeviceWindow : LensWindow
     private void ShowConfiguration(DeviceConfig config)
     {
         _panel.SetDeviceConfiguration(config);
+
         _loaded = config;
         _editor = null;
         _firmware.Text = config.FirmwareVersion is { } version ? $"Firmware v{version:00}" : "Firmware version unavailable";
@@ -208,8 +229,10 @@ internal sealed class WireViewDeviceWindow : LensWindow
         {
             _editor = new WireViewSettingsEditor(config);
             _editorHost.Content = _editor.Content;
+
             _description.Text = _simulated ? "Simulation mode. Changes last until simulation ends."
                 : "Apply saves these settings to the device.";
+
             return;
         }
 

@@ -16,6 +16,13 @@ namespace RTXLens.Presentation.Telemetry;
 public sealed class HardwarePanelViewModel : ObservableObject
 {
     private string? _deviceId;
+    private string? _selectedDevice;
+
+    public string[] DeviceIds { get; private set; } = [];
+    public string? DisplayedDeviceId => _deviceId;
+    internal bool HasUnambiguousDevice => DeviceIds.Length == 1 || _selectedDevice is not null;
+
+    internal void SelectDevice(string id) => _selectedDevice = id;
     private DateTimeOffset? _lastSuccess;
     private int _staleAfterMs = 5000;
     private double? _pinLimit;
@@ -210,13 +217,17 @@ public sealed class HardwarePanelViewModel : ObservableObject
     public HardwarePanelViewModel(PluginInfo plugin)
     {
         Id = plugin.Id;
+
         var hardware = plugin.Hardware ?? LegacyHardwareCatalog.Sources.GetValueOrDefault(Id);
+
         _association = hardware?.Association ?? GpuAssociation.None;
-        Name = IsNvidia ? "GPU Status" : hardware?.DisplayName ?? plugin.Name;
         _capabilities = plugin.Capabilities;
+
+        Name = IsNvidia ? "GPU Status" : hardware?.DisplayName ?? plugin.Name;
         Enabled = plugin.Enabled;
         State = plugin.State.ToString();
         Message = plugin.Message ?? State;
+
         if (IsWireView)
         {
             Metrics.Add(CableRating);
@@ -255,10 +266,14 @@ public sealed class HardwarePanelViewModel : ObservableObject
     {
         ShowPeakHold = preferences.ShowPeakHold;
         ShowHeadroom = preferences.ShowHeadroom;
+
         var health = snapshot.Plugins.FirstOrDefault(plugin => plugin.PluginId == Id);
+
         _lastSuccess = health?.LastSuccessAt;
+
         State = health?.State.ToString() ?? "Unavailable";
         Message = health?.Message ?? (State == "Ready" ? "Receiving telemetry" : State);
+
         if (!Enabled || health?.State != PluginState.Ready || (_lastSuccess is { } success && now - success > TimeSpan.FromMilliseconds(_staleAfterMs)))
         {
             if (health?.State == PluginState.Ready)
@@ -270,17 +285,45 @@ public sealed class HardwarePanelViewModel : ObservableObject
             return;
         }
 
-        var readings = snapshot.Sensors.Where(reading => reading.Identity.PluginId == Id).ToArray();
-        IsReporting = readings.Any(reading => reading is { Quality: ReadingQuality.Valid, Value: { } value } && double.IsFinite(value)
-            && now - reading.ObservedAt <= TimeSpan.FromMilliseconds(_staleAfterMs));
+        var readings = snapshot.AllSensors().Where(reading => reading.Identity.PluginId == Id).ToArray();
+        var devices = readings.Select(reading => reading.Identity.DeviceId).Distinct(StringComparer.Ordinal).ToArray();
+        var primary = snapshot.Sensors.FirstOrDefault(reading => reading.Identity.PluginId == Id)?.Identity.DeviceId;
+
+        if (_selectedDevice is not null && !devices.Contains(_selectedDevice))
+        {
+            _selectedDevice = null;
+        }
+
+        var deviceId = _selectedDevice ?? primary ?? devices.FirstOrDefault();
+        if (!devices.SequenceEqual(DeviceIds))
+        {
+            DeviceIds = devices;
+            Raise(nameof(DeviceIds));
+        }
+
+        if (deviceId != primary)
+        {
+            Message = "Receiving telemetry · " + deviceId;
+        }
+
+        if (devices.Length > 1)
+        {
+            readings = [.. readings.Where(reading => reading.Identity.DeviceId == deviceId)];
+        }
+
+        IsReporting = readings.Any(reading =>
+            reading is { Quality: ReadingQuality.Valid, Value: { } value } && double.IsFinite(value) &&
+            now - reading.ObservedAt <= TimeSpan.FromMilliseconds(_staleAfterMs));
+
         if (!IsReporting)
         {
             State = "Unavailable";
             Message = "No current sensor readings received";
+
             ClearReadings(preferences);
             return;
         }
-        var deviceId = readings.FirstOrDefault()?.Identity.DeviceId;
+
         if (deviceId != _deviceId)
         {
             foreach (var pin in Pins)
@@ -294,6 +337,8 @@ public sealed class HardwarePanelViewModel : ObservableObject
             }
 
             _deviceId = deviceId;
+
+            Raise(nameof(DisplayedDeviceId));
             DeviceText = IsMsi ? "MSI MPG TS · PSU-side measurements" : deviceId ?? "Connected device";
         }
 
@@ -320,12 +365,16 @@ public sealed class HardwarePanelViewModel : ObservableObject
 
         var activeProfile = snapshot.SettingsProfile;
         var profile = activeProfile?.AppliesToConnector(_association, deviceId) == true ? activeProfile.Profile : null;
+
         var profileLimit = snapshot.PinWarningLimits is { } limits
             ? limits.FirstOrDefault(limit => limit.PluginId == Id && limit.DeviceId == deviceId)?.OvercurrentAmperes
             : IsAsus || profile?.UseWireViewOvercurrentFallback == true ? profile?.OvercurrentAmperes : null;
+
         var deviceLimit = IsWireView || snapshot.PinWarningLimits is null ? _pinLimit : null;
+
         var currentLimit = profileLimit is { } softwareLimit && deviceLimit is { } hardwareLimit
             ? Math.Min(softwareLimit, hardwareLimit) : profileLimit ?? deviceLimit;
+
         var cableRatingW = Value(SensorComponent.GpuConnector, SensorMetric.PowerCapability, 1);
 
         foreach (var pin in Pins)
@@ -375,39 +424,50 @@ public sealed class HardwarePanelViewModel : ObservableObject
 
             WarningText = string.Join(Environment.NewLine, status == 0 ? softwareWarnings : [FaultDescriptions.Describe(status), .. softwareWarnings]);
         }
-        else if (IsAsus && snapshot.PinWarningLimits is not null)
+        else
         {
-            WarningText = string.Join(Environment.NewLine, softwareWarnings);
-        }
-        else if (IsAsus)
-        {
-            var warnings = snapshot.Alerts.Where(alert => alert.PluginId == Id).Select(alert =>
-                $"{alert.Kind}: {string.Join(", ", alert.Pins.Select(pin => $"P{pin.Channel} {pin.CurrentA:F2} A"))}"
-                + (alert.PercentageDifference is { } percentage ? $" - {percentage:F0}% difference" : string.Empty)).ToList();
+            switch (IsAsus)
+            {
+                case true when snapshot.PinWarningLimits is not null:
+                    WarningText = string.Join(Environment.NewLine, softwareWarnings);
+                    break;
+                case true:
+                    {
+                        var warnings = snapshot.Alerts.Where(alert => alert.PluginId == Id && alert.DeviceId == deviceId).Select(alert =>
+                            $"{alert.Kind}: {string.Join(", ", alert.Pins.Select(pin => $"P{pin.Channel} {pin.CurrentA:F2} A"))}"
+                            + (alert.PercentageDifference is { } percentage ? $" - {percentage:F0}% difference" : string.Empty)).ToList();
 
-            if (Pins.Any(pin => pin.Voltage is > 0 and <= 11.5 or >= 12.5))
-            {
-                warnings.Add("Pin voltage outside 11.5-12.5 V");
-            }
+                        if (Pins.Any(pin => pin.Voltage is > 0 and <= 11.5 or >= 12.5))
+                        {
+                            warnings.Add("Pin voltage outside 11.5-12.5 V");
+                        }
 
-            WarningText = string.Join(Environment.NewLine, warnings);
-        }
-        else if (!IsNvidia)
-        {
-            var keys = readings.Select(reading => reading.Identity.Key).ToArray();
-            if (!_genericKeys.SequenceEqual(keys))
-            {
-                _genericKeys = keys;
-                Metrics.Clear();
-                foreach (var reading in readings)
-                {
-                    Metrics.Add(new MetricViewModel($"{reading.Identity.Component} {reading.Identity.Channel} · {reading.Identity.Metric}"));
-                }
-            }
-            for (var index = 0; index < readings.Length; index++)
-            {
-                Metrics[index].Value = readings[index].Quality == ReadingQuality.Valid
-                    ? Format(readings[index].Value, readings[index].Unit.ToString(), 2) : readings[index].Quality.ToString();
+                        WarningText = string.Join(Environment.NewLine, warnings);
+                        break;
+                    }
+                default:
+                    {
+                        if (!IsNvidia)
+                        {
+                            var keys = readings.Select(reading => reading.Identity.Key).ToArray();
+                            if (!_genericKeys.SequenceEqual(keys))
+                            {
+                                _genericKeys = keys;
+                                Metrics.Clear();
+                                foreach (var reading in readings)
+                                {
+                                    Metrics.Add(new MetricViewModel($"{reading.Identity.Component} {reading.Identity.Channel} · {reading.Identity.Metric}"));
+                                }
+                            }
+                            for (var index = 0; index < readings.Length; index++)
+                            {
+                                Metrics[index].Value = readings[index].Quality == ReadingQuality.Valid
+                                    ? Format(readings[index].Value, readings[index].Unit.ToString(), 2) : readings[index].Quality.ToString();
+                            }
+                        }
+
+                        break;
+                    }
             }
         }
 
@@ -456,6 +516,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
         {
             State = "Stale";
             Message = "The last reading has expired";
+
             ClearReadings(preferences);
         }
     }
@@ -469,6 +530,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
 
         var request = new object();
         _pendingDeviceRead = request;
+
         try
         {
             var config = await read(token);
@@ -500,11 +562,14 @@ public sealed class HardwarePanelViewModel : ObservableObject
         _pendingDeviceRead = null;
         _retryDeviceReadAt = default;
         _pinLimit = null;
+
         DeviceConfiguration = null;
+
         if (DeviceDetails.Count > 0)
         {
             DeviceDetails.Clear();
         }
+
         SetDeviceConfigurationStatus(status);
     }
 
@@ -514,6 +579,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
         _pendingDeviceRead = null;
         DeviceConfiguration = config;
         _pinLimit = config.WireOcpFaultThresholdA;
+
         DeviceDetails.Clear();
 
         foreach (var metric in WireViewDeviceMetrics.Create(config))
@@ -526,7 +592,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
         Raise(nameof(DeviceConfigurationStatus));
     }
 
-    public void SetDeviceConfigurationStatus(string status)
+    private void SetDeviceConfigurationStatus(string status)
     {
         if (DeviceConfigurationStatus == status)
         {

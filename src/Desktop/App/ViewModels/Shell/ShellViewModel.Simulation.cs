@@ -34,6 +34,7 @@ internal sealed partial class ShellViewModel
     private ConfigurationEditorViewModel? _simulationConfiguration;
     private long _simulationRevision;
     private long _warningProfileRequest;
+    private long _mobileWarningRequest;
     private bool _publishingSimulation;
     private bool _sendingPowerFrame;
     private bool _sentPowerInputs;
@@ -115,6 +116,8 @@ internal sealed partial class ShellViewModel
             }
 
             _displayedSnapshot = null;
+            Dashboard.FindWireViewGpu = api is null ? null : Simulation.Workstation.FindWireViewGpu;
+
             if (api is not null)
             {
                 _simulationConfiguration = new ConfigurationEditorViewModel(() => api, localOnly: true);
@@ -158,6 +161,16 @@ internal sealed partial class ShellViewModel
                 {
                     Dashboard.Disconnect(Preferences);
                 }
+                else
+                {
+                    lock (_recordingModeLock)
+                    {
+                        if (_session.Latest is { } snapshot)
+                        {
+                            Recorder.Accept(snapshot);
+                        }
+                    }
+                }
 
                 RefreshPresentation(force: true);
             }
@@ -176,6 +189,11 @@ internal sealed partial class ShellViewModel
 
             if (structural)
             {
+                if (ShowConfiguration)
+                {
+                    _ = RefreshDeviceListsAsync();
+                }
+
                 OnPropertyChanged(nameof(CanOpenWireViewSettings));
                 OnPropertyChanged(nameof(SimulatedWarningSources));
             }
@@ -218,7 +236,18 @@ internal sealed partial class ShellViewModel
         try
         {
             var now = DateTimeOffset.UtcNow;
+            var previous = Simulation.Workstation.Live;
+
             Simulation.ReceiveSnapshot(_session.Latest);
+
+            if (Simulation.Workstation.Enabled && previous != Simulation.Workstation.Live)
+            {
+                OnPropertyChanged(nameof(SimulatedWarningSources));
+                if (ShowConfiguration)
+                {
+                    _ = RefreshDeviceListsAsync();
+                }
+            }
 
             var frame = Simulation.Compose(now);
             _simulatedSnapshot = frame.Snapshot;
@@ -250,14 +279,15 @@ internal sealed partial class ShellViewModel
             Recorder.Accept(frame.Snapshot);
             RefreshPresentation(force: true);
 
-            foreach (var warning in _simulationWarnings.Evaluate(frame.Snapshot.Warnings, Preferences.WarningNotifications || Preferences.PlayWarningSound))
+            foreach (var warning in _simulationWarnings.Evaluate(frame.Snapshot.Warnings, enabled: true))
             {
                 Simulation.ReportNotification(warning.Title, warning.Message);
-                WarningRaised?.Invoke(warning with { Title = "DEBUG · " + warning.Title });
+                if (Preferences.WarningNotifications || Preferences.PlayWarningSound)
+                {
+                    WarningRaised?.Invoke(warning with { Title = "DEBUG · " + warning.Title });
+                }
 
-                if (!Simulation.Workstation.Enabled && DesktopBuild.IsDebug && OperatingSystem.IsWindows()
-                                         && Uri.TryCreate(Preferences.ServiceAddress, UriKind.Absolute, out var address)
-                                         && address is { IsLoopback: true, Port: ServiceEndpoint.DebugPort })
+                if (OperatingSystem.IsWindows())
                 {
                     _ = PublishMobileSimulationWarningAsync(warning);
                 }
@@ -273,8 +303,9 @@ internal sealed partial class ShellViewModel
     {
         var pins = new List<SensorReading>();
         var flags = new List<DebugPowerFlag>();
-        foreach (var plugin in Simulation.Plugins.Where(p => p.Mode != DebugSourceMode.Live &&
-            snapshot.Plugins.Any(health => health.PluginId == p.Id && health.State == PluginState.Ready)))
+
+        foreach (var plugin in Simulation.Plugins.Where(p => p.Mode != DebugSourceMode.Live
+                                                             && snapshot.Plugins.Any(health => health.PluginId == p.Id && health.State == PluginState.Ready)))
         {
             var edits = plugin.Metrics
                 .Where(m => m.Mode != DebugMetricMode.Live)
@@ -298,6 +329,7 @@ internal sealed partial class ShellViewModel
                     .Select(w => new DebugPowerFlag(w.PluginId, w.DeviceId, w.TypeId)));
             }
         }
+
         var simulated = Simulation.Plugins
             .Where(plugin => plugin.Mode != DebugSourceMode.Live)
             .ToDictionary(plugin => plugin.Id);
@@ -305,8 +337,8 @@ internal sealed partial class ShellViewModel
         var warnings = (snapshot.Warnings?.States ?? [])
             .Where(warning => simulated.TryGetValue(warning.PluginId, out var plugin)
                               && (plugin.IsSimulated || plugin.Metrics.Any(metric => metric.Mode != DebugMetricMode.Live
-                                                                                     && (warning.ConnectorId is null ||
-                                                                                         metric.Definition.ConnectorId == warning.ConnectorId))))
+                                                                                     && (warning.ConnectorId is null
+                                                                                         || metric.Definition.ConnectorId == warning.ConnectorId))))
             .Take(224)
             .ToArray();
 
@@ -379,27 +411,56 @@ internal sealed partial class ShellViewModel
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private async Task PublishMobileSimulationWarningAsync(WarningNotification warning)
     {
+        var request = ++_mobileWarningRequest;
+        var simulation = _simulationApi;
+        var api = _liveApi;
+        Simulation.ReportMobileStatus("Sending simulation alert…");
+
+        var status = await SendMobileSimulationWarningAsync(api.Address, warning,
+            static (debug, message, token) => new MobileAccessClient(debug).SendAsync(message, token), StopToken);
+
+        if (!_disposed && request == _mobileWarningRequest && ReferenceEquals(simulation, _simulationApi) && ReferenceEquals(api, _liveApi))
+        {
+            Simulation.ReportMobileStatus(status);
+        }
+    }
+
+    internal static async Task<string> SendMobileSimulationWarningAsync(Uri address, WarningNotification warning,
+        Func<bool, MobileAccessRequest, CancellationToken, Task<MobileAccessResponse>> send, CancellationToken cancellationToken)
+    {
+        if (!address.IsLoopback || address.Port is not (ServiceEndpoint.LivePort or ServiceEndpoint.DebugPort))
+        {
+            return "Simulation alerts require a local RTX Lens service.";
+        }
+
         var message = new MobileSimulationWarning(warning.Title[..Math.Min(warning.Title.Length, 160)],
             warning.Message[..Math.Min(warning.Message.Length, 480)]);
         try
         {
-            var response = await new MobileAccessClient(debug: true)
-                .SendAsync(new MobileAccessRequest(MobileAccessOperation.PublishSimulationWarning, SimulationWarning: message), StopToken);
+            var response = await send(address.Port == ServiceEndpoint.DebugPort,
+                new MobileAccessRequest(MobileAccessOperation.PublishSimulationWarning, SimulationWarning: message), cancellationToken);
 
-            if (!response.Success)
+            return response switch
             {
-                System.Diagnostics.Debug.WriteLine($"Mobile simulation warning could not be sent: {response.Error}");
-            }
+                { Success: false, Error: "Simulation warnings require the Debug mobile listener." } when address.Port == ServiceEndpoint.LivePort
+                    => "Update the installed RTX Lens service to send simulation alerts.",
+                { Success: false } => response.Error ?? "The service rejected the simulation alert.",
+                { SimulationPushQueued: true } => "Mobile push queued.",
+                { SimulationPushQueued: false } => "In-app alert only. Check lock-screen notifications on the phone and the service event log.",
+                _ => "The service accepted the alert. Push status is unavailable."
+            };
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException or System.Security.SecurityException or System.Text.Json.JsonException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or OperationCanceledException
+            or System.Security.SecurityException or System.Text.Json.JsonException or ArgumentException)
         {
-            System.Diagnostics.Debug.WriteLine($"Mobile simulation warning could not be sent: {error.Message}");
+            return $"Mobile alert failed. {error.Message}";
         }
     }
 
     private void StopSimulation()
     {
         _simulationTimer.Stop();
+
         if (_simulation is { } session)
         {
             session.Changed -= SimulationChanged;

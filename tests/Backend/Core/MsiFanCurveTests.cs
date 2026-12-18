@@ -357,7 +357,7 @@ internal static class MsiFanCurveTests
         now = now.AddHours(1);
         var first = reader.Read(options, now, CancellationToken.None)!;
         TestAssert.Equal("Resuming curve", first.FanControllerState);
-        TestAssert.True(first.AutomaticFan && first.TargetFanDutyPercent is null, "Wait in firmware control after sleep.");
+        TestAssert.True(first is { AutomaticFan: true, TargetFanDutyPercent: null }, "Wait in firmware control after sleep.");
         power.OnPowerEvent(0, 0x07, 0);
         TestAssert.Equal("Resuming curve", reader.Read(options, now.AddSeconds(1), CancellationToken.None)!.FanControllerState);
         var resumed = reader.Read(options, now.AddSeconds(2), CancellationToken.None)!;

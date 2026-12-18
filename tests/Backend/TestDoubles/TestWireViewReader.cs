@@ -7,6 +7,7 @@ namespace RTXLens.Tests.TestDoubles;
 internal sealed class TestWireViewReader(WireViewTestState state) : IWireViewDeviceReader
 {
     public string PortName => "COM3";
+    public IWireViewDeviceReader? FindDevice(string deviceId) => PortName.Equals(deviceId, StringComparison.OrdinalIgnoreCase) ? this : null;
 
     public WireViewSensorData? TryReadSensors(CancellationToken cancellationToken) =>
         Access(() =>

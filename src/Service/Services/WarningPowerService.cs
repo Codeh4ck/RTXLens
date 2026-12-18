@@ -98,7 +98,7 @@ internal sealed class WarningPowerService(RuntimeConfigurationFile configuration
     {
         var phases = warnings.States.ToDictionary(w => w.Id, w => w.Phase);
         var demands = new List<Demand>();
-        foreach (var profile in profiles.Where(p => p.Enabled && p.PowerReduction is not null))
+        foreach (var profile in profiles.Where(p => p is { Enabled: true, PowerReduction: not null }))
         {
             var reaction = profile.PowerReduction!;
             foreach (var configured in observations.Where(w => w.Observation.ProfileId == profile.Id))
@@ -110,7 +110,7 @@ internal sealed class WarningPowerService(RuntimeConfigurationFile configuration
                 }
 
                 WarningPhase? phase = phases.TryGetValue(observation.Id, out var state) ? state :
-                    observation.Available && !observation.Active ? null : WarningPhase.Unavailable;
+                    observation is { Available: true, Active: false } ? null : WarningPhase.Unavailable;
                 demands.Add(new(observation.Id, reaction, phase));
             }
         }

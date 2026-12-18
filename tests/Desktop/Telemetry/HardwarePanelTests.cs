@@ -156,7 +156,7 @@ internal static class HardwarePanelTests
         };
         var model = new GpuStatusViewModel();
         model.Apply(frame, null, new AppPreferences(), frame.Timestamp);
-        TestAssert.True(model.HasHotspotTemperature && model.HasMemoryChipTemperatures, "Both thermal details should appear.");
+        TestAssert.True(model is { HasHotspotTemperature: true, HasMemoryChipTemperatures: true }, "Both thermal details should appear.");
         TestAssert.Equal(2, model.MemoryChipTemperatures.Length);
         TestAssert.Equal(1, model.MemoryChipTemperatures[0].Channel);
         TestAssert.Equal(4, model.MemoryChipTemperatures[1].Channel);

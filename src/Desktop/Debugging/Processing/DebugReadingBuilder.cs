@@ -10,7 +10,8 @@ namespace RTXLens.Debugging.Processing;
 
 internal static class DebugReadingBuilder
 {
-    public static SensorReading[] Build(DebugPluginViewModel plugin, SensorReading[] live, string device, DateTimeOffset now)
+    public static SensorReading[] Build(DebugPluginViewModel plugin, SensorReading[] live, string device, DateTimeOffset now,
+        Func<DebugMetricDefinition, double>? source = null)
     {
         var simulated = plugin.Mode == DebugSourceMode.Simulated;
         var readings = simulated ? new List<SensorReading>() : live.ToList();
@@ -20,7 +21,8 @@ internal static class DebugReadingBuilder
             var definition = metric.Definition;
             var baseline = live.FirstOrDefault(reading => reading.Identity.DeviceId == device && definition.Matches(reading.Identity));
 
-            metric.UpdateLive(baseline is { Quality: ReadingQuality.Valid } ? baseline.Value : null);
+            var sourceValue = source?.Invoke(definition);
+            metric.UpdateLive(sourceValue ?? (baseline is { Quality: ReadingQuality.Valid } ? baseline.Value : null));
 
             if (!simulated && metric.Mode == DebugMetricMode.Live)
             {
@@ -35,8 +37,10 @@ internal static class DebugReadingBuilder
                 _ => ReadingQuality.Valid
             };
 
+            var value = metric.Mode == DebugMetricMode.Live ? sourceValue ?? metric.Value : metric.Value;
+
             readings.Add(new SensorReading(definition.Identity(plugin.Id, device), definition.Unit,
-                quality == ReadingQuality.Unavailable ? null : metric.Value, quality == ReadingQuality.Stale ? now.AddHours(-1) : now, quality));
+                quality == ReadingQuality.Unavailable ? null : value, quality == ReadingQuality.Stale ? now.AddHours(-1) : now, quality));
         }
 
         if (simulated)

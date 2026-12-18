@@ -58,12 +58,7 @@ public sealed class AsusPluginFactory(TimeProvider clock, AsusStream stream, Nvi
         _ => null
     };
 
-    public bool? HardwarePresent(PluginSettings settings)
-    {
-        var selected = AsusSettings.GetOptions(settings).DeviceId;
-        return reader.GetDevices().Where(device => selected is null || device.Id == selected || device.LegacyId == selected)
-            .Any(device => device.IsAstral);
-    }
+    public bool? HardwarePresent(PluginSettings settings) => reader.GetDevices().Any(device => device.IsAstral);
 
     public SensorIdentity[] ConnectorSources(SensorSnapshot snapshot, PluginSettings settings, string? connectorId)
     {

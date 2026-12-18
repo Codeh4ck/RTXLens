@@ -10,6 +10,10 @@ using Avalonia.VisualTree;
 using RTXLens.App.Controls.Charts;
 using RTXLens.App.Views.Performance;
 using RTXLens.App.Views.Preview;
+using RTXLens.Contracts.Configuration;
+using RTXLens.Contracts.Enums;
+using RTXLens.Contracts.Health;
+using RTXLens.Contracts.Sensors;
 using RTXLens.Presentation.Performance;
 using RTXLens.Tests.Infrastructure;
 using RTXLens.UI.Tests.Performance;
@@ -22,6 +26,7 @@ internal static class AvaloniaChartsTests
     {
         runner.Run(CurveEditsRespectOptions);
         runner.Run(InvalidImportsKeepTheOpenRecording);
+        runner.Run(() => RestoresSingleGpuPickerAfterSimulation(screenshotDirectory));
         runner.Run(ShowsTheSelectedFrameRatePanelWhenNoFpsWasMeasured);
         runner.Run(() => CompareRecordingsInAnOwnedWindow(screenshotDirectory));
         runner.Run(DismissIconFollowsAlertTone);
@@ -29,6 +34,51 @@ internal static class AvaloniaChartsTests
         runner.Run(SeriesGeometryPreservesGapsAndPeaks);
         runner.Run(PerformanceHoverReadsSamplesOmittedFromThePlot);
         runner.Run(() => PreviewRespondsToPointer(screenshotDirectory));
+    }
+
+    private static void RestoresSingleGpuPickerAfterSimulation(string? screenshotDirectory)
+    {
+        const string plugin = "asus-astral";
+        var recorder = new PerformanceRecorder();
+        recorder.SetConfiguration(new ServiceConfiguration { Plugins = new Dictionary<string, PluginSettings> { [plugin] = new() } });
+        var now = DateTimeOffset.UtcNow;
+        var pin = new SensorReading(new(plugin, "gpu0", SensorComponent.GpuPin, SensorMetric.Current, 1), SensorUnit.Amperes, 2, now);
+        var live = new SensorSnapshot(1, 1, now, [pin], [new PluginHealth(plugin, PluginState.Ready, now, null)], []);
+        recorder.Accept(live);
+        recorder.SwitchMode("simulation");
+        var simulated = live with { Sensors = [pin, pin with { Identity = pin.Identity with { DeviceId = "debug-gpu" } }] };
+        recorder.Accept(simulated);
+        recorder.SelectMany(simulated.Sensors.Select(reading => reading.Identity.Key), true);
+        recorder.Start();
+        var observed = DateTimeOffset.UtcNow;
+        recorder.Accept(simulated with { Sensors = [.. simulated.Sensors.Select(reading => reading with { ObservedAt = observed })] });
+
+        var window = new Window { Width = 1080, Height = 720, Content = new PerformancePage(recorder) };
+        window.Show();
+        try
+        {
+            AvaloniaControlsTests.PumpUntil(() => Sources().Length == 2);
+            recorder.SwitchMode("live");
+            recorder.Accept(live);
+            // Reattach the same page to refresh its existing selectors without waiting for the dispatcher timer.
+            var page = window.Content;
+            window.Content = null;
+            window.Content = page;
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.True(Sources().SequenceEqual(["ROG Astral"]), "Only the live Astral should remain in the source list.");
+            TestAssert.True(window.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == "ROG Astral · P1"),
+                "The live pin selector should omit the device ID.");
+            TestAssert.True(recorder.CompletedSession().Series.All(series => series.Trace.Source.Contains(series.Trace.DeviceId)),
+                "Both recorded pins should retain distinct identifiers.");
+            AvaloniaControlsTests.Capture(window, screenshotDirectory, "performance-live-after-simulation.png");
+        }
+        finally
+        {
+            window.Close();
+        }
+
+        string[] Sources() => [.. window.GetVisualDescendants().OfType<CheckBox>().Select(input => input.Content)
+            .OfType<string>().Where(label => label.StartsWith("ROG Astral", StringComparison.Ordinal))];
     }
 
     private static void ShowsTheSelectedFrameRatePanelWhenNoFpsWasMeasured()
@@ -51,7 +101,7 @@ internal static class AvaloniaChartsTests
             Dispatcher.UIThread.RunJobs();
             var empty = FrameRateSection();
             TestAssert.True(empty.GetVisualDescendants().OfType<TextBlock>().Any(label =>
-                label.IsEffectivelyVisible && label.Text == "No frame rate readings were captured."),
+                label is { IsEffectivelyVisible: true, Text: "No frame rate readings were captured." }),
                 "A selected FPS trace should explain a completed recording without measured FPS.");
             TestAssert.False(empty.GetVisualDescendants().OfType<XyLineChart>().Single().IsVisible,
                 "The empty panel should not draw a placeholder FPS axis.");
@@ -60,7 +110,7 @@ internal static class AvaloniaChartsTests
             window.Content = new PerformancePage(recorder);
             Dispatcher.UIThread.RunJobs();
             TestAssert.True(FrameRateSection().GetVisualDescendants().OfType<TextBlock>().Any(label =>
-                label.IsEffectivelyVisible && label.Text == "Waiting for a frame rate reading."),
+                label is { IsEffectivelyVisible: true, Text: "Waiting for a frame rate reading." }),
                 "A live recording should indicate that it is waiting for frames.");
 
             recorder.AcceptForegroundFrameRate(120, available: true);
@@ -92,7 +142,7 @@ internal static class AvaloniaChartsTests
             Dispatcher.UIThread.RunJobs();
             var waiting = FrameTimeSection();
             TestAssert.True(waiting.GetVisualDescendants().OfType<TextBlock>().Any(label =>
-                label.IsEffectivelyVisible && label.Text == "Waiting for displayed frames from the active app."),
+                label is { IsEffectivelyVisible: true, Text: "Waiting for displayed frames from the active app." }),
                 "The recorder should show its frame-time waiting state.");
             TestAssert.False(waiting.GetVisualDescendants().OfType<FrameBudgetPicker>().Any(),
                 "The budget selector belongs in Compare recordings.");
@@ -131,7 +181,7 @@ internal static class AvaloniaChartsTests
         var owner = new Window { Content = page };
         var application = Application.Current!;
         var previousTheme = application.RequestedThemeVariant;
-        application.RequestedThemeVariant = Avalonia.Styling.ThemeVariant.Dark;
+        application.RequestedThemeVariant = ThemeVariant.Dark;
         owner.Show();
         try
         {
@@ -170,7 +220,7 @@ internal static class AvaloniaChartsTests
             Dispatcher.UIThread.RunJobs();
             var baselineAnchor = FindNumber("Baseline (s)");
             var comparisonAnchor = FindNumber("Comparison (s)");
-            var chart = Plots().First(item => item.IsEffectivelyVisible && item.Series.Count == 2);
+            var chart = Plots().First(item => item is { IsEffectivelyVisible: true, Series.Count: 2 });
             var position = chart.TranslatePoint(chart.GetPlotLayout().Plot.Center, comparison)!.Value;
             alignment.Focus();
             comparison.MouseMove(position, RawInputModifiers.None);
@@ -215,7 +265,7 @@ internal static class AvaloniaChartsTests
             Complete(comparison.LoadRecordingAsync(false, "broken.json", () =>
                 Task.FromException<PerformanceChartFrame>(new InvalidDataException("Invalid comparison recording."))));
             AvaloniaControlsTests.PumpUntil(() => HasText("comparison.html") && comparison.GetVisualDescendants()
-                .OfType<ContentControl>().Any(control => control.IsVisible && Equals(control.Content, "Invalid comparison recording.")));
+                .OfType<ContentControl>().Any(control => control is { IsVisible: true, Content: "Invalid comparison recording." }));
             Complete(comparison.LoadRecordingAsync(false, "comparison.html", () =>
                 Task.FromResult(PerformanceComparisonTests.Fixture(comparison: true))));
 

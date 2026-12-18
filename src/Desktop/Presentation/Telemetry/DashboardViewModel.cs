@@ -39,6 +39,7 @@ public sealed class DashboardViewModel : ObservableObject
     public string WarningSummary { get; private set; } = "Waiting for shared warning state";
     public ObservableCollection<HardwarePanelViewModel> Panels { get; } = [];
     public GpuStatusViewModel GpuStatus { get; } = new();
+    public Func<string, (string Id, string Name)?>? FindWireViewGpu { get; set; }
     public ObservableCollection<HardwarePanelViewModel> ReportingPanels { get; } = [];
     public bool HasAlternativeGpuStatus { get; private set; }
 
@@ -121,9 +122,21 @@ public sealed class DashboardViewModel : ObservableObject
     public void SetConfiguration(ConfigurationSnapshot configuration)
     {
         _configuration = configuration;
+
         ConfigurePanels();
         RefreshReportingPanels();
         RefreshPsuComparisons(DateTimeOffset.UtcNow);
+    }
+
+    public void SelectDevice(HardwarePanelViewModel panel, string deviceId)
+    {
+        if (_lastSnapshot is not { } snapshot || !panel.DeviceIds.Contains(deviceId))
+        {
+            return;
+        }
+
+        panel.SelectDevice(deviceId);
+        Apply(snapshot, _preferences, DateTimeOffset.UtcNow, detailPanelId: panel.Id);
     }
 
     public void Apply(SensorSnapshot snapshot, AppPreferences preferences, DateTimeOffset now, bool updateDetails = true, string? detailPanelId = null)
@@ -148,6 +161,7 @@ public sealed class DashboardViewModel : ObservableObject
             {
                 CurrentWarnings.Add(states[index]);
             }
+            // ReSharper disable once RedundantCheckBeforeAssignment
             else if (CurrentWarnings[index] != states[index])
             {
                 CurrentWarnings[index] = states[index];
@@ -181,11 +195,6 @@ public sealed class DashboardViewModel : ObservableObject
 
         Raise(nameof(WarningSummary));
 
-        if (updateDetails && (detailPanelId != MsiIdentity.Id || Panels.Any(panel => panel.IsMsi && panel.Msi.HideInactiveConnector)))
-        {
-            GpuStatus.Apply(snapshot, _configuration, preferences, now);
-        }
-
         _lastSnapshot = snapshot;
         _preferences = preferences;
 
@@ -196,7 +205,21 @@ public sealed class DashboardViewModel : ObservableObject
 
         RefreshReportingPanels();
 
-        if (updateDetails && detailPanelId != MsiIdentity.Id)
+        if (updateDetails && (detailPanelId != MsiIdentity.Id || Panels.Any(panel => panel is { IsMsi: true, Msi.HideInactiveConnector: true })))
+        {
+            var activePanel = detailPanelId ?? SelectedPanel?.Id;
+            var gpuPanel = activePanel == AsusIdentity.Id ? AsusIdentity.Id : NvidiaIdentity.Id;
+            var deviceId = Panels.FirstOrDefault(panel => panel.Id == gpuPanel)?.DisplayedDeviceId;
+
+            if (activePanel == WireViewIdentity.Id && Panels.FirstOrDefault(panel => panel.IsWireView)?.DisplayedDeviceId is { } meter)
+            {
+                deviceId = FindWireViewGpu?.Invoke(meter)?.Id ?? deviceId;
+            }
+
+            GpuStatus.Apply(snapshot, _configuration, preferences, now, deviceId);
+        }
+
+        if (updateDetails)
         {
             RefreshPsuComparisons(now);
         }
@@ -255,8 +278,9 @@ public sealed class DashboardViewModel : ObservableObject
         var source = Panels.FirstOrDefault(panel => panel.IsMsi);
         var staleAfterMs = _configuration?.Configuration.Plugins.GetValueOrDefault(MsiIdentity.Id)?.StaleAfterMs ?? 5000;
 
-        var readings = source is { Enabled: true, IsReporting: true, State: "Ready" } && _lastSnapshot is { } snapshot
-            ? snapshot.Sensors.Where(reading => reading is { Identity: { PluginId: MsiIdentity.Id, Component: SensorComponent.PsuPin, Metric: SensorMetric.Current }, Unit: SensorUnit.Amperes, Quality: ReadingQuality.Valid, Value: { } value and >= 0 }
+        var readings = source is { Enabled: true, IsReporting: true, State: "Ready", HasUnambiguousDevice: true } && _lastSnapshot is { } snapshot
+            ? snapshot.AllSensors().Where(reading => reading.Identity.DeviceId == source.DisplayedDeviceId
+                && reading is { Identity: { PluginId: MsiIdentity.Id, Component: SensorComponent.PsuPin, Metric: SensorMetric.Current }, Unit: SensorUnit.Amperes, Quality: ReadingQuality.Valid, Value: { } value and >= 0 }
                                                 && double.IsFinite(value) && now - reading.ObservedAt <= TimeSpan.FromMilliseconds(staleAfterMs)).ToArray()
             : [];
 

@@ -444,6 +444,10 @@ internal static class AvaloniaDashboardTests
                 {
                     TestAssert.True(picker.ItemTemplate!.Build(null) is TextBlock { Text: null },
                         "A missing GPU selection must render without dereferencing the item.");
+                    var nvidia = shell.Configuration.Plugins.Single(p => p.IsNvidia).Nvidia;
+                    var additional = section.GetVisualDescendants().OfType<ItemsControl>()
+                        .Single(control => ReferenceEquals(control.ItemsSource, nvidia.AdditionalGpus));
+                    TestAssert.True(additional.ItemTemplate!.Build(null) is null, "Clearing an additional GPU must leave its row empty.");
                     shell.Configuration.SetNvidiaDevices([new("test-gpu", "GeForce RTX 5090", "/gpu-nvidia/0")]);
                     Dispatcher.UIThread.RunJobs();
                     TestAssert.Equal(0, picker.SelectedIndex);
@@ -713,6 +717,16 @@ internal static class AvaloniaDashboardTests
         TestAssert.True(first.IsFirst && !second.IsFirst, "Only the first process may open the main window.");
 
         using var activated = new ManualResetEventSlim();
+        using var warning = new ManualResetEventSlim();
+        second.RequestWarnings(SingleInstance.WarningDevice(["--warnings", "COM12"]));
+        first.ListenForWarnings(id =>
+        {
+            if (id == "com12")
+            {
+                warning.Set();
+            }
+        });
+        TestAssert.True(warning.Wait(TimeSpan.FromSeconds(3)), "The running desktop should receive the notifier's selected port.");
         second.RequestActivation();
         first.ListenForActivation(activated.Set);
         TestAssert.True(activated.Wait(TimeSpan.FromSeconds(3)), "Activation should survive until the main window is ready.");
@@ -961,7 +975,7 @@ internal static class AvaloniaDashboardTests
             TestAssert.True(charts.All(chart => chart.ShowLegendValues), "Every performance chart should show legend values.");
             TestAssert.False(window.GetVisualDescendants().OfType<ToggleSwitch>()
                 .Any(toggle => Equals(toggle.OffContent, "Include values in legend")), "Legend values should not require a toggle.");
-            var expander = window.GetVisualDescendants().OfType<Expander>().First(panel => panel.Tag is string && panel.IsEffectivelyVisible);
+            var expander = window.GetVisualDescendants().OfType<Expander>().First(panel => panel is { Tag: string, IsEffectivelyVisible: true });
             var header = expander.GetVisualDescendants().OfType<ToggleButton>().Single(button => button.Name == "ExpanderHeader");
             var target = header.TranslatePoint(new Point(20, 15), window)!.Value;
             window.MouseMove(target, RawInputModifiers.None);
@@ -1501,16 +1515,59 @@ internal static class AvaloniaDashboardTests
             SelectCategory("Pin currents");
             TestAssert.True(scroll.Extent.Height > scroll.Viewport.Height, "The pin table should still scroll in a short window.");
 
+            // Avalonia can rebuild a cleared row with null when detaching the previous tab.
+            TestAssert.True(list.ItemTemplate!.Build(null) is null, "Recycling a metric must leave its row empty.");
             var tabs = console.GetVisualDescendants().OfType<TabControl>().Single(tab => tab.Name == "SimulationPluginTabs");
             tabs.SelectedItem = tabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "Multi-GPU"));
             Dispatcher.UIThread.RunJobs();
-            TestAssert.Equal(3, console.GetVisualDescendants().OfType<ItemsControl>().Single(control => control.Name == "SimulatedGpuCards").ItemCount);
+            var cards = console.GetVisualDescendants().OfType<ItemsControl>().Single(control => control.Name == "SimulatedGpuCards");
+            TestAssert.Equal(3, cards.ItemCount);
+            TestAssert.True(cards.ItemTemplate!.Build(null) is null, "Recycling a simulated GPU must leave its card empty.");
             session.Workstation.Enabled = true;
             console.Width = 1020;
             console.Height = 830;
             Dispatcher.UIThread.RunJobs();
             TestAssert.Equal(3, session.Workstation.Telemetry.Length);
             AvaloniaControlsTests.Capture(console, screenshotDirectory, "debug-multi-gpu.png");
+            var toggles = cards.GetVisualDescendants().OfType<ToggleSwitch>()
+                .Where(toggle => AutomationProperties.GetName(toggle) == "Simulate WireView").ToArray();
+            TestAssert.Equal(3, toggles.Length);
+            toggles[0].IsChecked = true;
+            Dispatcher.UIThread.RunJobs();
+            var meter = session.Workstation.Cards[0].WireView.Editor;
+            TestAssert.True(meter.Enabled, "The first GPU should own this meter.");
+            var pinMode = cards.GetVisualDescendants().OfType<ComboBox>()
+                .Single(control => AutomationProperties.GetName(control) == "P1 current mode");
+            pinMode.SelectedIndex = (int)RTXLens.Debugging.Models.DebugMetricMode.Fixed;
+            Dispatcher.UIThread.RunJobs();
+            var pinOverride = cards.GetVisualDescendants().OfType<NumericUpDown>()
+                .Single(control => AutomationProperties.GetName(control) == "P1 current override");
+            pinOverride.Value = 8.75m;
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal(8.75, meter.Metrics.First(item => item.Definition.Metric == SensorMetric.Current).Value);
+            var meters = shell.Dashboard.Panels.Single(panel => panel.IsWireView);
+            TestAssert.Equal(2, meters.DeviceIds.Length);
+            shell.Dashboard.SelectDevice(meters, meter.DeviceId);
+            TestAssert.Equal(8.75, meters.Pins[0].Current);
+            TestAssert.True(shell.CanOpenWireViewSettings && meters.CanReadDevice, "A GPU's meter must have settings.");
+            var settings = new WireViewDeviceWindow(shell, meters);
+            settings.Show(console);
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.True(settings.IsCurrent && meters.DeviceConfiguration is not null, "Settings should load for the selected meter.");
+            shell.Dashboard.SelectDevice(meters, wireView.DeviceId);
+            TestAssert.False(settings.IsCurrent, "Changing the selected meter must invalidate the previous editor.");
+            settings.Close();
+            shell.Dashboard.SelectDevice(meters, meter.DeviceId);
+            var meterTabs = cards.GetVisualDescendants().OfType<TabControl>().Single(tab => tab.Name == "SimulationMetricCategories");
+            meterTabs.BringIntoView();
+            Dispatcher.UIThread.RunJobs();
+            AvaloniaControlsTests.Capture(console, screenshotDirectory, "debug-gpu-wireview.png");
+            meterTabs.SelectedItem = meterTabs.Items.OfType<TabItem>().Single(item => Equals(item.Header, "Faults"));
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal(2, cards.GetVisualDescendants().OfType<Button>().Count(button => AutomationProperties.GetName(button) == "Select fault bits"));
+            toggles[0].IsChecked = false;
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal(1, meters.DeviceIds.Length);
             session.Workstation.Enabled = false;
             tabs.SelectedIndex = 1;
             Dispatcher.UIThread.RunJobs();
@@ -1562,6 +1619,57 @@ internal static class AvaloniaDashboardTests
         }
     }
 
+    public static void MultiGpuWarningDevicesFollowTheWorkstation()
+    {
+        const string plugin = "asus-astral";
+        var profile = new DeviceWarningProfile { Id = "astral", Name = "Astral", PluginId = plugin };
+        var limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5090);
+        var catalog = new DeviceWarningProfileCatalog([profile], [new(plugin, "gpu", "Installed")], limits, limits, "5090", new());
+        var writes = 0;
+        using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(request =>
+        {
+            if (request.Method != HttpMethod.Get)
+            {
+                writes++;
+            }
+
+            return System.Text.Json.JsonSerializer.Serialize(catalog, ClientJsonContext.Default.DeviceWarningProfileCatalog);
+        })) { BaseAddress = address });
+        var session = shell.Simulation;
+        session.Enabled = true;
+        AvaloniaControlsTests.PumpUntil(() => session.SavedWarningProfilesStatus == "1 enabled saved warning profile loaded.");
+        var editor = new DeviceWarningProfilesView(shell);
+        var owner = new Window { Content = editor };
+        owner.Show();
+        try
+        {
+            var device = editor.GetVisualDescendants().OfType<ComboBox>().Single(input => AutomationProperties.GetName(input) == "Device");
+            AvaloniaControlsTests.PumpUntil(() => device.ItemCount == 2);
+            TestAssert.Equal("All detected devices", device.SelectedItem as string);
+            var workstation = session.Workstation;
+            workstation.Enabled = true;
+            TestAssert.Equal(4, device.ItemCount);
+            workstation.Add(true);
+            var added = workstation.Cards.Last();
+            TestAssert.Equal(5, device.ItemCount);
+            device.SelectedItem = device.Items.Cast<string>().Single(item => item.Contains(added.Device.Id));
+            workstation.Reorder();
+            TestAssert.True(device.SelectedItem!.ToString()!.Contains(added.Device.Id), "Reordering must keep the draft target.");
+            var save = editor.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Save profile configuration");
+            TestAssert.True(save.IsEnabled, "An explicit virtual target should be editable.");
+            save.Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => session.WorkstationCatalog!.Profiles.Single().DeviceId == added.Device.Id);
+            added.Connected = false;
+            TestAssert.True(device.SelectedItem!.ToString()!.Contains("unavailable"), "An offline selection must not follow another device.");
+            added.Connected = true;
+            TestAssert.True(device.SelectedItem!.ToString()!.Contains("Virtual GPU"), "Reconnect must restore the device name.");
+            workstation.Enabled = false;
+            AvaloniaControlsTests.PumpUntil(() => device is { ItemCount: 2, SelectedIndex: 0 });
+            TestAssert.Equal(0, writes);
+        }
+        finally { owner.Close(); }
+    }
+
     public static void SimulationUsesSavedMsiConnectorProfile()
     {
         const string pluginId = "msi-psu";
@@ -1601,7 +1709,7 @@ internal static class AvaloniaDashboardTests
                 .Single(input => AutomationProperties.GetName(input) == "Warning profile");
             AvaloniaControlsTests.PumpUntil(() => selector.ItemCount == 2 && selector.SelectedItem?.ToString() == profile.Name);
             TestAssert.True(editor.GetVisualDescendants().OfType<ContentControl>().Any(control =>
-                control.IsVisible && Equals(control.Content, "Simulation uses saved warning profiles. Saving changes updates live monitoring too.")),
+                control is { IsVisible: true, Content: "Simulation uses saved warning profiles. Saving changes updates live monitoring too." }),
                 "The editor must keep showing service profiles while simulation is enabled.");
 
             ComboBox Picker(string name) => editor.GetVisualDescendants().OfType<ComboBox>()
@@ -1680,7 +1788,7 @@ internal static class AvaloniaDashboardTests
             TestAssert.True(panel.DeviceConfiguration is not null, "The first reporting frame should load the WireView limit before opening Device settings.");
             shell.RefreshPresentation(force: true);
             TestAssert.True(panel.Pins[0].Current is not null && panel.Pins[0].Headroom != "—", "Headroom should be available on the dashboard.");
-            var config = shell.Api.GetWireViewConfigurationAsync(CancellationToken.None).GetAwaiter().GetResult();
+            var config = shell.Api.GetWireViewConfigurationAsync(wire.DeviceId, CancellationToken.None).GetAwaiter().GetResult();
             var editor = new WireViewSettingsEditor(config);
             var window = new Window { Content = editor.Content };
             window.Show();
@@ -1697,7 +1805,7 @@ internal static class AvaloniaDashboardTests
                 TestAssert.Throws<ArgumentException>(() => editor.Read());
                 numeric.Text = 8.7m.ToString(System.Globalization.CultureInfo.CurrentCulture);
 
-                var saved = shell.Api.ApplyWireViewConfigurationAsync(editor.Read(), CancellationToken.None).GetAwaiter().GetResult();
+                var saved = shell.Api.ApplyWireViewConfigurationAsync(wire.DeviceId, editor.Read(), CancellationToken.None).GetAwaiter().GetResult();
                 TestAssert.Equal("Fixture WireView", saved.FriendlyName);
                 TestAssert.Equal(8.7, saved.WireOcpFaultThresholdA);
             }
@@ -1717,6 +1825,77 @@ internal static class AvaloniaDashboardTests
         }
     }
 #endif
+
+    public static void WarningButtonsSelectTheAffectedWireView(string? screenshots)
+    {
+        using var shell = CreateShell();
+        const string wire = "wireview-pro2";
+        var now = DateTimeOffset.UtcNow;
+        shell.Dashboard.SetCatalog(new PluginCatalog(1,
+        [
+            new PluginInfo(wire, "WireView Pro II", true, PluginState.Ready, now, null,
+                [PluginCapability.DeviceConfigurationRead, PluginCapability.FaultClear])
+        ]));
+        SensorReading Fault(string id) => new(new SensorIdentity(wire, id, SensorComponent.MonitorBoard, SensorMetric.FaultStatus),
+            SensorUnits.For(SensorMetric.FaultStatus), 8, now);
+        Contracts.Warnings.WarningState Alarm(string id, string device) => new(id, wire, device, "fault", "WireView firmware fault",
+            "Overcurrent", Contracts.Warnings.WarningPhase.Active, id, now, new(), 1, now);
+        var states = new[] { Alarm("one", "com3"), Alarm("two", "com4"), Alarm("three", "com4") };
+        var snapshot = new SensorSnapshot(1, 1, now, [Fault("com3")], [new PluginHealth(wire, PluginState.Ready, now, null)], [])
+        {
+            AdditionalSensors = [Fault("com4")],
+            Warnings = new("fixture", 1, true, states)
+        };
+        shell.Dashboard.Apply(snapshot, shell.Preferences, now);
+        var window = new ShellWindow(shell) { Width = 1360, Height = 820 };
+        window.Show();
+        try
+        {
+            window.ShowCurrentWarnings();
+            Dispatcher.UIThread.RunJobs();
+            var links = window.GetVisualDescendants().OfType<WarningUI.WireViewWarningLinks>().Single();
+            var buttons = links.Children.OfType<Button>().ToArray();
+            TestAssert.Equal(2, buttons.Length);
+            TestAssert.Equal(buttons[0].Bounds.Y, buttons[1].Bounds.Y);
+            TestAssert.True(buttons[1].Bounds.X >= buttons[0].Bounds.Right, "Each affected meter has a separate horizontal button.");
+            AvaloniaControlsTests.Capture(window, screenshots, "wireview-warning-buttons.png");
+            AvaloniaControlsTests.InvokeButton(buttons[1]);
+            Dispatcher.UIThread.RunJobs();
+            var panel = shell.Dashboard.SelectedPanel!;
+            TestAssert.Equal("com4", panel.DisplayedDeviceId);
+            TestAssert.True(panel is { CanReadDevice: true, ShowClearFaults: true }, "Secondary meters should have their own actions.");
+            var picker = window.GetVisualDescendants().OfType<ComboBox>().Single(box =>
+                AutomationProperties.GetName(box) == panel.Name + " device");
+            TestAssert.Equal("COM4", picker.SelectedItem as string);
+            window.ShowCurrentWarnings();
+            Dispatcher.UIThread.RunJobs();
+            var page = window.GetVisualDescendants().OfType<WarningsPage>().Single();
+            AvaloniaControlsTests.InvokeButton(page.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, "WireView · COM3")));
+            TestAssert.Equal("com3", panel.DisplayedDeviceId);
+
+            string? opened = null;
+            var popup = new WarningUI.WarningPopup(window.ShowCurrentWarnings, device => opened = device);
+            popup.Update(states);
+            popup.Show();
+            try
+            {
+                Dispatcher.UIThread.RunJobs();
+                var popupLinks = popup.GetVisualDescendants().OfType<WarningUI.WireViewWarningLinks>().Single();
+                TestAssert.Equal(2, popupLinks.Children.Count);
+                AvaloniaControlsTests.InvokeButton((Button)popupLinks.Children[1]);
+                TestAssert.Equal("com4", opened);
+                AvaloniaControlsTests.Capture(popup, screenshots, "wireview-warning-popup.png");
+            }
+            finally
+            {
+                popup.Close();
+            }
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
 
     public static void UpdatesRealHardwareViewsFromFixtureFrames()
     {
@@ -1751,6 +1930,23 @@ internal static class AvaloniaDashboardTests
             TestAssert.True(window.GetVisualDescendants().OfType<PinBar>().Contains(pin),
                 "A new frame should update the existing pin visual.");
 
+            var picker = window.GetVisualDescendants().OfType<ComboBox>().Single(box =>
+                AutomationProperties.GetName(box) == panel.Name + " device");
+            TestAssert.False(picker.IsVisible, "A single device does not need a selector.");
+            var other = Frame(2, 7).Sensors.Where(item => item.Identity.PluginId == wireView)
+                .Select(item => item with { Identity = item.Identity with { DeviceId = "com99" } });
+            shell.Dashboard.Apply(Frame(2, 4) with { AdditionalSensors = [.. other] }, shell.Preferences, now);
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.True(picker is { IsVisible: true, ItemCount: 2 }, "Both reporting WireViews should be selectable.");
+            picker.SelectedIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal("com99", panel.DisplayedDeviceId);
+            TestAssert.Equal(0.7, pin.FillFraction);
+            shell.Dashboard.Apply(Frame(2, 4), shell.Preferences, now);
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.False(picker.IsVisible, "The picker should disappear when a device disconnects.");
+            TestAssert.Equal(0.4, pin.FillFraction);
+
             foreach (var id in new[] { wireView, "asus-astral", nvidia })
             {
                 window.Content = new HardwarePage(shell.Dashboard.Panels.Single(item => item.Id == id), shell);
@@ -1765,7 +1961,7 @@ internal static class AvaloniaDashboardTests
                     var status = window.GetVisualDescendants().OfType<SectionPanel>().Single(section => Equals(section.Header, "GPU status"));
                     var expected = show ? new[] { "Core", "VRAM", "Hotspot" } : new[] { "Core", "VRAM" };
                     var headings = status.GetVisualDescendants().OfType<TextBlock>().Where(text =>
-                        text.IsEffectivelyVisible && text.Text is "Core" or "VRAM" or "Hotspot").ToArray();
+                        text is { IsEffectivelyVisible: true, Text: "Core" or "VRAM" or "Hotspot" }).ToArray();
                     TestAssert.True(headings.Select(text => text.Text).SequenceEqual(expected), $"Temperature columns on {id}");
                     var values = headings.Select(text => text.GetVisualAncestors().OfType<Grid>().First()
                         .Children.OfType<ReadingText>().Single().TranslatePoint(default, window)!.Value).ToArray();

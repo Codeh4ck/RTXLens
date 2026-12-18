@@ -16,7 +16,6 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
     private readonly Lock _gate = new();
     private readonly Dictionary<string, TraceState> _traces = new(StringComparer.Ordinal);
-    private Dictionary<string, PluginSettings> _settings = new(StringComparer.Ordinal);
 
     private readonly Dictionary<string, string> _sourceNames = new(StringComparer.Ordinal)
     {
@@ -26,6 +25,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
         [NvidiaIdentity.Id] = "NVIDIA"
     };
 
+    private Dictionary<string, PluginSettings> _settings = new(StringComparer.Ordinal);
     private string _sessionId = Guid.NewGuid().ToString("N");
     private DateTimeOffset? _startedAt;
     private long _startedTimestamp;
@@ -74,8 +74,10 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
             SetFramePacingAvailability(available, now);
 
             var valid = available && value is > 0 and { } reading && double.IsFinite(reading) ? value : null;
+
             state.Available = available;
             state.LastSeen = now;
+
             UpdateDuration();
             Capture(state, isDisplayRefreshRate ? null : valid);
 
@@ -84,6 +86,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
             {
                 desktop = CreateFrameRateTrace(desktopIdentity, _traces.Count, now);
                 desktop.Selected = state.Selected;
+
                 _traces.Add(desktop.Trace.Key, desktop);
             }
 
@@ -91,6 +94,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
             {
                 desktop.Available = available;
                 desktop.LastSeen = now;
+
                 Capture(desktop, isDisplayRefreshRate ? valid : null);
             }
 
@@ -152,10 +156,29 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
             }
 
             MarkUnavailable();
+
+            _astralDevices.Clear();
+            _reportedReasons.Clear();
+
             _mode = mode;
+            RemoveUnusedSimulationTraces();
         }
 
         Changed?.Invoke();
+    }
+
+    private void RemoveUnusedSimulationTraces()
+    {
+        if (_mode != "live")
+        {
+            return;
+        }
+
+        // Retain captured traces for plots and export until the recording is cleared or replaced
+        foreach (var state in _traces.Values.Where(state => state is { SimulationOnly: true, Imported: false, Samples.Count: 0 }).ToArray())
+        {
+            _traces.Remove(state.Trace.Key);
+        }
     }
 
     public void Accept(SensorSnapshot snapshot)
@@ -201,11 +224,16 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
                         continue;
                     }
 
-                    state = new TraceState(trace);
+                    state = new TraceState(trace) { SimulationOnly = _mode == "simulation" };
                     _traces.Add(trace.Key, state);
                 }
 
-                if (!state.Imported && (_recording || state.Samples.Count == 0) && state.Trace.Source != source)
+                if (_mode == "live")
+                {
+                    state.SimulationOnly = false;
+                }
+
+                if (!state.Imported && state.Trace.Source != source)
                 {
                     var definition = PerformanceTrace.Create(reading, source, 0)!;
                     state.Trace = definition with { Color = state.Trace.Color };
@@ -297,12 +325,15 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
             foreach (var state in _traces.Values)
             {
                 state.Samples.Clear();
+                state.RecordedTrace = null;
                 state.DisplayCache = null;
                 state.Imported = false;
                 state.Available &= IsActiveConnector(state.Trace);
                 state.LastRecorded = null;
                 state.HasOpenLine = false;
             }
+
+            RemoveUnusedSimulationTraces();
 
             _sessionDetails = new(_liveDetails);
             _recording = true;
@@ -343,12 +374,15 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
             foreach (var state in _traces.Values)
             {
                 state.Samples.Clear();
+                state.RecordedTrace = null;
                 state.DisplayCache = null;
                 state.Imported = false;
                 state.Available &= IsActiveConnector(state.Trace);
                 state.LastRecorded = null;
                 state.HasOpenLine = false;
             }
+
+            RemoveUnusedSimulationTraces();
 
             _sessionId = Guid.NewGuid().ToString("N");
             _sessionDetails.Clear();
@@ -394,7 +428,8 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
                     cursors[state.Trace.Key] = state.Samples.Count;
                 }
 
-                return new PerformanceSeries(state.Trace, state.Selected, state.Available, offset, state.Samples.Count, samples);
+                return new PerformanceSeries(state.RecordedTrace ?? state.Trace, state.Selected, state.Available, offset, state.Samples.Count,
+                    samples) { SelectorTrace = state.SimulationOnly && _mode == "live" && !state.Imported ? null : state.Trace };
             }).ToArray();
 
             return new(_sessionId, _startedAt, _duration, _recording, _sampleCount, _status, series)
@@ -449,6 +484,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
                 {
                     Selected = series.Selected,
                     Imported = true,
+                    SimulationOnly = live?.SimulationOnly ?? false,
                     Available = live?.Available ?? false,
                     LastSeen = live?.LastSeen ?? DateTimeOffset.MinValue,
                     StaleAfter = live?.StaleAfter ?? TimeSpan.FromSeconds(5)
@@ -472,6 +508,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
                 imported.Add(live.Trace.Key, new TraceState(trace)
                 {
                     Available = true,
+                    SimulationOnly = live.SimulationOnly,
                     LastSeen = live.LastSeen,
                     StaleAfter = live.StaleAfter
                 });
@@ -594,13 +631,21 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
         UpdateDuration();
         _recording = false;
         _status = message;
+
+        // Freeze plot and export labels while the picker follows the current hardware
+        foreach (var state in _traces.Values.Where(state => state.Samples.Count > 0))
+        {
+            state.RecordedTrace = state.Trace;
+        }
     }
 
     private sealed class TraceState(PerformanceTrace trace)
     {
         public PerformanceTrace Trace { get; set; } = trace;
+        public PerformanceTrace? RecordedTrace { get; set; }
         public bool Selected { get; set; }
         public bool Imported { get; set; }
+        public bool SimulationOnly { get; set; }
         public bool Available { get; set; }
         public DateTimeOffset LastSeen { get; set; }
         public TimeSpan StaleAfter { get; set; }

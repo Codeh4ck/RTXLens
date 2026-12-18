@@ -77,7 +77,7 @@ internal sealed class DebugConsoleWindow : LensWindow
         Watch(safety, session.Workstation, () =>
         {
             safety.Text = session.Workstation.Enabled
-                ? "Multi-GPU simulation is local. Physical power commands and mobile alerts are disabled."
+                ? "Paired phones can receive simulation alerts. Physical power commands are disabled."
                 : "Simulated connector warnings can apply enabled GPU power reactions to your physical GPU.";
             ToolTip.SetTip(status, safety.Text);
         }, nameof(session.Workstation.Enabled));
@@ -89,11 +89,15 @@ internal sealed class DebugConsoleWindow : LensWindow
 
         BindTo(notice, TextBlock.TextProperty, session, nameof(session.LastNotification));
 
+        var mobile = Caption();
+        BindTo(mobile, TextBlock.TextProperty, session, nameof(session.MobileStatus));
+        Watch(mobile, session, () => mobile.IsVisible = !string.IsNullOrWhiteSpace(session.MobileStatus), nameof(session.MobileStatus));
+
         var panel = Section("Telemetry simulation", new WrapPanel
         {
             ItemSpacing = 12,
             LineSpacing = 5,
-            Children = { status, profilesStatus, safety, notice }
+            Children = { status, profilesStatus, safety, notice, mobile }
         });
 
         panel.Padding = new Thickness(16, 8);
@@ -160,7 +164,7 @@ internal sealed class DebugConsoleWindow : LensWindow
             Spacing = 10,
             Children =
             {
-                Caption("Enable both simulation switches. The primary GPU supplies NVIDIA and Astral readings to the dashboard. Change polling in Configuration."),
+                Caption("Enable both simulation switches. Enable Simulate WireView on any GPU to add a meter to the WireView Pro II tab. Change polling in Configuration."),
                 new WrapPanel
                 {
                     ItemSpacing = 8, LineSpacing = 8,
@@ -176,17 +180,42 @@ internal sealed class DebugConsoleWindow : LensWindow
 
         setup.HeaderActions = enable;
 
+        var liveInfo = Caption("");
+        var liveMeter = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var liveCard = Section("Installed GPU · Live", new StackPanel { Spacing = 10, Children = { liveInfo, liveMeter } });
+
+        Watch(liveMeter, workstation, () => liveMeter.Content = workstation.LiveWireView is { } meter
+            ? CreateWireViewEditor(meter) : null, nameof(workstation.LiveWireView));
+
+        var selectLive = ActionButton("Use as primary", "wireview-apply", workstation.SelectLive);
+        liveCard.HeaderActions = selectLive;
+
+        Watch(liveCard, workstation, UpdateLive);
+        Watch(liveCard, session, UpdateLive, nameof(session.Enabled));
+
         var cards = new ItemsControl
         {
             Name = "SimulatedGpuCards",
             ItemsSource = workstation.Cards,
-            ItemTemplate = new FuncDataTemplate<DebugGpu>((gpu, _) => CreateCard(gpu))
+            ItemTemplate = new FuncDataTemplate<DebugGpu>((gpu, _) => gpu is null ? null : CreateCard(gpu))
         };
 
         Watch(cards, workstation, UpdateCards, nameof(workstation.Enabled));
         Watch(cards, session, UpdateCards, nameof(session.Enabled));
 
-        return Scroll(new StackPanel { Spacing = 12, Margin = new Thickness(0, 0, PageScrollbarGutter, 0), Children = { setup, cards } });
+        return Scroll(new StackPanel { Spacing = 12, Margin = new Thickness(0, 0, PageScrollbarGutter, 0), Children = { setup, liveCard, cards } });
+
+        void UpdateLive()
+        {
+            liveCard.IsVisible = workstation.Live is not null;
+            liveMeter.IsEnabled = workstation.Enabled && session.Enabled;
+
+            if (workstation.Live is { } live)
+            {
+                liveInfo.Text = $"{(workstation.LivePrimary ? "Primary · " : "")}{live.Name} · {live.DeviceId} · Override readings in the plugin tabs.";
+                selectLive.IsEnabled = workstation.Enabled && session.Enabled && !workstation.LivePrimary;
+            }
+        }
 
         void UpdateCards() => cards.IsEnabled = workstation.Enabled && session.Enabled;
 
@@ -218,8 +247,7 @@ internal sealed class DebugConsoleWindow : LensWindow
                 Children =
                 {
                     Switch("Connected", gpu, nameof(gpu.Connected)),
-                    Switch("Timeout", gpu, nameof(gpu.Timeout)),
-                    ActionButton("Driver reset", "refresh", () => workstation.ResetDriver(gpu))
+                    Switch("Timeout", gpu, nameof(gpu.Timeout))
                 }
             };
 
@@ -242,8 +270,10 @@ internal sealed class DebugConsoleWindow : LensWindow
             }
 
             controls.Children.Add(actions);
+            controls.Children.Add(CreateWireViewEditor(gpu.WireView, actions));
+            actions.Children.Add(ActionButton("Driver reset", "refresh", () => workstation.ResetDriver(gpu)));
 
-            var panel = Section($"GPU {gpu.Slot} · {gpu.Device.Name}", controls);
+            var panel = Section(gpu.Name, controls);
             panel.Margin = new Thickness(0, 0, 0, 12);
 
             var select = ActionButton("Use as primary", "wireview-apply", () => workstation.Select(gpu));
@@ -267,6 +297,42 @@ internal sealed class DebugConsoleWindow : LensWindow
                 status.Classes.Set("info", !active);
             }
         }
+    }
+
+    private static Control CreateWireViewEditor(DebugWireView meter, WrapPanel? actions = null)
+    {
+        var editor = meter.Editor;
+        var toggle = Switch("Simulate WireView", editor, nameof(editor.Enabled));
+        var body = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+
+        Watch(body, editor, () =>
+        {
+            body.IsVisible = editor.Enabled;
+
+            if (editor.Enabled && body.Content is null)
+            {
+                var table = CreateMetricTableLayout(editor, showLive: false);
+                table.MaxHeight = 340;
+
+                body.Content = new StackPanel
+                {
+                    Spacing = 8,
+                    Children =
+                    {
+                        Caption("Select Fixed to override a reading. Use source restores the simulated reading for this GPU."),
+                        table
+                    }
+                };
+            }
+        }, nameof(editor.Enabled));
+
+        if (actions is null)
+        {
+            return new StackPanel { Spacing = 8, Children = { toggle, body } };
+        }
+
+        actions.Children.Add(toggle);
+        return body;
     }
 
     private static Control CreatePlugin(DebugSession session, DebugPluginViewModel plugin)
@@ -348,14 +414,14 @@ internal sealed class DebugConsoleWindow : LensWindow
         };
     }
 
-    private static Grid CreateMetricTableLayout(DebugPluginViewModel plugin)
+    private static Grid CreateMetricTableLayout(DebugPluginViewModel plugin, bool showLive = true)
     {
         var metrics = new ListBox
         {
             Name = "SimulationMetrics",
             Classes = { "event-rows" },
             ItemsPanel = new FuncTemplate<Panel?>(() => new VirtualizingStackPanel()),
-            ItemTemplate = new FuncDataTemplate<DebugMetricViewModel>((metric, _) => CreateMetric(metric))
+            ItemTemplate = new FuncDataTemplate<DebugMetricViewModel>((metric, _) => metric is null ? null : CreateMetric(metric, showLive))
         };
 
         AutomationProperties.SetName(metrics, "Telemetry metrics");
@@ -365,7 +431,9 @@ internal sealed class DebugConsoleWindow : LensWindow
         {
             Classes = { "event-header" },
             CornerRadius = new CornerRadius(7, 7, 0, 0),
-            Child = MetricColumns(Header("Metric"), Header("Live"), Header("Effective"), Header("Mode"), Header("Override"))
+            Child = showLive
+                ? MetricColumns(Header("Metric"), Header("Live"), Header("Effective"), Header("Mode"), Header("Override"))
+                : MetricColumns(Header("Metric"), Header("Effective"), Header("Mode"), Header("Override"))
         };
 
         var table = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), Children = { header, metrics } };
@@ -452,7 +520,7 @@ internal sealed class DebugConsoleWindow : LensWindow
     {
         var row = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("*,90,90,135,190"),
+            ColumnDefinitions = new ColumnDefinitions(cells.Length == 5 ? "*,90,90,135,190" : "*,100,135,190"),
             ColumnSpacing = 8,
             Margin = new Thickness(12, 6, 8 + PageScrollbarGutter, 6)
         };
@@ -467,7 +535,7 @@ internal sealed class DebugConsoleWindow : LensWindow
         return row;
     }
 
-    private static Control CreateMetric(DebugMetricViewModel metric)
+    private static Control CreateMetric(DebugMetricViewModel metric, bool showLive)
     {
         var definition = metric.Definition;
 
@@ -517,11 +585,12 @@ internal sealed class DebugConsoleWindow : LensWindow
         });
 
         var nameCell = new StackPanel { Children = { name, validation } };
-        var live = CreateReading(metric, nameof(metric.LiveText), () => metric.LiveText);
         var effective = CreateReading(metric, nameof(metric.EffectiveValueText), () => metric.EffectiveValueText);
 
         BindTo(effective, ToolTip.TipProperty, metric, nameof(metric.EffectiveQuality));
-        return MetricColumns(nameCell, live, effective, mode, actions);
+        return showLive
+            ? MetricColumns(nameCell, CreateReading(metric, nameof(metric.LiveText), () => metric.LiveText), effective, mode, actions)
+            : MetricColumns(nameCell, effective, mode, actions);
     }
 
     private static TextBlock CreateReading(DebugMetricViewModel metric, string property, Func<string> read)
@@ -583,7 +652,7 @@ internal sealed class DebugConsoleWindow : LensWindow
     }
 
     private static bool IsPinReading(DebugMetricViewModel metric) =>
-        (metric.Definition.Component is SensorComponent.GpuPin or SensorComponent.PsuPin)
+        metric.Definition.Component is SensorComponent.GpuPin or SensorComponent.PsuPin
         && (metric.Definition.Metric is SensorMetric.Current or SensorMetric.Power or SensorMetric.Voltage);
 
     private static string PluginName(DebugPluginViewModel plugin) => plugin.Id == NvidiaIdentity.Id ? "Nvidia" : plugin.Name;

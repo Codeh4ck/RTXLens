@@ -20,8 +20,10 @@ namespace RTXLens.App.Views.Shell;
 internal sealed partial class ShellWindow : LensWindow
 {
     private readonly ShellViewModel _model;
+
     private Page _page;
     private string? _preferredPanelId;
+    private string? _pendingWireView;
     private bool _selectionQueued;
     private bool _closed;
     private bool _savingPlacement;
@@ -29,7 +31,7 @@ internal sealed partial class ShellWindow : LensWindow
     private Size _normalSize;
     private PixelPoint _normalPosition;
 
-    public ShellWindow(ShellViewModel model, bool startMinimized = false, bool currentWarnings = false)
+    public ShellWindow(ShellViewModel model, bool startMinimized = false, bool currentWarnings = false, string? warningDevice = null)
     {
         _model = model;
         _preferredPanelId = model.Preferences.StartupTabId;
@@ -67,6 +69,10 @@ internal sealed partial class ShellWindow : LensWindow
             Grid.SetColumnSpan(WebsiteLinks, compact ? 3 : 1);
         };
 
+        WarningDevices.OpenDevice = ShowWireView;
+        WarningDevices.Update(model.Dashboard.CurrentWarnings);
+
+        model.Dashboard.CurrentWarnings.CollectionChanged += OnWarningsChanged;
         model.Dashboard.ReportingPanels.CollectionChanged += OnReportingPanelsChanged;
         model.PropertyChanged += OnShellChanged;
 
@@ -126,7 +132,7 @@ internal sealed partial class ShellWindow : LensWindow
 
             if (currentWarnings)
             {
-                ShowCurrentWarnings();
+                ShowWarningTarget(warningDevice);
             }
         }
     }
@@ -216,6 +222,7 @@ internal sealed partial class ShellWindow : LensWindow
     {
         _closed = true;
 
+        _model.Dashboard.CurrentWarnings.CollectionChanged -= OnWarningsChanged;
         _model.Dashboard.ReportingPanels.CollectionChanged -= OnReportingPanelsChanged;
         _model.PropertyChanged -= OnShellChanged;
 
@@ -238,6 +245,42 @@ internal sealed partial class ShellWindow : LensWindow
         _model.Dispose();
     }
 
+    private void OnWarningsChanged(object? sender, NotifyCollectionChangedEventArgs args) => WarningDevices.Update(_model.Dashboard.CurrentWarnings);
+
+    private void ShowWarningTarget(string? deviceId)
+    {
+        if (deviceId is null || _model.IsSimulation)
+        {
+            ShowCurrentWarnings();
+            return;
+        }
+
+        ShowWireView(deviceId);
+
+        if (_page == Page.Warnings && !_model.Dashboard.HasWarningSnapshot)
+        {
+            _pendingWireView = deviceId;
+        }
+    }
+
+    private void ShowWireView(string deviceId)
+    {
+        var dashboard = _model.Dashboard;
+        var panel = dashboard.ReportingPanels.FirstOrDefault(item => item.IsWireView);
+        var target = panel?.DeviceIds.FirstOrDefault(id => id.Equals(deviceId, StringComparison.OrdinalIgnoreCase));
+
+        if (panel is null || target is null)
+        {
+            ShowCurrentWarnings();
+            return;
+        }
+
+        _preferredPanelId = panel.Id;
+
+        dashboard.SelectDevice(panel, target);
+        Navigate(Page.Hardware, panel);
+    }
+
     private void OnReportingPanelsChanged(object? sender, NotifyCollectionChangedEventArgs args)
     {
         if (_selectionQueued)
@@ -246,13 +289,19 @@ internal sealed partial class ShellWindow : LensWindow
         }
 
         _selectionQueued = true;
+
         Dispatcher.UIThread.Post(() =>
         {
             _selectionQueued = false;
 
-            if (!_closed && _page == Page.Hardware)
+            switch (_closed)
             {
-                RefreshHardwarePage();
+                case false when _pendingWireView is { } device && _model.Dashboard.ReportingPanels.Any(item => item.IsWireView):
+                    ShowWireView(device);
+                    break;
+                case false when _page == Page.Hardware:
+                    RefreshHardwarePage();
+                    break;
             }
         });
     }
@@ -306,6 +355,7 @@ internal sealed partial class ShellWindow : LensWindow
     private void RefreshHardwarePage()
     {
         var dashboard = _model.Dashboard;
+
         var selected = dashboard.ReportingPanels.FirstOrDefault(panel => panel.Id == _preferredPanelId)
             ?? dashboard.SelectedPanel
             ?? dashboard.ReportingPanels.FirstOrDefault();
@@ -326,7 +376,9 @@ internal sealed partial class ShellWindow : LensWindow
 
     private void Navigate(Page page, HardwarePanelViewModel? panel = null)
     {
+        _pendingWireView = null;
         _page = page;
+
         _model.ShowHardware = page == Page.Hardware;
         _model.ShowConfiguration = page == Page.Configuration;
         _model.ShowPerformanceChart = page == Page.Performance;
@@ -340,7 +392,7 @@ internal sealed partial class ShellWindow : LensWindow
         PageHost.Content = page switch
         {
             Page.Configuration => new ConfigurationPage(_model),
-            Page.Warnings => new WarningsPage(_model),
+            Page.Warnings => new WarningsPage(_model, ShowWireView),
             Page.Settings => new SettingsPage(_model),
             Page.Performance => new PerformancePage(_model.Recorder, _model.StopPerformanceRecordingAsync),
             Page.EventLog => new EventLogPage(_model.Logs, _model.StopToken, _model.LocalEvents),

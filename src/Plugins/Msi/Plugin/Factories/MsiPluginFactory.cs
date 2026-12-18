@@ -22,11 +22,14 @@ public sealed class MsiPluginFactory(TimeProvider clock, ILoggerFactory loggerFa
     public string Id => MsiPlugin.PluginId;
     public string Name => MsiIdentity.PluginName;
     public PluginCapability[] Capabilities => [PluginCapability.Telemetry, PluginCapability.Configuration, PluginCapability.Restart, PluginCapability.DeviceSelection];
+
     public PluginSettings CreateDefaultSettings() => MsiSettings.WithOptions(new PluginSettings(), new MsiOptions());
+
     public void ValidateSettings(PluginSettings settings) => MsiSettings.GetOptions(settings);
 
     public ISensorPlugin Create(PluginSettings settings) => new MsiPlugin(settings, clock,
-        new MsiPsuReader(loggerFactory.CreateLogger<MsiPsuReader>()) { Identity = _identity }, loggerFactory.CreateLogger<MsiPlugin>());
+        new MsiPsuReader(loggerFactory.CreateLogger<MsiPsuReader>()) { Identity = _identity }, loggerFactory.CreateLogger<MsiPlugin>(),
+        () => new MsiPsuReader(loggerFactory.CreateLogger<MsiPsuReader>()));
 
     public JsonElement ReadBootstrapOptions(IConfigurationSection section) => JsonSerializer.SerializeToElement(
         section.Get<MsiOptions>(binding => binding.ErrorOnUnknownConfiguration = true) ?? new MsiOptions(), MsiJsonContext.Default.MsiOptions);
@@ -46,9 +49,7 @@ public sealed class MsiPluginFactory(TimeProvider clock, ILoggerFactory loggerFa
     public bool? HardwarePresent(PluginSettings settings)
     {
         using var discovery = new MsiPsuReader(loggerFactory.CreateLogger<MsiPsuReader>());
-        var selected = MsiSettings.GetOptions(settings).DevicePath;
-
-        return discovery.Devices.Any(device => selected is null || device.DeviceId == selected);
+        return discovery.Devices.Length > 0;
     }
 
     public SensorIdentity[] ConnectorSources(SensorSnapshot snapshot, PluginSettings settings, string? connectorId) => _connector.Select(snapshot, connectorId);

@@ -1,4 +1,5 @@
 using RTXLens.Plugins.GenericNvidia.Contracts;
+using RTXLens.Plugins.GenericNvidia.Contracts.Devices;
 using System.Runtime.CompilerServices;
 using RTXLens.Client.Http;
 using RTXLens.Contracts.Configuration;
@@ -37,44 +38,77 @@ public sealed class DebugMonitoringApi(DebugSession session, TimeProvider clock)
         return Task.FromResult(Current.Configuration);
     }
 
-    public Task<DeviceConfig> GetWireViewConfigurationAsync(CancellationToken token)
+    private DeviceWarningProfileCatalog Profiles => session.WorkstationCatalog ?? throw new ArgumentException("Multi-GPU simulation has ended.");
+
+    public Task<DeviceWarningProfileCatalog> GetDeviceWarningProfilesAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var configuration = session.GetSimulatedWireViewConfiguration() ?? throw new IOException("The simulated WireView Pro II is not available.");
+        return Task.FromResult(Profiles);
+    }
 
+    public Task SaveDeviceWarningProfileAsync(DeviceWarningProfile profile, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!profile.IsValid())
+        {
+            throw new ArgumentException("Invalid debug warning profile.");
+        }
+
+        var profiles = Profiles.Profiles.ToList();
+        var index = profiles.FindIndex(item => item.Id == profile.Id);
+
+        if (index < 0)
+        {
+            profiles.Add(profile);
+        }
+        else
+        {
+            profiles[index] = profile;
+        }
+
+        session.UpdateWorkstationProfiles([.. profiles]);
+        return Task.CompletedTask;
+    }
+
+    public Task DeleteDeviceWarningProfileAsync(string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+
+        session.UpdateWorkstationProfiles([.. Profiles.Profiles.Where(item => item.Id != id)]);
+        return Task.CompletedTask;
+    }
+
+    public Task<DeviceConfig> GetWireViewConfigurationAsync(string deviceId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+
+        var configuration = session.GetSimulatedWireViewConfiguration(deviceId) ?? throw new IOException("The simulated WireView Pro II is not available.");
         return Task.FromResult(configuration with { });
     }
 
-    public Task<DeviceConfig> ApplyWireViewConfigurationAsync(DeviceConfig changes, CancellationToken token)
+    public Task<DeviceConfig> ApplyWireViewConfigurationAsync(string deviceId, DeviceConfig changes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        return Task.FromResult(session.ApplySimulatedWireViewConfiguration(changes));
+        return Task.FromResult(session.ApplySimulatedWireViewConfiguration(deviceId, changes));
     }
 
-    public Task<RTXLens.Plugins.GenericNvidia.Contracts.Devices.NvidiaDeviceInfo[]> GetNvidiaDevicesAsync(CancellationToken token) =>
-        Task.FromResult<RTXLens.Plugins.GenericNvidia.Contracts.Devices.NvidiaDeviceInfo[]>(session.Workstation.Enabled
-            ?
-            [
-                .. session.Workstation.Cards.Where(card => card.Connected).Select(card =>
-                    new RTXLens.Plugins.GenericNvidia.Contracts.Devices.NvidiaDeviceInfo(card.Device.Id, card.Device.Name, card.Device.LegacyId))
-            ]
+    public Task<NvidiaDeviceInfo[]> GetNvidiaDevicesAsync(CancellationToken token) =>
+        Task.FromResult<NvidiaDeviceInfo[]>(session.Workstation.Enabled
+            ? [.. session.Workstation.Devices().Select(item => new NvidiaDeviceInfo(item.Id, item.Name, item.LegacyId))]
             : [new(session.Plugins.Single(plugin => plugin.Id == NvidiaIdentity.Id).DeviceId, "DEBUG GeForce RTX GPU", "debug-nvidia")]);
 
     public Task<AsusDeviceInfo[]> GetAsusDevicesAsync(CancellationToken token) =>
         Task.FromResult<AsusDeviceInfo[]>(session.Workstation.Enabled
-            ?
-            [
-                .. session.Workstation.Cards.Where(card => card.Connected && card.Device.IsAstral)
-                    .Select(card => new AsusDeviceInfo(card.Device.Id, card.Device.Name))
-            ]
+            ? [.. session.Workstation.Devices().Where(item => item.Astral).Select(item => new AsusDeviceInfo(item.Id, item.Name))]
             : [new AsusDeviceInfo(session.Plugins[1].DeviceId, "DEBUG ROG Astral")]);
 
     public Task<MsiDeviceInfo[]> GetMsiDevicesAsync(CancellationToken token) =>
         Task.FromResult<MsiDeviceInfo[]>([new MsiDeviceInfo(session.Plugins[2].DeviceId, "DEBUG MPG TS PSU")]);
 
-    public Task ClearWireViewFaultsAsync(ClearFaultsRequest request, CancellationToken token)
+    public Task ClearWireViewFaultsAsync(string deviceId, ClearFaultsRequest request, CancellationToken token)
     {
-        var plugin = session.Plugins[0];
+        token.ThrowIfCancellationRequested();
+        var plugin = session.FindWireView(deviceId) ?? throw new IOException("The simulated WireView is not available.");
 
         foreach (var metric in plugin.Metrics.Where(metric => metric.Definition.Metric is SensorMetric.FaultStatus or SensorMetric.FaultLog))
         {

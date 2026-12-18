@@ -59,14 +59,14 @@ public sealed class SensorStateStore
             throw new ArgumentException("A poll result must be Ready or NoDevice.");
         }
 
-        if (sample.State == PluginState.NoDevice && (sample.Sensors.Length != 0 || sample.Alerts is { Length: > 0 }))
+        if (sample.State == PluginState.NoDevice && (sample.Sensors.Length != 0 || sample.AdditionalSensors.Length != 0 || sample.Alerts is { Length: > 0 }))
         {
             throw new ArgumentException("A missing device cannot publish readings.");
         }
 
         var keys = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var reading in sample.Sensors)
+        foreach (var reading in sample.Sensors.Concat(sample.AdditionalSensors))
         {
             if (!SensorValidation.IsValidIdentity(reading.Identity) || reading.Identity.PluginId != pluginId
                                                                     || reading.Unit != SensorUnits.For(reading.Identity.Metric) ||
@@ -97,12 +97,13 @@ public sealed class SensorStateStore
         {
             var previous = _entries[pluginId];
 
-            // Copy plugin-owned arrays before publishing them to other threads.
+            // Copy plugin-owned arrays before publishing them to other threads
             _entries[pluginId] = previous with
             {
                 Sample = sample with
                 {
                     Sensors = [.. sample.Sensors],
+                    AdditionalSensors = [.. sample.AdditionalSensors],
                     Alerts = sample.Alerts?.Select(alert => alert with { Pins = [.. alert.Pins] }).ToArray()
                 },
                 LastSuccessAt = sample.State == PluginState.Ready ? now : previous.LastSuccessAt
@@ -130,10 +131,12 @@ public sealed class SensorStateStore
     private static PluginHealth ProjectHealth(PluginStoreEntry entry, DateTimeOffset now)
     {
         var state = entry.Sample.State;
-        if (state == PluginState.Ready && entry.LastSuccessAt is { } last && now - last > entry.Descriptor.StaleAfter)
+
+        if ( entry.Sample.State == PluginState.Ready && entry.LastSuccessAt is { } last && now - last > entry.Descriptor.StaleAfter)
         {
             state = PluginState.Stale;
         }
+
         return new PluginHealth(entry.Descriptor.Id, state, entry.LastSuccessAt, entry.Sample.Message);
     }
 
@@ -142,6 +145,8 @@ public sealed class SensorStateStore
         lock (_lock)
         {
             var readings = new SensorReading[_entries.Values.Sum(entry => entry.Sample.Sensors.Length)];
+            var additional = new SensorReading[_entries.Values.Sum(entry => entry.Sample.AdditionalSensors.Length)];
+            var additionalIndex = 0;
             var index = 0;
             var health = new List<PluginHealth>();
             var alerts = new List<SensorAlert>();
@@ -158,11 +163,23 @@ public sealed class SensorStateStore
 
                 foreach (var reading in entry.Sample.Sensors)
                 {
+                    readings[index++] = Project(reading);
+                }
+
+                foreach (var reading in entry.Sample.AdditionalSensors)
+                {
+                    additional[additionalIndex++] = Project(reading);
+                }
+
+                continue;
+
+                SensorReading Project(SensorReading reading)
+                {
                     var quality = entry.Sample.State != PluginState.Ready
                         ? ReadingQuality.Unavailable
                         : now - reading.ObservedAt > entry.Descriptor.StaleAfter ? ReadingQuality.Stale : reading.Quality;
 
-                    readings[index++] = quality == reading.Quality ? reading : reading with { Quality = quality };
+                    return quality == reading.Quality ? reading : reading with { Quality = quality };
                 }
             }
 
@@ -176,6 +193,7 @@ public sealed class SensorStateStore
 
             return new SensorSnapshot(1, ++_sequence, now, readings, [.. health], resolved)
             {
+                AdditionalSensors = additional,
                 Alerts = [.. alerts]
             };
         }

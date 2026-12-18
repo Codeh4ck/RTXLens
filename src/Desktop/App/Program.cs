@@ -39,7 +39,7 @@ internal static class Program
         {
             if (args.Contains("--warnings", StringComparer.Ordinal))
             {
-                instance.RequestWarnings();
+                instance.RequestWarnings(SingleInstance.WarningDevice(args));
             }
             else
             {

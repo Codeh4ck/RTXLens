@@ -21,8 +21,7 @@ internal sealed class PerformancePage : UserControl
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly StackPanel _sources = new() { Spacing = 8 };
     private readonly StackPanel _plots = new() { Spacing = 10 };
-    private TextBlock? _frameRateEmpty;
-    private TextBlock? _frameTimeEmpty;
+
     private readonly Dictionary<string, XyLineChart> _charts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, CheckBox> _selectors = new(StringComparer.Ordinal);
     private readonly List<(CheckBox CheckBox, string[] Keys)> _bulkSelectors = [];
@@ -40,7 +39,11 @@ internal sealed class PerformancePage : UserControl
     private readonly Button _clear;
     private readonly Button _import;
     private readonly Button _export;
+
+    private TextBlock? _frameRateEmpty;
+    private TextBlock? _frameTimeEmpty;
     private XyRange? _visibleRange;
+
     private string? _sessionId;
     private bool _followLatest = true;
     private bool _updating;
@@ -51,11 +54,11 @@ internal sealed class PerformancePage : UserControl
         _recorder = recorder;
         _importAlert = Alert(dismiss: DismissImportAlert);
         _start = ActionButton("New recording", "chart-record", recorder.Start);
-        _stop = stopRecording is null ? ActionButton("Stop recording", "chart-stop", recorder.Stop)
-            : ActionButton("Stop recording", "chart-stop", stopRecording);
+        _stop = stopRecording is null ? ActionButton("Stop recording", "chart-stop", recorder.Stop) : ActionButton("Stop recording", "chart-stop", stopRecording);
         _clear = ActionButton("Clear recording", DesktopIcons.ChartClear, recorder.Clear);
         _import = ActionButton("Import recording", "chart-import", ImportAsync);
         _export = ActionButton("Export recording", DesktopIcons.ChartExport, ExportAsync);
+
         var compare = ActionButton("Compare recordings", "chart-compare", OpenComparison);
 
         var actions = new WrapPanel
@@ -392,7 +395,10 @@ internal sealed class PerformancePage : UserControl
 
         try
         {
-            UpdateSelectors(frame.Series.Where(series => !series.Trace.IsDesktopFrameRate).ToArray());
+            UpdateSelectors(frame.Series
+                .Where(series => series.SelectorTrace is { IsDesktopFrameRate: false })
+                .Select(series => (series.SelectorTrace!, series.Selected, series.Available))
+                .ToArray());
             UpdatePlots(frame);
             UpdateTimeline();
         }
@@ -402,7 +408,7 @@ internal sealed class PerformancePage : UserControl
         }
     }
 
-    private void UpdateSelectors(PerformanceSeries[] series)
+    private void UpdateSelectors((PerformanceTrace Trace, bool Selected, bool Available)[] series)
     {
         _emptySources.IsVisible = series.Length == 0;
 

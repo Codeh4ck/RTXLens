@@ -1,5 +1,6 @@
 using RTXLens.Plugins.GenericNvidia.Contracts;
 using RTXLens.Contracts.Configuration;
+using RTXLens.Contracts.Sensors;
 using RTXLens.Core.Plugins;
 using RTXLens.Contracts.Enums;
 using RTXLens.Hardware.Nvidia;
@@ -31,13 +32,14 @@ public sealed class GenericNvidiaPlugin(PluginSettings settings, NvidiaTelemetry
     public ValueTask<PluginSample> PollAsync(CancellationToken cancellationToken)
     {
         _timings.Clear();
-        var sample = reader.ReadGpus(_options, Descriptor.StaleAfter, diagnostics, cancellationToken, out var readings, _timings);
+        var additional = new List<SensorReading>();
+        var sample = reader.ReadGpus(_options, Descriptor.StaleAfter, diagnostics, cancellationToken, out var readings, _timings, additional);
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        return ValueTask.FromResult(readings.All(reading => reading.Quality != ReadingQuality.Valid)
+        return ValueTask.FromResult(additional.Count == 0 && readings.All(reading => reading.Quality != ReadingQuality.Valid)
             ? new PluginSample(PluginState.NoDevice, [], "Selected desktop GeForce RTX GPU or supported telemetry is unavailable.")
-            : new PluginSample(PluginState.Ready, readings, sample!.Device.Name));
+            : new PluginSample(PluginState.Ready, readings, sample?.Device.Name) { AdditionalSensors = [.. additional] });
     }
 
     public void Dispose() => reader.ClearGpu(forgetSelection: true);

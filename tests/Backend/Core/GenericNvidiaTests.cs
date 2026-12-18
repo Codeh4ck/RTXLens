@@ -17,6 +17,7 @@ internal static class GenericNvidiaTests
     public static void Run(TestRunner runner)
     {
         runner.Run(PollsOnlyRequestedCardsAndSharesAstralData);
+        runner.Run(PollsAllAstralsWithoutReplacingTheSelectedGpu);
         runner.Run(IsolatesDriverFailuresAndRecoversByPciId);
         runner.Run(DecodesPawnIoThermalSamples);
         runner.Run(DecodesDriverTemperaturesForEachSupportedGeneration);
@@ -39,6 +40,33 @@ internal static class GenericNvidiaTests
         runner.Run(PinFailurePreservesTimeAndDoesNotStopClocks);
         runner.Run(MigrationPreservesExistingThresholdsAndDefaults);
         runner.Run(LegacyThresholdPrecedenceSurvivesThePluginMove);
+    }
+
+    private static void PollsAllAstralsWithoutReplacingTheSelectedGpu()
+    {
+        var clock = new TestTimeProvider();
+        var source = Source();
+        source.Devices = [.. Enumerable.Range(1, 3).Select(i => new NvidiaDevice($"pci-{i}", $"/gpu-nvidia/{i - 1}", "RTX 5090")
+            { SubsystemId = 0x89E31043 })];
+        source.ReadDevice = device => [new("GPU Core", SensorType.Temperature, 0, device.Id == "pci-2" ? 90 : 50)];
+        source.Pins = [.. Enumerable.Range(1, 6).Select(pin => new NvidiaSensor($"12VHPWR Pin {pin}", SensorType.Current, pin, 1))];
+        using var reader = new NvidiaTelemetryReader(source, clock);
+        var factory = new Plugins.Asus.Factories.AsusPluginFactory(clock, new(), reader);
+        using var asus = factory.Create(factory.CreateDefaultSettings());
+        var pins = asus.PollAsync(CancellationToken.None).Result;
+        TestAssert.Equal(3, source.PinReads);
+        TestAssert.Equal("pci-1", pins.Sensors.First().Identity.DeviceId);
+        TestAssert.Equal(2, pins.AdditionalSensors.Select(item => item.Identity.DeviceId).Distinct().Count());
+        var generic = new GenericNvidiaPluginFactory(reader);
+        using var gpu = generic.Create(generic.CreateDefaultSettings());
+        var status = gpu.PollAsync(CancellationToken.None).Result;
+        TestAssert.True(status.AdditionalSensors.Select(item => item.Identity.DeviceId).ToHashSet().SetEquals(["pci-2", "pci-3"]),
+            "Each additional Astral needs its own GPU status.");
+
+        var store = new RTXLens.Core.SensorStateStore([gpu]);
+        store.Update(gpu.Descriptor.Id, status, clock.GetUtcNow());
+        var warnings = generic.WarningSource.Observe(store.Snapshot(clock.GetUtcNow(), []), generic.CreateDefaultSettings() with { Enabled = true });
+        TestAssert.Equal("pci-2", warnings.Single(item => item.Active).DeviceId);
     }
 
     private static void PollsOnlyRequestedCardsAndSharesAstralData()
@@ -534,7 +562,7 @@ internal static class GenericNvidiaTests
         TestAssert.Equal(6, source.PinReads);
         TestAssert.Equal(6, source.ClockReads);
         generic.ApplySettings(GenericNvidiaSettings.WithOptions(factory.CreateDefaultSettings(),
-            new Plugins.GenericNvidia.Contracts.Configuration.GenericNvidiaOptions { DeviceId = "pci-other" }));
+            new GenericNvidiaOptions { DeviceId = "pci-other" }));
         var other = generic.PollAsync(CancellationToken.None).Result;
         TestAssert.True(other.Sensors.All(reading => reading.Identity.DeviceId == "pci-other"), "The NVIDIA selection is independent.");
         TestAssert.False(asus.PollAsync(CancellationToken.None).Result.Sensors.Any(sensor => sensor.Identity.Metric == SensorMetric.Clock),

@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
+using RTXLens.Core;
 using RTXLens.Plugins.WireView;
 using RTXLens.Plugins.WireView.Device;
 using RTXLens.Tests.Infrastructure;
@@ -12,6 +13,8 @@ internal static class WireViewPollingTests
     public static void Run(TestRunner runner)
     {
         runner.Run(InventoryUsesHardwareUidAcrossPortChanges);
+        runner.Run(PollsThreeSupportedWireViews);
+        runner.Run(EditsOnlyTheSelectedWireView);
         runner.Run(HealthyPollsReadFreshFramesWithoutRediscovery);
         runner.Run(RediscoversAfterUnplugAndRejectsAnUnsupportedReplacement);
         runner.Run(RechecksSamePortIdentityAfterFailedOpen);
@@ -21,6 +24,74 @@ internal static class WireViewPollingTests
         runner.Run(SupportsPhanteksFaultClearAndKeepsSettingsProOnly);
         runner.Run(RejectsStandardWireViewII);
         runner.Run(RejectsMismatchedWireViewWelcomeAndProduct);
+    }
+
+    private static void PollsThreeSupportedWireViews()
+    {
+        var bus = new FakeBus();
+        bus.Plug("COM3");
+        bus.Plug("COM4", 0x06).Millivolts = 11900;
+        bus.Plug("COM5", 0x08).SensorReply = new byte[96];
+        bus.Plug("COM6", 0x07);
+        using var plugin = new WireViewPlugin(new(), TimeProvider.System, bus.CreateReader(), new());
+        var sample = plugin.PollAsync(CancellationToken.None).Result;
+        TestAssert.Equal("com3", sample.Sensors.First().Identity.DeviceId);
+        TestAssert.True(sample.AdditionalSensors.Select(reading => reading.Identity.DeviceId).ToHashSet().SetEquals(["com4", "com5"]),
+            "Only supported secondary devices should contribute readings.");
+        TestAssert.Equal(11.9, sample.AdditionalSensors.Single(item => item.Identity is { DeviceId: "com4",
+            Component: Contracts.Enums.SensorComponent.GpuConnector, Metric: Contracts.Enums.SensorMetric.Voltage }).Value);
+
+        var secondary = plugin.Reader.FindDevice("com4")!;
+        TestAssert.True(secondary.ClearFaults(0x1234, 0xabcd), "Secondary meter accepted the command.");
+        TestAssert.True(bus.Devices["COM4"].FaultClearCommand!.SequenceEqual(new byte[] { 14, 0x34, 0x12, 0xcd, 0xab }), "Unexpected fault mask.");
+        TestAssert.Equal(null, bus.Devices["COM3"].FaultClearCommand);
+        TestAssert.Equal(null, plugin.Reader.FindDevice("COM6"));
+        TestAssert.Equal(null, plugin.Reader.FindDevice("COM99"));
+        TestAssert.Throws<ArgumentException>(() => plugin.Reader.FindDevice("com5")!.ReadConfig());
+
+        var store = new SensorStateStore([plugin]);
+        var now = DateTimeOffset.UtcNow;
+        store.Update(plugin.Descriptor.Id, sample, now);
+        var snapshot = store.Snapshot(now, []);
+        TestAssert.Equal(3, snapshot.AllSensors().Select(item => item.Identity.DeviceId).Distinct().Count());
+        TestAssert.True(snapshot.Sensors.All(item => item.Identity.DeviceId == "com3"), "Existing source selections retain the primary.");
+        var fault = snapshot with
+        {
+            AdditionalSensors = [.. snapshot.AdditionalSensors.Select(item => item.Identity is { DeviceId: "com4",
+                Metric: Contracts.Enums.SensorMetric.FaultStatus } ? item with { Value = 0x08 } : item)]
+        };
+        var warnings = new Plugins.WireView.Analysis.Warnings.WireViewWarningSource().Observe(fault, new() { Enabled = true });
+        TestAssert.Equal("com4", warnings.Single(item => item.Active).DeviceId);
+        var expired = store.Snapshot(now + plugin.Descriptor.StaleAfter + TimeSpan.FromSeconds(1), []);
+        TestAssert.True(expired.AdditionalSensors.All(item => item.Quality == Contracts.Enums.ReadingQuality.Stale), "Secondary readings expire too.");
+        plugin.PollAsync(CancellationToken.None).GetAwaiter().GetResult();
+        TestAssert.Equal(1, bus.Devices["COM6"].IdentityRequests);
+    }
+
+    private static void EditsOnlyTheSelectedWireView()
+    {
+        var bus = new FakeBus();
+        var primary = bus.Plug("COM3");
+        var other = bus.Plug("COM4");
+        primary.Uid[0] = 3;
+        other.Uid[0] = 4;
+        using var reader = bus.CreateReader();
+        reader.TryReadSensors(CancellationToken.None);
+        TestAssert.Equal("COM4", reader.ReadAdditional(CancellationToken.None).Single().Port);
+        var target = reader.FindDevice("com4")!;
+        var initial = target.ReadConfig()!;
+        var changes = initial with { FriendlyName = "Second meter" };
+        TestAssert.Throws<RTXLens.Core.Configuration.ConfigurationConflictException>(() => reader.ApplyConfig(changes));
+        var saved = target.ApplyConfig(changes);
+        TestAssert.Equal(changes.FriendlyName, saved.FriendlyName);
+        TestAssert.Equal("Test device", reader.ReadConfig()!.FriendlyName);
+        TestAssert.Equal(0, primary.Writes);
+        TestAssert.True(other.Writes > 0, "Only the selected port should receive configuration frames.");
+        bus.Devices.Remove("COM4");
+        TestAssert.False(target.ClearFaults(0, 0), "A disconnected port must not redirect to the remaining device.");
+        TestAssert.Equal(null, primary.FaultClearCommand);
+        TestAssert.Equal(0, reader.ReadAdditional(CancellationToken.None).Count());
+        TestAssert.Equal(null, reader.FindDevice("com4"));
     }
 
     private static void InventoryUsesHardwareUidAcrossPortChanges()
@@ -141,7 +212,7 @@ internal static class WireViewPollingTests
                 TestAssert.Equal<double?>(11.95, data.ReportedAverageVoltageV);
                 TestAssert.Equal(31.5, data.TempInC);
                 TestAssert.Equal(42.5, data.TempOutC);
-                TestAssert.True(data.ExtTemp1C < 0 && data.ExtTemp2C < 0, "The Phanteks Edition has no external probe readings.");
+                TestAssert.True(data is { ExtTemp1C: < 0, ExtTemp2C: < 0 }, "The Phanteks Edition has no external probe readings.");
                 TestAssert.Equal(300, data.PsuCapabilityW);
                 TestAssert.Equal((ushort)0x24, data.FaultStatus);
                 TestAssert.Equal((ushort)0x08, data.FaultLog);
@@ -211,6 +282,8 @@ internal static class WireViewPollingTests
         public string Welcome { get; set; } = product is 0x07 or 0x08 ? "Thermal Grizzly WireView II" : "Thermal Grizzly WireView Pro II";
         public byte[]? SensorReply { get; set; }
         public byte[]? FaultClearCommand { get; set; }
+        public byte[] Settings { get; } = WireViewConfigParserTests.CreateConfigBytes(72);
+        public int Writes { get; set; }
     }
 
     private sealed class FakeBus
@@ -291,6 +364,21 @@ internal static class WireViewPollingTests
                 {
                     BinaryPrimitives.WriteUInt16LittleEndian(reply.AsSpan(92), device.Millivolts);
                 }
+            }
+            else if (count == 1 && buffer[offset] == 0x05)
+            {
+                reply = device.Settings;
+            }
+            else if (count > 2 && buffer[offset] == 0x06)
+            {
+                device.Writes++;
+                buffer.AsSpan(offset + 2, count - 2).CopyTo(device.Settings.AsSpan(buffer[offset + 1]));
+                reply = [];
+            }
+            else if (count == 6 && buffer[offset] == 0xF2)
+            {
+                device.Writes++;
+                reply = [];
             }
             else if (count == 5 && buffer[offset] == 0x0E)
             {

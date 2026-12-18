@@ -12,6 +12,11 @@ namespace RTXLens.Service.Configuration;
 internal sealed partial class SettingsProfileResolver(SettingsProfileStore profiles, ActiveSettingsProfileState state, HardwareCatalog hardware)
 {
     private SettingsProfile? _automatic;
+    private NvidiaDevice[]? _devices;
+    private ServiceConfiguration? _configuration;
+    private Dictionary<string, ConnectorWarningLimits> _astralDefaults = [];
+
+    public Dictionary<string, ConnectorWarningLimits> AstralDefaultsByDevice => Volatile.Read(ref _astralDefaults);
 
     public SettingsProfile? Automatic => Volatile.Read(ref _automatic);
 
@@ -19,6 +24,24 @@ internal sealed partial class SettingsProfileResolver(SettingsProfileStore profi
 
     public ActiveSettingsProfile? Resolve(SensorSnapshot snapshot, ServiceConfiguration configuration, NvidiaDevice[] devices)
     {
+        if (!ReferenceEquals(devices, _devices) || !ReferenceEquals(configuration, _configuration))
+        {
+            var limits = new Dictionary<string, ConnectorWarningLimits>();
+
+            foreach (var device in devices.Where(device => device.IsAstral))
+            {
+                if (Preset(device) is { } preset)
+                {
+                    limits[device.Id] = ConnectorWarningLimits.From(hardware.ApplyDefaults(preset, configuration));
+                }
+            }
+
+            Volatile.Write(ref _astralDefaults, limits);
+
+            _devices = devices;
+            _configuration = configuration;
+        }
+
         var automatic = ResolveAutomatic(snapshot, configuration, devices);
         Volatile.Write(ref _automatic, automatic?.Profile);
 
@@ -74,10 +97,16 @@ internal sealed partial class SettingsProfileResolver(SettingsProfileStore profi
         }
 
         var selectedId = hardware.SelectedDevice(configuration);
+
         if (selectedId is null && selectedGpuReadings.Count == 0)
         {
-            var pinGpus = connectorReadings.Where(identity => hardware.Find(identity.PluginId)?.Association == GpuAssociation.GpuDevice)
-                .Select(identity => identity.DeviceId).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+            var pinGpus = connectorReadings
+                .Where(identity => hardware.Find(identity.PluginId)?.Association == GpuAssociation.GpuDevice)
+                .Select(identity => identity.DeviceId)
+                .Distinct(StringComparer.Ordinal)
+                .Take(2)
+                .ToArray();
+
             if (pinGpus.Length == 1)
             {
                 selectedId = pinGpus[0];
@@ -90,8 +119,7 @@ internal sealed partial class SettingsProfileResolver(SettingsProfileStore profi
             return null;
         }
 
-        var model = NvidiaModelNameRegex().Match(gpu.Name);
-        if (!model.Success)
+        if (Preset(gpu) is not { } defaults)
         {
             return null;
         }
@@ -116,10 +144,15 @@ internal sealed partial class SettingsProfileResolver(SettingsProfileStore profi
             return null;
         }
 
-        var defaults = model.Groups[1].Value == "5080" ? SettingsProfile.Rtx5080 : SettingsProfile.Rtx5090;
-
         return new(hardware.ApplyDefaults(defaults, configuration) with { Notifications = configuration.Warnings }, gpu.Id, inlineDevice);
     }
+
+    private static SettingsProfile? Preset(NvidiaDevice gpu) => NvidiaModelNameRegex().Match(gpu.Name).Groups[1].Value switch
+    {
+        "5080" => SettingsProfile.Rtx5080,
+        "5090" => SettingsProfile.Rtx5090,
+        _ => null
+    };
 
     [GeneratedRegex(@"\bRTX\s+(5080|5090)(?:D)?\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NvidiaModelNameRegex();

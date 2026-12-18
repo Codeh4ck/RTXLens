@@ -46,9 +46,9 @@ public interface IMonitoringApi
 
     Task<ConfigurationSnapshot> GetConfigurationAsync(CancellationToken token);
     Task<ConfigurationSnapshot> SetConfigurationAsync(ServiceConfiguration configuration, string version, CancellationToken token);
-    Task<DeviceConfig> GetWireViewConfigurationAsync(CancellationToken token);
+    Task<DeviceConfig> GetWireViewConfigurationAsync(string deviceId, CancellationToken token);
 
-    Task<DeviceConfig> ApplyWireViewConfigurationAsync(DeviceConfig changes, CancellationToken token) =>
+    Task<DeviceConfig> ApplyWireViewConfigurationAsync(string deviceId, DeviceConfig changes, CancellationToken token) =>
         Task.FromException<DeviceConfig>(new NotSupportedException("Device settings can only be saved to a connected WireView."));
 
     Task<AsusDeviceInfo[]> GetAsusDevicesAsync(CancellationToken token);
@@ -59,7 +59,7 @@ public interface IMonitoringApi
         Task.FromException<RTXLens.Plugins.Msi.Contracts.Telemetry.MsiSnapshot>(
             new NotSupportedException("MSI fan telemetry is unavailable from this connection."));
 
-    Task ClearWireViewFaultsAsync(ClearFaultsRequest request, CancellationToken token);
+    Task ClearWireViewFaultsAsync(string deviceId, ClearFaultsRequest request, CancellationToken token);
     Task RestartPluginAsync(string pluginId, CancellationToken token);
     Task RestartServiceAsync(CancellationToken token);
     IAsyncEnumerable<SensorSnapshot> ReadSensorsAsync(CancellationToken token);

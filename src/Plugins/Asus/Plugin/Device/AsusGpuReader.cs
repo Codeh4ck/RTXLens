@@ -8,6 +8,8 @@ public sealed class AsusGpuReader(NvidiaTelemetryReader reader) : IAsusGpuReader
 {
     public IReadOnlyList<AsusDeviceInfo> Devices { get; private set; } = [];
 
+    public IReadOnlyList<AsusGpuData> AdditionalDevices { get; private set; } = [];
+
     public AsusGpuData? Read(string? deviceId, CancellationToken cancellationToken, NvidiaPollTimings? timings = null, TimeSpan? staleAfter = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -16,11 +18,16 @@ public sealed class AsusGpuReader(NvidiaTelemetryReader reader) : IAsusGpuReader
 
         Devices = [.. devices.Select(device => new AsusDeviceInfo(device.Id, device.Name))];
 
-        if (reader.ReadAstralPins(deviceId, cancellationToken, out var cachedGpu, timings, staleAfter) is not { } sample)
-        {
-            return null;
-        }
+        var additional = new List<NvidiaSample>();
+        var sample = reader.ReadAstralPins(deviceId, cancellationToken, out var cachedGpu, timings, staleAfter, additional);
 
+        AdditionalDevices = [.. additional.Select(pins => Map(pins, null))];
+
+        return sample is null ? null : Map(sample, cachedGpu);
+    }
+
+    private static AsusGpuData Map(NvidiaSample sample, NvidiaSample? cachedGpu)
+    {
         var selected = sample.Device;
         var readings = new List<AsusSensorValue>();
 

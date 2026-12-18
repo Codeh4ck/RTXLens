@@ -1,5 +1,4 @@
 using RTXLens.Plugins.Msi.Contracts;
-using RTXLens.Plugins.WireView.Contracts;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
@@ -53,11 +52,31 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     private bool _disposed;
 
     internal MonitoringApiClient HistoryApi => _liveApi;
-    internal MonitoringApiClient WarningProfileApi => _liveApi;
+
+    internal bool IsMultiGpuSimulation =>
+#if TELEMETRY_DEBUG
+        IsSimulation && Simulation.Workstation.Enabled;
+#else
+        false;
+#endif
+
+    internal IMonitoringApi WarningProfileApi => IsMultiGpuSimulation ? Api : _liveApi;
+
+    internal DeviceWarningProfileCatalog? WorkstationCatalog =>
+#if TELEMETRY_DEBUG
+        IsMultiGpuSimulation ? Simulation.WorkstationCatalog : null;
+#else
+        null;
+#endif
 
     internal async Task<DeviceWarningProfileCatalog> LoadWarningProfilesAsync(IMonitoringApi api)
     {
 #if TELEMETRY_DEBUG
+        if (api is Debugging.Api.DebugMonitoringApi)
+        {
+            return await api.GetDeviceWarningProfilesAsync(StopToken);
+        }
+
         var simulationApi = _simulationApi;
         var request = ++_warningProfileRequest;
 #endif
@@ -73,6 +92,11 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             var count = catalog.Profiles.Count(profile => profile.Enabled);
             Simulation.SetWarningProfiles(catalog, count == 1 ? "1 enabled saved warning profile loaded." : $"{count} enabled saved warning profiles loaded.");
+
+            if (IsMultiGpuSimulation)
+            {
+                OnPropertyChanged(nameof(SimulatedWarningSources));
+            }
         }
 #endif
 
@@ -288,7 +312,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     public bool CanOpenWireViewSettings =>
 #if TELEMETRY_DEBUG
-        !IsSimulation || Simulation.Plugins.Any(plugin => plugin is { Id: WireViewIdentity.Id, IsSimulated: true });
+        !IsSimulation || Simulation.FindWireView(Dashboard.Panels.FirstOrDefault(panel => panel.IsWireView)?.DisplayedDeviceId) is not null;
 #else
         true;
 #endif
@@ -593,10 +617,10 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
         Dashboard.Apply(snapshot, Preferences, now, updateDetails, detailPanelId);
 
-        if (Dashboard.Panels.FirstOrDefault(panel => panel.IsWireView) is { IsReporting: true, CanReadDevice: true, DeviceConfiguration: null } wireView
+        if (Dashboard.Panels.FirstOrDefault(panel => panel.IsWireView) is { IsReporting: true, CanReadDevice: true, DeviceConfiguration: null, DisplayedDeviceId: { } deviceId } wireView
             && CanOpenWireViewSettings && _connectionStop is { } connection)
         {
-            _ = wireView.EnsureDeviceConfigurationAsync(Api.GetWireViewConfigurationAsync, now, connection.Token);
+            _ = wireView.EnsureDeviceConfigurationAsync(token => Api.GetWireViewConfigurationAsync(deviceId, token), now, connection.Token);
         }
 
         if (ShowConfiguration)
@@ -659,7 +683,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or HttpRequestException
             or MonitoringApiException or OperationCanceledException or ArgumentException or InvalidDataException or NotSupportedException
-            or System.Text.Json.JsonException or System.Runtime.InteropServices.COMException or System.Security.SecurityException)
+            or JsonException or System.Runtime.InteropServices.COMException or System.Security.SecurityException)
         {
             OperationStatus = error.Message;
             showError?.Invoke(error.Message);

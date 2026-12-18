@@ -33,7 +33,8 @@ public sealed partial class App : Application
                 var preferences = new PreferencesStore(Path.Combine(directory, "preferences.json"));
                 var model = new ShellViewModel(preferences, appearance);
                 var currentWarnings = desktop.Args?.Contains("--warnings", StringComparer.Ordinal) == true;
-                var window = new ShellWindow(model, desktop.Args?.Contains("--minimized", StringComparer.Ordinal) == true, currentWarnings);
+                var window = new ShellWindow(model, desktop.Args?.Contains("--minimized", StringComparer.Ordinal) == true, currentWarnings,
+                    Platform.Startup.SingleInstance.WarningDevice(desktop.Args));
 
                 window.Opened += async (_, _) => await model.StartAsync();
                 desktop.MainWindow = window;

@@ -110,6 +110,24 @@ internal sealed class HardwarePage : UserControl
             VerticalAlignment = VerticalAlignment.Center
         };
 
+        var devices = new ComboBox { MinWidth = 180, MaxWidth = 340 };
+        Avalonia.Automation.AutomationProperties.SetName(devices, $"{panel.Name} device");
+
+        var updating = false;
+
+        Watch(devices, panel, UpdateDevices, nameof(panel.DeviceIds));
+        Watch(devices, panel, UpdateDevices, nameof(panel.DisplayedDeviceId));
+
+        devices.SelectionChanged += (_, _) =>
+        {
+            if (!updating && panel.DeviceIds.ElementAtOrDefault(devices.SelectedIndex) is { } selected)
+            {
+                shell.Dashboard.SelectDevice(panel, selected);
+            }
+        };
+
+        actions.Children.Add(devices);
+
         var restart = ActionButton("Restart plugin", "refresh", () => shell.RestartPluginCommand.Execute(panel.Id));
         restart.Classes.Add("desktop-action");
 
@@ -152,6 +170,12 @@ internal sealed class HardwarePage : UserControl
                 if (TopLevel.GetTopLevel(actions) is Window owner)
                 {
                     var open = owner.OwnedWindows.OfType<WireViewDeviceWindow>().FirstOrDefault();
+                    if (open is not null && !open.IsCurrent)
+                    {
+                        open.Close();
+                        open = null;
+                    }
+
                     if (open is null)
                     {
                         var window = new WireViewDeviceWindow(shell, panel);
@@ -182,15 +206,28 @@ internal sealed class HardwarePage : UserControl
                     return;
                 }
 
+                if (panel.DisplayedDeviceId is not { } target)
+                {
+                    return;
+                }
+
+                var api = shell.Api;
                 var statusFlags = new CheckBox { Content = "Clear current fault-status flags", IsChecked = true };
                 var logFlags = new CheckBox { Content = "Clear logged fault flags" };
+
                 var content = new StackPanel
                 {
                     Spacing = 8,
                     Children = { Caption("An ongoing physical fault can be reported again."), statusFlags, logFlags }
                 };
 
-                if (!await ConfirmAsync(owner, "Clear WireView Pro II faults", content, "Clear selected flags") || (statusFlags.IsChecked != true && logFlags.IsChecked != true))
+                if (!await ConfirmAsync(owner, $"Clear WireView Pro II faults · {target}", content, "Clear selected flags")
+                    || (statusFlags.IsChecked != true && logFlags.IsChecked != true))
+                {
+                    return;
+                }
+
+                if (!panel.ShowClearFaults || target != panel.DisplayedDeviceId || !ReferenceEquals(api, shell.Api))
                 {
                     return;
                 }
@@ -201,12 +238,14 @@ internal sealed class HardwarePage : UserControl
                     FaultLogMask = logFlags.IsChecked == true ? ushort.MaxValue : (ushort)0
                 };
 
-                await shell.RunAsync(() => shell.Api.ClearWireViewFaultsAsync(request, shell.StopToken), "Faults cleared.");
+                await shell.RunAsync(() => api.ClearWireViewFaultsAsync(target, request, shell.StopToken), "Faults cleared.");
             });
 
             clear.Classes.Add("desktop-action");
 
-            BindTo(clear, IsVisibleProperty, panel, nameof(panel.ShowClearFaults));
+            void UpdateClear() => clear.IsVisible = panel.ShowClearFaults && (!shell.IsSimulation || shell.CanOpenWireViewSettings);
+            Watch(clear, panel, UpdateClear);
+            Watch(clear, shell, UpdateClear, nameof(shell.CanOpenWireViewSettings));
 
             actions.Children.Add(clear);
         }
@@ -215,6 +254,7 @@ internal sealed class HardwarePage : UserControl
 
         BindTo(status, ContentProperty, panel, nameof(panel.State));
         BindTo(status, ToolTip.TipProperty, panel, nameof(panel.Message));
+
         Watch(status, panel, () =>
         {
             status.Classes.Set("success", panel.Tone == StatusTone.Positive);
@@ -239,17 +279,46 @@ internal sealed class HardwarePage : UserControl
         header.Children.Add(actions);
 
         var breakpoint = panel.IsWireView ? 1000 : panel.IsMsi ? 960 : 720;
-        header.SizeChanged += (_, args) =>
+        header.SizeChanged += (_, _) => ArrangeHeader();
+
+        Watch(header, panel, ArrangeHeader, nameof(panel.DeviceIds));
+
+        return header;
+
+        void UpdateDevices()
         {
-            var stacked = args.NewSize.Width < breakpoint;
+            updating = true;
+            devices.IsVisible = panel.DeviceIds.Length > 1;
+
+            if (devices.IsVisible)
+            {
+                devices.ItemsSource = panel.DeviceIds.Select(DeviceLabel).ToArray();
+                devices.SelectedIndex = Array.IndexOf(panel.DeviceIds, panel.DisplayedDeviceId);
+            }
+
+            updating = false;
+        }
+
+        string DeviceLabel(string id, int index)
+        {
+            if (panel.IsWireView)
+            {
+                return shell.Dashboard.FindWireViewGpu?.Invoke(id)?.Name ?? id.ToUpperInvariant();
+            }
+
+            return panel.IsMsi ? $"PSU {index + 1} · {id.Split('#').ElementAtOrDefault(2) ?? id}" : $"GPU {index + 1} · {id}";
+        }
+
+        void ArrangeHeader()
+        {
+            var stacked = header.Bounds.Width < breakpoint + (panel.DeviceIds.Length > 1 ? 350 : 0);
             header.ColumnSpacing = stacked ? 0 : 12;
             header.RowSpacing = stacked ? 10 : 0;
+
             Grid.SetRow(actions, stacked ? 1 : 0);
             Grid.SetColumn(actions, stacked ? 0 : 1);
             Grid.SetColumnSpan(actions, stacked ? 2 : 1);
-        };
-
-        return header;
+        }
     }
 
     private static Grid CreateConnectorSummary(HardwarePanelViewModel panel, GpuStatusViewModel gpu)
@@ -262,6 +331,7 @@ internal sealed class HardwarePage : UserControl
         BindTo(fallback, MetricDisplay.LabelProperty, gpu, nameof(gpu.PowerLabel));
 
         var powerTile = new Grid { Children = { power, fallback } };
+
         if (panel.IsNvidia)
         {
             power.IsVisible = false;
@@ -274,6 +344,7 @@ internal sealed class HardwarePage : UserControl
                 fallback.IsVisible = !power.IsVisible;
             }, nameof(panel.PowerText));
         }
+
         var current = Readout("TOTAL CURRENT", "overcurrent", source, nameof(panel.CurrentText), tile: true);
         var voltage = Readout("VOLTAGE", "voltage", source, nameof(panel.VoltageText), tile: true);
 
@@ -292,6 +363,7 @@ internal sealed class HardwarePage : UserControl
         if (panel.IsNvidia)
         {
             var diagnostics = Columns(status, GpuStatusPanel.CreatePower(gpu.Diagnostics), GpuStatusPanel.CreatePcie(gpu.Diagnostics));
+
             StackAtNarrowWidth(diagnostics, 1240);
             return diagnostics;
         }

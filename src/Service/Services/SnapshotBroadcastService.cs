@@ -34,12 +34,13 @@ internal sealed class SnapshotBroadcastService(
     DebugPowerSimulation? simulation = null) : BackgroundService
 {
     private readonly DeviceWarningEvaluator _profileWarnings = new(hardware.Find);
-    private readonly AsyncSignal _wake = new();
+    private readonly AsyncSignal _wakeSignal = new();
     private readonly WarningEngine _warnings = new(runtime.WarningRegistry);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        configuration.Changed += _wake.Set;
+        configuration.Changed += _wakeSignal.Set;
+
         try
         {
             DateTimeOffset? lastPublication = null;
@@ -56,13 +57,15 @@ internal sealed class SnapshotBroadcastService(
                 var snapshot = store.Snapshot(now, settings.Selections) with { ConfigurationRevision = current.Revision };
 
                 snapshot = activity.ResolveConnectorSources(snapshot, current.Configuration);
-                snapshot = snapshot with { SettingsProfile = profiles.Resolve(snapshot, current.Configuration, snapshot.Sensors.Length == 0 ? [] : gpuDiscovery.GetCachedDevices()) };
+                snapshot = snapshot with { SettingsProfile = profiles.Resolve(snapshot, current.Configuration, snapshot.Sensors.Length == 0 && snapshot.AdditionalSensors.Length == 0
+                    ? [] : gpuDiscovery.GetCachedDevices()) };
 
                 safeguard.Observe(snapshot);
 
                 warningProfiles.Evaluate(snapshot, activeProfiles =>
                 {
-                    var evaluated = _profileWarnings.Evaluate(snapshot, current.Configuration, activeProfiles, profiles.Automatic);
+                    var evaluated = _profileWarnings.Evaluate(snapshot, current.Configuration, activeProfiles, profiles.Automatic,
+                        profiles.AstralDefaultsByDevice);
 
                     var observations = simulation?.Include(snapshot, current.Configuration, activeProfiles, profiles.Automatic, evaluated.Warnings) ?? evaluated.Warnings;
                     var warnings = _warnings.Evaluate(evaluated.Snapshot, current.Configuration, now, observations,
@@ -100,7 +103,7 @@ internal sealed class SnapshotBroadcastService(
                     publishedProfile = snapshot.SettingsProfile;
                 }
 
-                await _wake.WaitAsync(Math.Min(settings.StreamIntervalMs, 250), stoppingToken);
+                await _wakeSignal.WaitAsync(Math.Min(settings.StreamIntervalMs, 250), stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -109,7 +112,7 @@ internal sealed class SnapshotBroadcastService(
         }
         finally
         {
-            configuration.Changed -= _wake.Set;
+            configuration.Changed -= _wakeSignal.Set;
         }
     }
 }

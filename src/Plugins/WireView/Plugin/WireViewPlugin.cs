@@ -67,7 +67,19 @@ public sealed class WireViewPlugin : ISensorPlugin
         Latest = WireViewSnapshotMapper.Create(data, now);
         _stream.Hub.Publish(JsonSerializer.SerializeToUtf8Bytes(Latest, WireViewJsonContext.Default.SensorResponse));
 
-        var deviceId = Reader.PortName.ToLowerInvariant();
+        var primary = CreateReadings(Reader.PortName, data, now);
+
+        var additional = Reader
+            .ReadAdditional(cancellationToken)
+            .SelectMany(device => CreateReadings(device.Port, device.Data, _clock.GetUtcNow()))
+            .ToArray();
+
+        return new PluginSample(PluginState.Ready, primary) { AdditionalSensors = additional };
+    }
+
+    private static SensorReading[] CreateReadings(string port, WireViewSensorData data, DateTimeOffset now)
+    {
+        var deviceId = port.ToLowerInvariant();
         var sensors = new List<SensorReading>(28);
 
         for (var i = 0; i < 6; i++)
@@ -92,7 +104,7 @@ public sealed class WireViewPlugin : ISensorPlugin
         Add(SensorComponent.MonitorBoard, SensorMetric.FaultStatus, data.FaultStatus);
         Add(SensorComponent.MonitorBoard, SensorMetric.FaultLog, data.FaultLog);
 
-        return new PluginSample(PluginState.Ready, [.. sensors]);
+        return [.. sensors];
 
         void Add(SensorComponent component, SensorMetric metric, double? value, int? channel = null) => sensors.Add(
             new SensorReading(new SensorIdentity(PluginId, deviceId, component, metric, channel), SensorUnits.For(metric), value, now,

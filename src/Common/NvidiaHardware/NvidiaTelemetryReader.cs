@@ -21,6 +21,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
     private readonly Dictionary<string, DateTimeOffset> _retryAfter = [];
     private string? _primaryId;
     private bool _multiple;
+    private bool _monitorAstrals;
 
     private sealed class DeviceState(NvidiaDevice device)
     {
@@ -109,6 +110,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
         lock (_lock)
         {
             _pinSelection.Forget();
+            _monitorAstrals = false;
             foreach (var state in _states.Values)
             {
                 state.AwaitingPins = false;
@@ -118,18 +120,21 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
         }
     }
 
-    public NvidiaSample? ReadGpu(string? deviceId, TimeSpan staleAfter, INvidiaDiagnosticsReader? diagnostics, CancellationToken token, out SensorReading[] status, NvidiaPollTimings? timings = null)
+    public NvidiaSample? ReadGpu(string? deviceId, TimeSpan staleAfter, INvidiaDiagnosticsReader? diagnostics, CancellationToken token,
+        out SensorReading[] status, NvidiaPollTimings? timings = null)
         => ReadGpus(new GenericNvidiaOptions(deviceId), staleAfter, diagnostics, token, out status, timings);
 
-    // Keep the existing stream scoped to the primary. Losing it must never promote a different card.
     public NvidiaSample? ReadGpus(GenericNvidiaOptions options, TimeSpan staleAfter, INvidiaDiagnosticsReader? diagnostics,
-        CancellationToken token, out SensorReading[] status, NvidiaPollTimings? timings = null)
+        CancellationToken token, out SensorReading[] status, NvidiaPollTimings? timings = null,
+        List<SensorReading>? additional = null)
     {
         lock (_lock)
         {
             token.ThrowIfCancellationRequested();
+
             var devices = GetDevices();
             var primary = _gpuSelection.Resolve(devices, options.DeviceId);
+
             _multiple = options.PollingMode != GpuPollingMode.Selected;
             if (options.PollingMode != GpuPollingMode.All)
             {
@@ -154,9 +159,23 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
                     _monitored.Add(device.Id);
                 }
 
-                if (_monitored.Contains(device.Id))
+                if (_monitored.Contains(device.Id) || (_monitorAstrals && device.IsAstral))
                 {
-                    PollDevice(device, staleAfter, diagnostics, token, timings);
+                    PollDevice(device, staleAfter, diagnostics, timings, token);
+                }
+            }
+
+            if (additional is not null)
+            {
+                var now = clock.GetUtcNow();
+                foreach (var device in devices)
+                {
+                    if (device != primary && (_monitored.Contains(device.Id) || (_monitorAstrals && device.IsAstral))
+                        && _states.TryGetValue(device.Id, out var state) && state.Error is null
+                        && state.Sample is { } sample && now - sample.ObservedAt <= state.Freshness)
+                    {
+                        additional.AddRange(state.Readings);
+                    }
                 }
             }
 
@@ -187,9 +206,10 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
         return _devices.Any(current => current.Id == device.Id && current.SubsystemId == device.SubsystemId);
     }
 
-    private void PollDevice(NvidiaDevice device, TimeSpan staleAfter, INvidiaDiagnosticsReader? diagnostics, CancellationToken token, NvidiaPollTimings? total)
+    private void PollDevice(NvidiaDevice device, TimeSpan staleAfter, INvidiaDiagnosticsReader? diagnostics, NvidiaPollTimings? total, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+
         if (!CanPoll(device))
         {
             return;
@@ -197,8 +217,10 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
         var state = State(device);
         state.Sample = null;
+
         var timings = state.GpuTimings;
         timings.Clear();
+
         try
         {
             if ((_multiple || state.Uuid is not null) && !state.IdentityChecked)
@@ -274,21 +296,30 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
         }
     }
 
-    public NvidiaSample? ReadAstralPins(string? deviceId, CancellationToken token, out NvidiaSample? cachedGpu, NvidiaPollTimings? timings = null, TimeSpan? staleAfter = null)
+    public NvidiaSample? ReadAstralPins(string? deviceId, CancellationToken token, out NvidiaSample? cachedGpu, NvidiaPollTimings? timings = null, TimeSpan? staleAfter = null,
+        List<NvidiaSample>? additional = null)
     {
         lock (_lock)
         {
             token.ThrowIfCancellationRequested();
-            
+
             var devices = GetDevices();
             var primary = _pinSelection.Resolve(devices.Where(item => item.IsAstral), deviceId);
+
             cachedGpu = null;
+            _monitorAstrals = additional is not null;
 
             foreach (var device in devices)
             {
-                if (device.IsAstral && (device == primary || (_multiple && _monitored.Contains(device.Id))))
+                if (device.IsAstral && (device == primary || _monitorAstrals || (_multiple && _monitored.Contains(device.Id))))
                 {
                     PollPins(device, timings, staleAfter, token);
+
+                    if (additional is not null && device != primary && _states.TryGetValue(device.Id, out var other)
+                        && other is { Pins: { Sensors.Length: > 0 } pins, PinError: null })
+                    {
+                        additional.Add(pins);
+                    }
                 }
             }
 
@@ -297,7 +328,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
                 return null;
             }
 
-            if (state.Sample is { } gpu && clock.GetUtcNow() - gpu.ObservedAt <= state.Freshness)
+            if (_monitored.Contains(primary.Id) && state.Sample is { } gpu && clock.GetUtcNow() - gpu.ObservedAt <= state.Freshness)
             {
                 cachedGpu = gpu;
             }

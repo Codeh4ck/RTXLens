@@ -17,6 +17,7 @@ internal sealed class MobileSimulationWarnings(TimeProvider clock)
         {
             var now = clock.GetUtcNow();
             Expire(now);
+
             if (_recent.Count == Capacity)
             {
                 _recent.Dequeue();
@@ -42,7 +43,7 @@ internal sealed class MobileSimulationWarnings(TimeProvider clock)
             warnings = [.. _recent];
         }
 
-        // Only the paired Debug mobile stream gets this optional field
+        // Only the paired mobile stream gets this optional field
         using var snapshot = JsonDocument.Parse(frame);
         var buffer = new ArrayBufferWriter<byte>(frame.Length + 512);
 

@@ -37,7 +37,7 @@ public sealed class GenericNvidiaWarningSource : IWarningSource
 
         var options = settings.Options?.Deserialize(GenericNvidiaWarningJsonContext.Default.GenericNvidiaOptions) ?? new GenericNvidiaOptions();
 
-        var readings = snapshot.Sensors
+        var readings = snapshot.AllSensors()
             .Where(reading => reading.Identity.PluginId == PluginId && reading is { Quality: ReadingQuality.Valid, Value: { } value } &&
                               double.IsFinite(value) && snapshot.Timestamp - reading.ObservedAt <= TimeSpan.FromMilliseconds(settings.StaleAfterMs))
             .ToArray();

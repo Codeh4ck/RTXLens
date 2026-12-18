@@ -31,10 +31,9 @@ internal sealed partial class DeviceWarningProfilesView
         var refresh = IconButton("Refresh GPU limits", "refresh", () => RunAsync(async api =>
         {
             var catalog = await Shell.LoadWarningProfilesAsync(api);
+            EnsureProfileScope(api);
 
-            var selection = SelectedPowerTarget is { } target
-                ? new GpuPowerReaction(target.Id, (uint)Math.Round(_powerLimit.Value * 1000), _autoRestore.IsChecked == true)
-                : _draft?.PowerReduction;
+            var selection = CurrentPowerSelection() ?? _draft?.PowerReduction;
 
             _catalog = catalog;
 
@@ -97,6 +96,10 @@ internal sealed partial class DeviceWarningProfilesView
         return panel;
     }
 
+    private GpuPowerReaction? CurrentPowerSelection() => SelectedPowerTarget is { } target
+        ? new GpuPowerReaction(target.Id, checked((uint)Math.Round(_powerLimit.Value * 1000)), _autoRestore.IsChecked == true)
+        : null;
+
     private void PopulatePowerTargets(GpuPowerReaction? selected)
     {
         var previous = _loading;
@@ -154,8 +157,7 @@ internal sealed partial class DeviceWarningProfilesView
             return null;
         }
 
-        var target = SelectedPowerTarget ?? throw new ArgumentException("Select the GPU powered by this connector.");
-        return new(target.Id, checked((uint)Math.Round(_powerLimit.Value * 1000)), _autoRestore.IsChecked == true);
+        return CurrentPowerSelection() ?? throw new ArgumentException("Select the GPU powered by this connector.");
     }
 
     private void ShowHeld(HeldGpuLimit[] limits)

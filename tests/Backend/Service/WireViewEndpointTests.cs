@@ -136,9 +136,12 @@ internal static class WireViewEndpointTests
         await host.GetSensorSnapshotAsync();
         var api = new MonitoringApiClient(host.Client);
 
-        var initial = await api.GetWireViewConfigurationAsync(CancellationToken.None);
+        var initial = await api.GetWireViewConfigurationAsync("com3", CancellationToken.None);
         var changes = initial with { FriendlyName = "Updated WireView" };
-        var applied = await api.ApplyWireViewConfigurationAsync(changes, CancellationToken.None);
+        using var missing = await host.Client.PutAsJsonAsync(Prefix + "/devices/com9/device/config", changes);
+        TestAssert.False(missing.IsSuccessStatusCode, "An unknown target must not fall back to the primary.");
+        TestAssert.Equal(initial, await api.GetWireViewConfigurationAsync("com3", CancellationToken.None));
+        var applied = await api.ApplyWireViewConfigurationAsync("com3", changes, CancellationToken.None);
 
         TestAssert.Equal("Updated WireView", applied.FriendlyName);
         TestAssert.True(applied.EditToken != initial.EditToken, "Applying changes must produce a new edit token.");
@@ -158,7 +161,7 @@ internal static class WireViewEndpointTests
 
         using var forbidden = await host.Client.SendAsync(fromBrowser);
         TestAssert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
-        TestAssert.Equal(applied, await api.GetWireViewConfigurationAsync(CancellationToken.None));
+        TestAssert.Equal(applied, await api.GetWireViewConfigurationAsync("com3", CancellationToken.None));
     }
 
     private static async Task ComplementsIndependentFaultMasksAsync()
@@ -167,7 +170,9 @@ internal static class WireViewEndpointTests
         await using var host = await MonitoringTestHost.StartWithWireViewAsync(device);
         await host.GetSensorSnapshotAsync();
 
-        using var response = await host.Client.PostAsJsonAsync(Prefix + "/faults/clear", new { faultStatusMask = 0x08, faultLogMask = 0x20 });
+        using var missing = await host.Client.PostAsJsonAsync(Prefix + "/devices/com9/faults/clear", new { faultStatusMask = 8, faultLogMask = 32 });
+        TestAssert.False(missing.IsSuccessStatusCode, "Clearing a missing meter must fail.");
+        using var response = await host.Client.PostAsJsonAsync(Prefix + "/devices/com3/faults/clear", new { faultStatusMask = 0x08, faultLogMask = 0x20 });
 
         TestAssert.Equal(HttpStatusCode.OK, response.StatusCode);
         TestAssert.Equal((ushort)0xFFF7, device.LastStatusMask);

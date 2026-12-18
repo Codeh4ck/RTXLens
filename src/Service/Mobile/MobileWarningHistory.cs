@@ -15,13 +15,15 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
 {
     private const int MaxRecords = 2_000;
     private const long MaxDiskBytes = 64L * 1024 * 1024;
-    private readonly Lock _gate = new();
+
+    private readonly Lock _lock = new();
     private readonly Dictionary<Guid, string> _active = [];
+
     private Dictionary<Guid, StoredIncident>? _records;
-    private long _bytes;
     private DateTimeOffset _nextCleanup;
     private DateTimeOffset _nextWrite;
     private int _retention;
+    private long _bytes;
 
     public void Observe(SensorSnapshot snapshot, int retentionDays, DebugWarningHistoryFrame? debugHistory = null)
     {
@@ -30,7 +32,7 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
             return;
         }
 
-        lock (_gate)
+        lock (_lock)
         {
             var now = snapshot.Timestamp;
             if (now < _nextWrite)
@@ -43,12 +45,16 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
                 var records = Load();
                 var current = new HashSet<Guid>();
 
-                // New desktop builds send the original simulation episode, with its own readings.
-                // Older clients can still record the service's synthetic power-reaction episodes.
-                var live = warnings.States.Where(warning => debugHistory is null || !warning.TypeId.StartsWith("debug/", StringComparison.Ordinal))
-                    .Select(warning => (Warning: warning, Readings: snapshot.Sensors));
-                var simulated = debugHistory?.Warnings.Select(warning => (Warning: warning with { Title = "Debug · " + warning.Title },
-                    Readings: debugHistory.Readings)) ?? [];
+
+                var liveReadings = snapshot.AdditionalSensors.Length == 0 ? snapshot.Sensors : [.. snapshot.AllSensors()];
+
+                var live = warnings.States
+                    .Where(warning => debugHistory is null || !warning.TypeId.StartsWith("debug/", StringComparison.Ordinal))
+                    .Select(warning => (Warning: warning, Readings: liveReadings));
+
+                var simulated = debugHistory?.Warnings
+                    .Select(warning => (Warning: warning with { Title = "Debug · " + warning.Title }, debugHistory.Readings)) ?? [];
+
                 foreach (var (warning, readings) in live.Concat(simulated))
                 {
                     if (!Guid.TryParseExact(warning.EpisodeId, "N", out var id))
@@ -60,11 +66,10 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
 
                     if (warning.Phase == WarningPhase.Active && !records.ContainsKey(id))
                     {
-                        var incident = WarningIncident.Capture(id, warning, now, readings,
-                            includeGpuContext: warning.PluginId is WireViewIdentity.Id or MsiIdentity.Id);
+                        var incident = WarningIncident.Capture(id, warning, now, readings, includeGpuContext: warning.PluginId is WireViewIdentity.Id or MsiIdentity.Id);
                         var stored = Save(incident);
-                        records.Add(id, stored);
 
+                        records.Add(id, stored);
                         _bytes += stored.Size;
                     }
 
@@ -98,32 +103,40 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
             {
                 _nextWrite = now.AddSeconds(30);
-                logger.LogActivity(LogLevel.Warning, "mobile.history-write-failed", "Mobile access", "Could not save mobile warning history.", error.GetType().Name, exception: error);
+
+                logger.LogActivity(LogLevel.Warning, "mobile.history-write-failed", "Mobile access",
+                    "Could not save mobile warning history.", error.GetType().Name, exception: error);
             }
         }
     }
 
     public void ClearCompleted()
     {
-        lock (_gate)
+        lock (_lock)
         {
             var records = Load();
             foreach (var (id, record) in records.Where(item => !_active.ContainsKey(item.Key)).ToArray())
+            {
                 Delete(records, id, record);
+            }
         }
     }
 
     public WarningIncident[] Summaries(DateTimeOffset cutoff)
     {
-        lock (_gate)
+        lock (_lock)
         {
-            return [.. (_records?.Values.AsEnumerable() ?? []).Select(record => record.Summary).Where(record => record.StartedAt >= cutoff || _active.ContainsKey(record.Id))];
+            return
+            [
+                .. (_records?.Values.AsEnumerable() ?? []).Select(record => record.Summary)
+                .Where(record => record.StartedAt >= cutoff || _active.ContainsKey(record.Id))
+            ];
         }
     }
 
     public WarningIncident? Find(Guid id, DateTimeOffset cutoff)
     {
-        lock (_gate)
+        lock (_lock)
         {
             var record = _records?.GetValueOrDefault(id)?.Summary;
             if (record is null || (record.StartedAt < cutoff && !_active.ContainsKey(id)))
@@ -225,9 +238,11 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
     private void Clean(Dictionary<Guid, StoredIncident> records, DateTimeOffset now, int days)
     {
         var cutoff = now.AddDays(-days);
+
         var removable = records.Values
             .Where(record => !_active.ContainsKey(record.Summary.Id))
-            .OrderBy(record => record.Summary.StartedAt).ToArray();
+            .OrderBy(record => record.Summary.StartedAt)
+            .ToArray();
 
         foreach (var record in removable)
         {
@@ -247,6 +262,7 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
     {
         File.Delete(Location(id));
         records.Remove(id);
+
         _bytes -= record.Size;
     }
 

@@ -53,6 +53,7 @@ public sealed record WarningProfileTarget(string PluginId, string DeviceId, stri
 public sealed record DeviceWarningProfileCatalog(DeviceWarningProfile[] Profiles, WarningProfileTarget[] Targets,
     ConnectorWarningLimits Defaults, ConnectorWarningLimits AstralDefaults, string GpuModel, WarningPolicy DefaultPolicy)
 {
+    public Dictionary<string, ConnectorWarningLimits> AstralDefaultsByDevice { get; init; } = [];
     public PowerTarget[] PowerTargets { get; init; } = [];
     public HeldGpuLimit[] HeldLimits { get; init; } = [];
     public Dictionary<string, PluginHardwareMetadata>? Sources { get; init; }

@@ -20,6 +20,7 @@ internal static class SettingsProfileTests
     public static void Run(TestRunner runner)
     {
         runner.Run(Detects5080ForWireViewWithoutAstralTelemetry);
+        runner.Run(UsesEachAstralsDetectedLimitsInMixedSystems);
         runner.Run(UsesLegacy5090ThresholdAndPreservesCustomAutoSettings);
 
         runner.Run(SavesNamedProfilesAndRestoresThemAfterRestart);
@@ -52,6 +53,30 @@ internal static class SettingsProfileTests
         var deleted = await api.DeleteSettingsProfileAsync(custom.Id, CancellationToken.None);
         TestAssert.Equal("auto", deleted.SelectedId);
         TestAssert.False(deleted.Profiles.Any(profile => profile.Id == custom.Id), "Deleting a chart profile should remove it from the catalog.");
+    }
+
+    private static void UsesEachAstralsDetectedLimitsInMixedSystems()
+    {
+        const string plugin = "asus-astral";
+        var snapshot = Frame(plugin, "gpu0", 0, 7, 7) with { AdditionalSensors = Frame(plugin, "gpu1", 0, 7, 7).Sensors };
+        var store = new SettingsProfileStore(StoreConfiguration(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))),
+            NullLogger<SettingsProfileStore>.Instance);
+        var configuration = WarningTestData.Configuration();
+        var resolver = new SettingsProfileResolver(store, new ActiveSettingsProfileState(), TestHardwareCatalog.Installed);
+        resolver.Resolve(snapshot, configuration, [
+            new("gpu0", "/gpu-nvidia/0", "GeForce RTX 5090") { SubsystemId = 0x89E31043 },
+            new("gpu1", "/gpu-nvidia/1", "GeForce RTX 5080") { SubsystemId = 0x89DF1043 }
+        ]);
+        var evaluator = new Warnings.DeviceWarningEvaluator(TestHardwareCatalog.Installed.Find);
+        var profile = new DeviceWarningProfile { Id = "mixed", Name = "Astral", PluginId = plugin };
+        var result = evaluator.Evaluate(snapshot, configuration, [profile], resolver.Automatic, resolver.AstralDefaultsByDevice);
+        var limits = result.Snapshot.PinWarningLimits!;
+        TestAssert.Equal(9.2, limits.Single(limit => limit.DeviceId == "gpu0").OvercurrentAmperes);
+        TestAssert.Equal(6d, limits.Single(limit => limit.DeviceId == "gpu1").OvercurrentAmperes);
+
+        var custom = profile with { Limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5090) with { OvercurrentAmperes = 8 } };
+        result = evaluator.Evaluate(snapshot, configuration, [custom], resolver.Automatic, resolver.AstralDefaultsByDevice);
+        TestAssert.True(result.Snapshot.PinWarningLimits!.All(limit => limit.OvercurrentAmperes == 8), "A custom limit applies to both cards.");
     }
 
     private static void Detects5080ForWireViewWithoutAstralTelemetry()

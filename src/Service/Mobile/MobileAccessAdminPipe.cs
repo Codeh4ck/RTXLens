@@ -129,9 +129,8 @@ internal sealed class MobileAccessAdminPipe(string pipeName, MobileAccessService
                 case { Operation: MobileAccessOperation.ConfigureWarningActions, Id: { } settingsId, WarningActions: { } actions }:
                     return warningActions.ConfigureDesktop(settingsId, actions);
 
-                case { Operation: MobileAccessOperation.PublishSimulationWarning, SimulationWarning: { IsValid: true } warning }:
-                    var published = await service.PublishSimulationWarningAsync(warning, cancellationToken);
-                    return new MobileAccessResponse(published, Error: published ? null : "Simulation warnings require the Debug mobile listener.");
+                case { Operation: MobileAccessOperation.PublishSimulationWarning, SimulationWarning: { } warning }:
+                    return await service.PublishSimulationWarningAsync(warning, cancellationToken);
 
                 case { Operation: MobileAccessOperation.SendTestNotification, Id: { } phoneId }:
                     var queued = service.SendTestNotification(phoneId);

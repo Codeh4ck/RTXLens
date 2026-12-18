@@ -80,7 +80,7 @@ public sealed class GpuStatusViewModel : ObservableObject
         ];
     }
 
-    public void Apply(SensorSnapshot snapshot, ConfigurationSnapshot? configuration, AppPreferences preferences, DateTimeOffset now)
+    public void Apply(SensorSnapshot snapshot, ConfigurationSnapshot? configuration, AppPreferences preferences, DateTimeOffset now, string? deviceId = null)
     {
         ShowInternalClocksOnGpuStatusPanels = preferences.ShowInternalClocksOnGpuStatusPanels;
 
@@ -90,7 +90,13 @@ public sealed class GpuStatusViewModel : ObservableObject
         _staleAfterMs = settings?.StaleAfterMs ?? 5000;
 
         var health = snapshot.Plugins.FirstOrDefault(plugin => plugin.PluginId == PluginId);
-        var readings = snapshot.Sensors.Where(reading => reading.Identity.PluginId == PluginId).ToArray();
+        var primary = snapshot.Sensors.FirstOrDefault(reading => reading.Identity.PluginId == PluginId)?.Identity.DeviceId;
+        var secondary = deviceId is not null && deviceId != primary;
+
+        var readings = snapshot.AllSensors()
+            .Where(reading => reading.Identity.PluginId == PluginId && reading.Identity.DeviceId == (deviceId ?? primary))
+            .ToArray();
+
         var devices = readings.Select(reading => reading.Identity.DeviceId).Distinct(StringComparer.Ordinal).ToArray();
 
         if (settings?.Enabled == false || health?.State != PluginState.Ready || devices.Length != 1 || !readings.Any(Valid))
@@ -103,7 +109,7 @@ public sealed class GpuStatusViewModel : ObservableObject
 
         IsUnavailable = false;
         State = "Receiving GPU telemetry";
-        DeviceText = health.Message ?? devices[0];
+        DeviceText = secondary ? devices[0] : health.Message ?? devices[0];
 
         _lastObservedAt = readings.Where(Valid).Max(reading => reading.ObservedAt);
 
@@ -139,6 +145,13 @@ public sealed class GpuStatusViewModel : ObservableObject
 
         double? Input(SensorMetric metric)
         {
+            if (secondary)
+            {
+                return snapshot.AllSensors().FirstOrDefault(reading => reading.Identity.DeviceId == deviceId
+                    && reading.Identity.PluginId is Plugins.Asus.Contracts.AsusIdentity.Id or PluginId
+                    && reading.Identity.Component == SensorComponent.GpuConnector && reading.Identity.Metric == metric && Valid(reading))?.Value;
+            }
+
             var selection = snapshot.Selections.FirstOrDefault(item => item.Name == ConnectorProfiles.SelectionName(metric));
             if (configuration?.Configuration.Monitoring.ConnectorProfiles.Version == 1 || selection is not null)
             {

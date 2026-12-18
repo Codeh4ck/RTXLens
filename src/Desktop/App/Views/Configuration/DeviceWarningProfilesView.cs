@@ -26,6 +26,7 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
         _source.SelectedIndex >= 0 && _source.SelectedIndex < _sources.Length ? _sources[_source.SelectedIndex] : null;
 
     private PinProfileSupport? SelectedSupport => SelectedSource?.Value.PinProfiles;
+
     private bool CanSelectAllConnectors => SelectedSupport is { Connectors.Length: > 0 } support
         && (support.SupportsAllConnectors || (_draft is { } draft && draft.Id == support.DefaultProfile?.Id));
 
@@ -47,6 +48,8 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
     private readonly ContentControl _legacyDeviceNotice = Alert();
     private readonly ComboBox _connector = new();
     private readonly ToggleSwitch _useDefaults = Switch("Use detected GPU defaults");
+    private readonly Control _limitFields;
+    private readonly TextBlock _mixedDefaults = Caption("Each Astral uses its own GPU preset. Select a device to see its thresholds.");
     private readonly NumericUpDown _overcurrent = Number(6, 10.5m, 0.1m);
     private readonly NumericUpDown _overcurrentDuration = Number(100, 30000, 1);
     private readonly NumericUpDown _activation = Number(1, 10, 1);
@@ -70,23 +73,29 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
     private readonly Grid _voltageFields;
     private readonly StackPanel _policyFields;
     private readonly Grid _shutdownFields;
+
     private DeviceWarningProfileCatalog? _catalog;
     private DeviceWarningProfile? _draft;
     private WarningProfileTarget[] _devices = [];
+
     private bool _loading;
+    private bool _localProfiles;
 
     public DeviceWarningProfilesView(ShellViewModel shell) : base(shell)
     {
         AutomationProperties.SetName(_profiles, "Warning profile");
         AutomationProperties.SetName(_source, "Reading source");
         AutomationProperties.SetName(_enabled, "Profile enabled");
+
         _enabled.Margin = new Thickness(0, 0, 12, 0);
         _enabled.VerticalAlignment = VerticalAlignment.Center;
 
         _add = IconButton("Add warning profile", "add-action", async () =>
         {
+            var api = ProfileApi;
+
             if (TopLevel.GetTopLevel(this) is Window owner &&
-                await RequestProfileNameAsync(owner, "New warning profile") is { } name)
+                await RequestProfileNameAsync(owner, "New warning profile") is { } name && ReferenceEquals(api, ProfileApi) && _catalog is not null)
             {
                 var source = _sources.FirstOrDefault(item => _availableSources.Contains(item.Key)).Key;
                 if (source is null)
@@ -102,16 +111,21 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
                     Name = name,
                     ConnectorId = connector
                 };
+
                 _profiles.ItemsSource = _catalog!.Profiles.Append(draft).Select(profile => new ProfileOption(profile)).ToArray();
                 _profiles.SelectedIndex = _profiles.ItemCount - 1;
+
                 Report(null);
             }
         });
 
         _delete = IconButton("Delete warning profile", DesktopIcons.ChartClear, async () =>
         {
+            var originalApi = ProfileApi;
+
             if (_draft is { } profile && TopLevel.GetTopLevel(this) is Window owner
-                && await ConfirmAsync(owner, "Delete warning profile", $"Delete {profile.Name}?", "Delete"))
+                && await ConfirmAsync(owner, "Delete warning profile", $"Delete {profile.Name}?", "Delete")
+                && ReferenceEquals(originalApi, ProfileApi) && ReferenceEquals(profile, _draft))
             {
                 if (_catalog?.Profiles.Any(saved => saved.Id == profile.Id) == true)
                 {
@@ -136,22 +150,24 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
         _policyFields = PolicyFields(_policy);
         _shutdownFields = Columns(Field("Minutes", _minutes), Field("Seconds", _seconds));
 
-        var thresholds = Section("Warning thresholds", Stack(_useDefaults,
+        _limitFields = Stack(
             Columns(Field("Per-pin overcurrent (A)", _overcurrent), Field("Overcurrent duration (ms)", _overcurrentDuration)),
             Columns(Field("Highest pin to check imbalance (A)", _activation), Field("Current imbalance (%)", _imbalance),
                 Field("Imbalance duration (ms)", _imbalanceDuration)),
-            _voltageFields));
+            _voltageFields);
 
+        var thresholds = Section("Warning thresholds", Stack(_useDefaults, _mixedDefaults, _limitFields));
         var advanced = Section("Notifications", Stack(_overridePolicy, _policyFields));
 
         var info = IconButton("How warning profiles work", DesktopIcons.Info, async () =>
         {
             if (TopLevel.GetTopLevel(this) is Window owner)
             {
-                var defaults = _catalog is { } catalog ? $"the RTX {catalog.GpuModel} preset" : "the preset for the detected GPU";
+                var defaults = _mixedDefaults.IsVisible ? "the model preset for each Astral"
+                    : _catalog is { } catalog ? $"the RTX {catalog.GpuModel} preset" : "the preset for the detected GPU";
 
                 await ShowInformationAsync(owner, "Warning profiles", UsageGuide(
-                    "Each enabled profile monitors the device or PSU connector you choose. WireView Pro II firmware alerts still work independently.",
+                    "Choose All detected devices to check each device from the selected source independently. Choose a specific device to restrict the profile. WireView Pro II firmware alerts still work independently.",
                     "Add a profile, give it a name, and select a reading source. Select the PSU connector that feeds the GPU "
                         + "when using MSI PSU telemetry.",
                     $"Keep detected GPU defaults to use {defaults}, or turn them off to set your own limits. "
@@ -174,8 +190,11 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
             _save.Margin = compact ? new Thickness(0, 10, 0, 0) : new Thickness(12, 0, 0, 0);
         };
 
-        var simulationNotice = Alert("Simulation uses saved warning profiles. Saving changes updates live monitoring too.");
-        Watch(simulationNotice, Shell, () => simulationNotice.IsVisible = Shell.IsSimulation, nameof(Shell.IsSimulation));
+        var simulationNotice = Alert();
+        Watch(simulationNotice, Shell, () => SetAlert(simulationNotice, !Shell.IsSimulation ? null : Shell.IsMultiGpuSimulation
+            ? "Multi-GPU profile changes stay in this simulation. All detected devices includes both live and simulated devices."
+            : "Simulation uses saved warning profiles. Saving changes updates live monitoring too."), nameof(Shell.SimulatedWarningSources));
+
         var deviceBody = Stack(simulationNotice, _legacyDeviceNotice, _deviceFields, Status);
         var panel = Section("Device warning profiles", deviceBody);
 
@@ -223,6 +242,7 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
                 UpdateSourceFields();
             }
         };
+
         Watch(_source, Shell, RefreshSources, nameof(Shell.SimulatedWarningSources));
 
         _useDefaults.IsCheckedChanged += (_, _) =>
@@ -241,15 +261,21 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
         _overridePolicy.IsCheckedChanged += (_, _) => UpdateAvailability();
         _shutdown.IsCheckedChanged += (_, _) => UpdateAvailability();
         _enabled.IsCheckedChanged += (_, _) => UpdateSaveState();
+
         _device.SelectionChanged += (_, _) =>
         {
             if (!_loading)
             {
                 PopulatePowerTargets(null);
+                if (_useDefaults.IsChecked == true)
+                {
+                    SetLimits(DefaultLimits());
+                }
             }
 
-            UpdateSaveState();
+            UpdateAvailability();
         };
+
         _connector.SelectionChanged += (_, _) => UpdateSaveState();
         _policy.Edited += UpdateSaveState;
 
@@ -288,12 +314,17 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
 
         Grid.SetColumnSpan(_deviceField, hasConnectors ? 1 : 2);
 
+        _mixedDefaults.IsVisible = _useDefaults.IsChecked == true && SelectedSupport?.UseAutomaticLimits == true
+            && _device.SelectedIndex == 0 && _catalog?.AstralDefaultsByDevice.Values.Distinct().Skip(1).Any() == true;
+        _limitFields.IsVisible = !_mixedDefaults.IsVisible;
+
         foreach (var input in new[] { _overcurrent, _overcurrentDuration, _activation, _imbalance, _imbalanceDuration, _low, _high })
         {
             input.IsEnabled = _useDefaults.IsChecked != true;
         }
 
         UpdatePowerAvailability();
+
         _policyFields.IsEnabled = _overridePolicy.IsChecked == true;
         _shutdownFields.IsEnabled = _shutdown.IsChecked == true;
 
@@ -328,7 +359,10 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
     private async Task LoadAsync(IMonitoringApi api, string? selectedId = null)
     {
         var catalog = await Shell.LoadWarningProfilesAsync(api);
-        LoadCatalog(catalog, selectedId);
+        if (ReferenceEquals(api, ProfileApi))
+        {
+            LoadCatalog(catalog, selectedId);
+        }
     }
 
     private void LoadCatalog(DeviceWarningProfileCatalog catalog, string? selectedId = null)
@@ -336,14 +370,20 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
         var options = catalog.Profiles.Select(profile => new ProfileOption(profile)).ToArray();
         var selected = options.FirstOrDefault(option => option.Profile.Id == selectedId) ?? options.FirstOrDefault();
 
+        _localProfiles = Shell.IsMultiGpuSimulation;
         _catalog = catalog;
+
         ShowHeld(catalog.HeldLimits);
+
         var affected = catalog.Profiles.Where(profile => NeedsGpuReselection(profile, catalog.Targets)).Select(profile => profile.Name).ToArray();
+
         var notice = affected.Length == 0 ? null
             : $"Select a GPU again for {string.Join(", ", affected)}. These profiles use an older GPU number and cannot match pin readings reported under the new GPU ID. "
             + "Open each listed profile, choose the intended GPU under Device, then click Save profile configuration. "
-            + "If only one Astral reports readings, you can choose Automatic.";
+            + "Choose All detected devices to monitor every reporting Astral.";
+
         SetAlert(_legacyDeviceNotice, notice, "warning");
+
         _loading = true;
         _profiles.ItemsSource = options;
         _profiles.SelectedItem = selected;
@@ -356,28 +396,67 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
     private static bool NeedsGpuReselection(DeviceWarningProfile profile, WarningProfileTarget[] targets)
     {
         const string prefix = "/gpu-nvidia/";
-        return profile.PluginId == AsusIdentity.Id && profile.DeviceId is { } id
-            && id.StartsWith(prefix, StringComparison.Ordinal) && id.Length > prefix.Length
-            && !id.AsSpan(prefix.Length).ContainsAnyExceptInRange('0', '9')
-            && !targets.Any(target => target.PluginId == profile.PluginId && target.DeviceId == id);
+        return profile is { PluginId: AsusIdentity.Id, DeviceId: { } id }
+               && id.StartsWith(prefix, StringComparison.Ordinal) && id.Length > prefix.Length
+               && !id.AsSpan(prefix.Length).ContainsAnyExceptInRange('0', '9')
+               && !targets.Any(target => target.PluginId == profile.PluginId && target.DeviceId == id);
     }
 
     private void RefreshSources()
     {
-        if (_catalog is null)
+        if (Shell.WorkstationCatalog is { } local)
         {
+            if (!_localProfiles || !ReferenceEquals(_catalog?.Profiles, local.Profiles))
+            {
+                LoadCatalog(local, _draft?.Id);
+                return;
+            }
+
+            _catalog = local;
+        }
+        else if (_catalog is null)
+        {
+            return;
+        }
+        else if (_localProfiles)
+        {
+            // Discard virtual device selections before the editor can save to the service again.
+            LoadCatalog(_catalog with { Profiles = [], Targets = [], PowerTargets = [] });
+
+            _catalog = null;
+            UpdateAvailability();
+
+            _ = RunAsync(api => LoadAsync(api));
             return;
         }
 
         var previousSource = PluginId;
         var saved = _catalog.Profiles.FirstOrDefault(profile => profile.Id == _draft?.Id);
+
         PopulateSources(previousSource ?? _draft?.PluginId, saved?.PluginId);
+
         if (_draft is not null && previousSource != PluginId)
         {
             UpdateSourceFields(saved?.PluginId == PluginId ? saved : null);
         }
         else
         {
+            if (_localProfiles && _draft is not null)
+            {
+                var selected = _devices.ElementAtOrDefault(_device.SelectedIndex)?.DeviceId;
+                _loading = true;
+
+                try
+                {
+                    PopulateDevices(string.IsNullOrEmpty(selected) ? null : selected);
+                    PopulatePowerTargets(CurrentPowerSelection());
+                }
+                finally
+                {
+                    _loading = false;
+                }
+            }
+
             UpdateAvailability();
         }
     }
@@ -387,7 +466,9 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
         var catalog = _catalog!;
         var detected = catalog.Targets.Select(target => target.PluginId).ToHashSet(StringComparer.Ordinal);
         var simulated = Shell.SimulatedWarningSources.ToHashSet(StringComparer.Ordinal);
+
         _availableSources = [.. detected, .. simulated];
+
         _sources = [.. (catalog.Sources ?? LegacyHardwareCatalog.Sources)
             .Where(source => source.Value.PinProfiles is not null && (_availableSources.Contains(source.Key) || source.Key == savedSource))
             .OrderByDescending(source => source.Value.PinProfiles?.DefaultProfile is not null)
@@ -395,10 +476,12 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
 
         var wasLoading = _loading;
         _loading = true;
+
         try
         {
             _source.ItemsSource = _sources.Select(source => source.Value.DisplayName + (detected.Contains(source.Key) ? ""
                 : simulated.Contains(source.Key) ? " (simulated)" : " (unavailable)")).ToArray();
+
             var selected = Array.FindIndex(_sources, source => source.Key == preferredSource);
             _source.SelectedIndex = selected >= 0 ? selected : Array.FindIndex(_sources, source => source.Key == savedSource);
         }
@@ -417,6 +500,7 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
             PopulateDevices(saved?.DeviceId);
             PopulateConnectors(saved is null ? SelectedSupport?.Connectors.FirstOrDefault() : saved.ConnectorId);
             PopulatePowerTargets(saved?.PowerReduction);
+
             if (_useDefaults.IsChecked == true)
             {
                 SetLimits(DefaultLimits());
@@ -441,16 +525,23 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
             try
             {
                 _enabled.IsChecked = profile.Enabled;
+
                 PopulateDevices(profile.DeviceId);
                 PopulateConnectors(profile.ConnectorId);
+
                 _reducePower.IsChecked = profile.PowerReduction is not null;
                 _autoRestore.IsChecked = profile.PowerReduction?.AutoRestore ?? true;
+
                 PopulatePowerTargets(profile.PowerReduction);
+
                 _useDefaults.IsChecked = profile.Limits is null;
+
                 SetLimits(profile.Limits ?? DefaultLimits());
+
                 _overridePolicy.IsChecked = profile.NotificationPolicy is not null;
                 _policy.Load(profile.NotificationPolicy ?? _catalog!.DefaultPolicy);
                 _shutdown.IsChecked = profile.ShutdownAfterSeconds is not null;
+
                 var seconds = profile.ShutdownAfterSeconds ?? 30;
                 _minutes.Value = seconds / 60;
                 _seconds.Value = seconds % 60;
@@ -482,18 +573,31 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
     {
         var pluginId = PluginId;
         var devices = _catalog!.Targets.Where(target => target.PluginId == pluginId).ToList();
+
         if (selectedId is not null && devices.All(target => target.DeviceId != selectedId))
         {
             devices.Add(new WarningProfileTarget(pluginId ?? "", selectedId, $"{selectedId} (unavailable)"));
         }
 
-        devices.Insert(0, new WarningProfileTarget(pluginId ?? "", "", "Automatic (one reporting device)"));
+        devices.Insert(0, new WarningProfileTarget(pluginId ?? "", "", "All detected devices"));
+
         _devices = [.. devices];
         _device.ItemsSource = _devices.Select(target => target.Name).ToArray();
         _device.SelectedIndex = Math.Max(0, Array.FindIndex(_devices, target => target.DeviceId == selectedId));
     }
 
-    private ConnectorWarningLimits DefaultLimits() => SelectedSupport?.UseAutomaticLimits == true ? _catalog!.AstralDefaults : _catalog!.Defaults;
+    private ConnectorWarningLimits DefaultLimits()
+    {
+        var catalog = _catalog!;
+        if (SelectedSupport?.UseAutomaticLimits != true)
+        {
+            return catalog.Defaults;
+        }
+
+        var id = _devices.ElementAtOrDefault(_device.SelectedIndex)?.DeviceId;
+        return id is { Length: > 0 } ? catalog.AstralDefaultsByDevice.GetValueOrDefault(id) ?? catalog.AstralDefaults
+            : catalog.AstralDefaultsByDevice.Values.FirstOrDefault() ?? catalog.AstralDefaults;
+    }
 
     private void SetLimits(ConnectorWarningLimits limits)
     {
@@ -509,11 +613,13 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
     private DeviceWarningProfile BuildProfile(DeviceWarningProfile draft, string pluginId)
     {
         var device = _devices.ElementAtOrDefault(_device.SelectedIndex)?.DeviceId;
+
         var limits = _useDefaults.IsChecked == true ? null : new ConnectorWarningLimits(ReadNumber(_overcurrent, "per-pin overcurrent"),
             Whole(_overcurrentDuration, "Overcurrent duration"), Whole(_activation, "Imbalance activation"),
             Whole(_imbalance, "Imbalance percentage"), Whole(_imbalanceDuration, "Imbalance duration"),
             SelectedSupport?.SupportsVoltage != true ? draft.Limits?.LowPinVoltage ?? DefaultLimits().LowPinVoltage : ReadNumber(_low, "low pin voltage"),
             SelectedSupport?.SupportsVoltage != true ? draft.Limits?.HighPinVoltage ?? DefaultLimits().HighPinVoltage : ReadNumber(_high, "high pin voltage"));
+
         return draft with
         {
             PluginId = pluginId,
@@ -527,6 +633,14 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
         };
     }
 
+    private void EnsureProfileScope(IMonitoringApi api)
+    {
+        if (_localProfiles != Shell.IsMultiGpuSimulation || !ReferenceEquals(api, ProfileApi))
+        {
+            throw new ArgumentException("Simulation changed. Reopen the profile before saving.");
+        }
+    }
+
     private async Task SaveAsync(IMonitoringApi api)
     {
         if (_draft is not { } draft || PluginId is not { } pluginId)
@@ -534,7 +648,9 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
             return;
         }
 
+        EnsureProfileScope(api);
         var profile = BuildProfile(draft, pluginId);
+
         if (!profile.IsValid())
         {
             throw new ArgumentException("Enter valid thresholds. A shutdown delay must be between 00:01 and 1439:59.");
@@ -542,15 +658,27 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
 
         var previous = _catalog?.Profiles.FirstOrDefault(item => item.Id == profile.Id);
         await api.SaveDeviceWarningProfileAsync(profile, Shell.StopToken);
-        await Shell.LocalEvents.RecordAsync($"Warning profile ({profile.Name})", previous, profile);
+
+        if (api is MonitoringApiClient)
+        {
+            await Shell.LocalEvents.RecordAsync($"Warning profile ({profile.Name})", previous, profile);
+        }
+
         await LoadAsync(api, profile.Id);
         Report($"Saved {profile.Name}.", "success");
     }
 
     private async Task DeleteAsync(IMonitoringApi api, DeviceWarningProfile profile)
     {
+        EnsureProfileScope(api);
+
         await api.DeleteDeviceWarningProfileAsync(profile.Id, Shell.StopToken);
-        await Shell.LocalEvents.RecordAsync<DeviceWarningProfile?>($"Warning profile ({profile.Name})", profile, null);
+
+        if (api is MonitoringApiClient)
+        {
+            await Shell.LocalEvents.RecordAsync<DeviceWarningProfile?>($"Warning profile ({profile.Name})", profile, null);
+        }
+
         await LoadAsync(api);
         Report($"Deleted {profile.Name}.", "success");
     }

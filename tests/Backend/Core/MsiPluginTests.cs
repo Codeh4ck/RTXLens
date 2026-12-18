@@ -15,6 +15,7 @@ internal static class MsiPluginTests
     public static async Task RunAsync(TestRunner runner)
     {
         runner.Run(DecodesCapturedPinData);
+        await runner.RunAsync(MonitorsAllPsusWithoutCopyingFanSettingsAsync);
         runner.Run(ReadsLengthPrefixedPsuSerial);
         runner.Run(RejectsUnusablePsuSerials);
         runner.Run(CachesPsuIdentityOnlyWhileConnected);
@@ -24,6 +25,27 @@ internal static class MsiPluginTests
         runner.Run(ValidatesOptions);
         runner.Run(RecognizesBothTsModelsAndRejectsOtherDevices);
         await runner.RunAsync(PreservesConnectorIdentityAndDropsDisconnectedReadingsAsync);
+    }
+
+    private static async Task MonitorsAllPsusWithoutCopyingFanSettingsAsync()
+    {
+        var primary = new MsiTestState();
+        var secondary = new List<MsiTestState>();
+        var settings = MsiSettings.WithOptions(new(), new MsiOptions("psu-b", MsiFanControl.Manual, 60));
+        using var plugin = new MsiPlugin(settings, TimeProvider.System, new TestMsiReader(primary, ["psu-a", "psu-b", "psu-c"]),
+            createReader: () =>
+            {
+                var state = new MsiTestState();
+                secondary.Add(state);
+                return new TestMsiReader(state);
+            });
+
+        var sample = await plugin.PollAsync(CancellationToken.None);
+        TestAssert.Equal("psu-b", sample.Sensors.First().Identity.DeviceId);
+        TestAssert.Equal(MsiFanControl.Manual, primary.LastOptions!.FanControl);
+        TestAssert.True(sample.AdditionalSensors.Select(item => item.Identity.DeviceId).ToHashSet().SetEquals(["psu-a", "psu-c"]),
+            "Both secondary devices should report.");
+        TestAssert.True(secondary.All(item => item.LastOptions?.FanControl == MsiFanControl.Unmanaged), "Secondary fans must stay unmanaged.");
     }
 
     private static void DecodesCapturedPinData()

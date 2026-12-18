@@ -19,16 +19,17 @@ internal sealed class MobileAccessService(
     IMobileNetworkAccess network,
     ILogger<MobileAccessService> logger,
     IPAddress listenAddress,
-    bool debugInstance = false,
     MobileWarningHistory? warningHistory = null,
     MobileHistoryEndpoints? historyEndpoints = null,
     MobilePushDelivery? push = null,
     MobileWarningActions? warningActions = null) : IHostedService, IDisposable
 {
-    private readonly SemaphoreSlim _gate = new(1);
-    private readonly MobileSimulationWarnings? _simulationWarnings = debugInstance ? new(clock) : null;
+    private readonly SemaphoreSlim _semaphoreSlim = new(1);
+    private readonly MobileSimulationWarnings _simulationWarnings = new(clock);
+
     private MobileAccessCertificate? _certificate;
     private WebApplication? _listener;
+
     private string? _error;
     private volatile bool _stateLoaded;
 
@@ -63,39 +64,38 @@ internal sealed class MobileAccessService(
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken);
+        await _semaphoreSlim.WaitAsync(cancellationToken);
         try
         {
             await StopListenerAsync();
         }
         finally
         {
-            _gate.Release();
+            _semaphoreSlim.Release();
         }
     }
 
     public async Task<MobileAccessStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken);
+        await _semaphoreSlim.WaitAsync(cancellationToken);
         try
         {
             return GetStatus();
         }
         finally
         {
-            _gate.Release();
+            _semaphoreSlim.Release();
         }
     }
 
-    public async Task<MobileAccessStatus> ConfigureAsync(MobileAccessSettings settings, CancellationToken cancellationToken,
-        bool keepNoIpCredentials = false)
+    public async Task<MobileAccessStatus> ConfigureAsync(MobileAccessSettings settings, CancellationToken cancellationToken, bool keepNoIpCredentials = false)
     {
         if (!settings.IsValid)
         {
             throw new ArgumentException("The mobile access settings are invalid.");
         }
 
-        await _gate.WaitAsync(cancellationToken);
+        await _semaphoreSlim.WaitAsync(cancellationToken);
         try
         {
             if (!_stateLoaded)
@@ -136,41 +136,49 @@ internal sealed class MobileAccessService(
         }
         finally
         {
-            _gate.Release();
+            _semaphoreSlim.Release();
         }
     }
 
     public async Task<MobilePairingInvite?> CreateInviteAsync(CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken);
+        await _semaphoreSlim.WaitAsync(cancellationToken);
         try
         {
             return _certificate is { } certificate ? pairing.CreateInvite(certificate.Fingerprint) : null;
         }
         finally
         {
-            _gate.Release();
+            _semaphoreSlim.Release();
         }
     }
 
-    public async Task<bool> PublishSimulationWarningAsync(MobileSimulationWarning warning, CancellationToken cancellationToken)
+    public async Task<MobileAccessResponse> PublishSimulationWarningAsync(MobileSimulationWarning warning, CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken);
+        await _semaphoreSlim.WaitAsync(cancellationToken);
         try
         {
-            if (_simulationWarnings is null || _listener is null || !warning.IsValid)
+            if (_listener is null)
             {
-                return false;
+                return new(false, Error: "Enable Mobile Access on this service to send simulation alerts.");
+            }
+
+            if (!warning.IsValid)
+            {
+                return new(false, Error: "The simulation warning is invalid.");
+            }
+
+            if (pairing.Data.Devices.Length == 0)
+            {
+                return new(false, Error: "Pair a phone with this service in Mobile Access.");
             }
 
             _simulationWarnings.Add(warning);
-            push?.SendSimulation(warning.Title);
-
-            return true;
+            return new(true, SimulationPushQueued: push?.SendSimulation(warning.Title) == true);
         }
         finally
         {
-            _gate.Release();
+            _semaphoreSlim.Release();
         }
     }
 
@@ -178,7 +186,7 @@ internal sealed class MobileAccessService(
 
     internal Uri? ListenerAddress => _listener is { } listener ? MobileAccessListener.GetAddress(listener) : null;
 
-    public void Dispose() => _gate.Dispose();
+    public void Dispose() => _semaphoreSlim.Dispose();
 
     private async Task ReconcileAsync(CancellationToken cancellationToken)
     {
@@ -193,13 +201,13 @@ internal sealed class MobileAccessService(
             await StopListenerAsync();
         }
 
-        if (rules is not null && (!networkRequested || rules.LocalPort != settings.Port
-            || rules.OpenFirewall != settings.OpenFirewall || rules.PortForwarding != settings.PortForwarding))
+        if (rules is not null && (!networkRequested || rules.LocalPort != settings.Port || rules.OpenFirewall != settings.OpenFirewall || rules.PortForwarding != settings.PortForwarding))
         {
             try
             {
                 network.Remove(rules);
                 rules = null;
+
                 pairing.SaveSettings(settings, data.PrivateKey, null);
             }
             catch (MobileNetworkException error)
@@ -217,6 +225,7 @@ internal sealed class MobileAccessService(
         if (_listener is null)
         {
             var key = data.PrivateKey;
+
             if (key is null)
             {
                 using var generated = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -261,18 +270,18 @@ internal sealed class MobileAccessService(
         }
     }
 
-    private async Task StartListenerAsync(int port, byte[] privateKey, CancellationToken cancellationToken)
+    private async Task StartListenerAsync(int port, byte[] privateKey, CancellationToken token)
     {
         var certificate = new MobileAccessCertificate(privateKey, clock);
 
         try
         {
-            Func<byte[], byte[]>? formatFrame = _simulationWarnings != null ? _simulationWarnings.AddToFrame : null;
+            _listener = await MobileAccessListener
+                .StartAsync(listenAddress, port, certificate, pairing, hub, token, _simulationWarnings.AddToFrame, historyEndpoints, warningActions);
 
-            _listener = await MobileAccessListener.StartAsync(listenAddress, port, certificate, pairing, hub, cancellationToken, formatFrame, historyEndpoints, warningActions);
             _certificate = certificate;
-
             pairing.SetListening(true);
+
             logger.LogActivity(LogLevel.Information, "mobile.listening", "Mobile access", "The remote sensor listener is ready.");
         }
         catch
@@ -290,7 +299,7 @@ internal sealed class MobileAccessService(
         }
 
         pairing.SetListening(false);
-        _simulationWarnings?.Clear();
+        _simulationWarnings.Clear();
 
         _listener = null;
 

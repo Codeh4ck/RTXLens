@@ -31,7 +31,7 @@ public sealed class WireViewWarningSource : IWarningSource
 
         var observations = new List<WarningObservation>();
 
-        var statuses = snapshot.Sensors
+        var statuses = snapshot.AllSensors()
             .Where(reading => reading.Identity.PluginId == PluginId && reading.Identity.Metric == SensorMetric.FaultStatus
                                                                     && reading is { Quality: ReadingQuality.Valid, Value: { } value } &&
                                                                     double.IsFinite(value)
@@ -56,7 +56,7 @@ public sealed class WireViewWarningSource : IWarningSource
                 true, (flags & mask) != 0, "Reported by WireView Pro II firmware."));
         }
 
-        var currentPins = snapshot.Sensors.Where(reading => reading.Identity.PluginId == PluginId
+        var currentPins = snapshot.AllSensors().Where(reading => reading.Identity.PluginId == PluginId
             && reading.Identity is { Component: SensorComponent.GpuPin, Metric: SensorMetric.Current }).ToArray();
 
         foreach (var deviceId in currentPins.Select(reading => reading.Identity.DeviceId)

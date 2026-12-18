@@ -5,9 +5,9 @@ using RTXLens.Plugins.Msi.Device;
 
 namespace RTXLens.Tests.TestDoubles;
 
-internal sealed class TestMsiReader(MsiTestState state) : IMsiPsuReader
+internal sealed class TestMsiReader(MsiTestState state, string[]? paths = null) : IMsiPsuReader
 {
-    public MsiDeviceInfo[] Devices => [new("test-psu", "MPG Ai1300TS")];
+    public MsiDeviceInfo[] Devices => [.. (paths ?? ["test-psu"]).Select(id => new MsiDeviceInfo(id, "MPG Ai1300TS"))];
     public MsiSnapshot? Read(MsiOptions options, DateTimeOffset observedAt, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -19,7 +19,7 @@ internal sealed class TestMsiReader(MsiTestState state) : IMsiPsuReader
 
         duty = MsiFanCurve.EffectiveDutyPercent(duty);
 
-        return !state.Available ? null : new MsiSnapshot("test-psu", "MPG Ai1300TS", "10", observedAt,
+        return !state.Available ? null : new MsiSnapshot(options.DevicePath ?? "test-psu", "MPG Ai1300TS", "10", observedAt,
             [[1, 2, 3, 4, 5, 6], [0, 0, 0, 0, 0, 0]], 55, 1100, !controlled || duty == 0, duty)
         {
             TargetFanDutyPercent = controlled ? duty : null,

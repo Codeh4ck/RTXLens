@@ -116,7 +116,7 @@ internal static class MonitoringEndpoints
         app.MapPluginEndpoints();
         app.MapServiceLogEndpoints();
 
-        app.MapPost("/" + ServiceRoutes.Restart, (Services.IServiceRestart restart) =>
+        app.MapPost("/" + ServiceRoutes.Restart, (IServiceRestart restart) =>
         {
             restart.RequestRestart();
             return Results.Ok();
