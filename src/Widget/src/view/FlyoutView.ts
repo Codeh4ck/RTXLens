@@ -36,7 +36,7 @@ export class FlyoutView {
         dialog.dataset.mode = mode;
         dialog.setAttribute('aria-labelledby', 'flyout-title');
         dialog.innerHTML =
-            '<header class="flyout-header"><h2 id="flyout-title"></h2><button type="button" class="flyout-close" aria-label="Close flyout">✕</button></header><div class="flyout-body" tabindex="0"></div>';
+            '<div class="flyout-header"><h2 id="flyout-title"></h2><button type="button" class="flyout-close" aria-label="Close flyout">✕</button></div><div class="flyout-body" tabindex="0"></div>';
         dialog.querySelector('h2')!.textContent = title;
         dialog.querySelector('button')!.addEventListener('click', () => this.close());
         dialog.addEventListener('cancel', (event) => {
