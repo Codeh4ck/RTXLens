@@ -392,6 +392,8 @@ public sealed class DebugSession : ObservableObject
                 }
             }
 
+            return;
+
             void ReplaceGpu(string id, PluginSettings pluginSettings, IReadOnlyCollection<SensorReading> sensors)
             {
                 catalog.RemoveAll(item => item.Id == id);

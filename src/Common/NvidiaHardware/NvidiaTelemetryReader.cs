@@ -226,7 +226,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
         try
         {
-            if ((_multiple || state.Uuid is not null) && !state.IdentityChecked)
+            if (!state.IdentityChecked && (_multiple || state.Uuid is not null || clock.GetUtcNow() < _sessionExpires))
             {
                 state.Identify(source.ReadUuid(device.Id));
             }
@@ -413,10 +413,18 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
             var gpus = new List<IdentificationGpu>();
             foreach (var device in _devices)
             {
-                if (_states.TryGetValue(device.Id, out var state)
-                    && state.Error is null
-                    && state is { IdentityChecked: true, Sample: { } sample }
-                    && now - sample.ObservedAt <= state.Freshness)
+                if (!_states.TryGetValue(device.Id, out var state))
+                {
+                    continue;
+                }
+
+                // Pin polling can rediscover the card between GPU samples. Verify its UUID before reusing a fresh reading.
+                if (!state.IdentityChecked && CheckIdentity(device) is null)
+                {
+                    continue;
+                }
+
+                if (state.Error is null && state.Sample is { } sample && now - sample.ObservedAt <= state.Freshness)
                 {
                     gpus.Add(new(device.Id, state.Uuid, state.Readings));
                 }
@@ -511,28 +519,34 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
             {
                 token.ThrowIfCancellationRequested();
 
-                try
-                {
-                    var uuid = CanPoll(device) ? source.ReadUuid(device.Id) : null;
-                    inventory.Add((device, uuid));
-
-                    if (uuid is not null || _states.ContainsKey(device.Id))
-                    {
-                        State(device).Identify(uuid);
-                    }
-                }
-                catch (NvidiaSessionLostException)
-                {
-                    InvalidateSession(device.Id);
-                    inventory.Add((device, null));
-                }
-                catch (Exception error) when (error is IOException or TimeoutException)
-                {
-                    inventory.Add((device, null));
-                }
+                inventory.Add((device, CheckIdentity(device)));
             }
 
             return [.. inventory];
+        }
+    }
+
+    private string? CheckIdentity(NvidiaDevice device)
+    {
+        try
+        {
+            var uuid = CanPoll(device) ? source.ReadUuid(device.Id) : null;
+
+            if (uuid is not null || _states.ContainsKey(device.Id))
+            {
+                State(device).Identify(uuid);
+            }
+
+            return uuid;
+        }
+        catch (NvidiaSessionLostException)
+        {
+            InvalidateSession(device.Id);
+            return null;
+        }
+        catch (Exception error) when (error is IOException or TimeoutException)
+        {
+            return null;
         }
     }
 

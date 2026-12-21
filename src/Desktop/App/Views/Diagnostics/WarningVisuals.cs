@@ -28,13 +28,16 @@ internal static class WarningVisuals
 
         return new Border
         {
-            Width = size, Height = size, CornerRadius = new CornerRadius(8),
+            Width = size,
+            Height = size,
+            CornerRadius = new CornerRadius(8),
             VerticalAlignment = VerticalAlignment.Center,
             [!Border.BackgroundProperty] = new DynamicResourceExtension(surface),
             Child = new PathIcon
             {
                 Data = history ? HistoryGlyph : tone == "success" ? CheckGlyph : AlertGlyph,
-                Width = size * 0.48, Height = size * 0.48,
+                Width = size * 0.48,
+                Height = size * 0.48,
                 [!TemplatedControl.ForegroundProperty] = new DynamicResourceExtension(ink)
             }
         };
@@ -52,8 +55,10 @@ internal static class WarningVisuals
     public static ContentControl Badge(string status, string? tone = null)
     {
         var badge = Message(status, tone ?? Tone(status), badge: true);
+
         badge.HorizontalAlignment = HorizontalAlignment.Left;
         badge.VerticalAlignment = VerticalAlignment.Center;
+
         return badge;
     }
 
@@ -62,6 +67,7 @@ internal static class WarningVisuals
         var text = DialogText(value);
         text.FontSize = fontSize;
         text.FontWeight = FontWeight.SemiBold;
+
         if (foreground is not null)
         {
             text[!TextBlock.ForegroundProperty] = new DynamicResourceExtension(foreground);
@@ -73,16 +79,22 @@ internal static class WarningVisuals
     public static Control Readings(PopupReading[] readings, bool active, bool fahrenheit = false)
     {
         var grid = AdaptiveCards(width => width >= 640 ? 6 : width >= 400 ? 4 : width >= 260 ? 3 : 2,
-            readings.Select(reading => (Control)new Border
+        [
+            .. readings.Select(Control (reading) => new Border
             {
-                Padding = new Thickness(10, 7), CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 7),
+                CornerRadius = new CornerRadius(6),
+                BorderThickness = new Thickness(1),
                 [!Border.BackgroundProperty] = new DynamicResourceExtension("InsetBrush"),
                 [!Border.BorderBrushProperty] = new DynamicResourceExtension("PanelBorderBrush"),
                 Child = Field(PinLabel(reading.Label), ReadingValue(reading.Value, fahrenheit),
                     17, active ? "ErrorBrush" : null)
-            }).ToArray());
+            })
+        ]);
+
         grid.ColumnSpacing = 8;
         grid.RowSpacing = 8;
+
         return grid;
     }
 
@@ -113,11 +125,12 @@ internal static class WarningVisuals
             Margin = new Thickness(1), CornerRadius = new CornerRadius(7), ClipToBounds = true, Child = table,
             [!Border.BackgroundProperty] = new DynamicResourceExtension("PanelBrush")
         };
+
         var outline = new Border
         {
             Classes = { "panel-frame" }, Background = Brushes.Transparent, IsHitTestVisible = false
         };
-        // Keep the outline outside the rounded content clip so the stroke renders at fractional DPI.
+
         return new Grid { UseLayoutRounding = true, Children = { surface, outline } };
     }
 
@@ -125,26 +138,35 @@ internal static class WarningVisuals
     {
         var content = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 14,
-            RowDefinitions = new RowDefinitions("Auto,Auto"), RowSpacing = action is null ? 0 : 12
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 14,
+            RowDefinitions = new RowDefinitions("Auto,Auto"),
+            RowSpacing = action is null ? 0 : 12
         };
+
         var copy = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
         copy.Children.Add(new TextBlock { Text = title, FontSize = 17, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+
         if (!string.IsNullOrWhiteSpace(detail))
         {
             copy.Children.Add(Caption(detail));
         }
 
         Grid.SetColumn(copy, 1);
+
         content.Children.Add(Glyph(tone, 44, history: tone == "info"));
         content.Children.Add(copy);
+
         if (action is not null)
         {
             action.HorizontalAlignment = HorizontalAlignment.Left;
+
             Grid.SetColumn(action, 1);
             Grid.SetRow(action, 1);
+
             content.Children.Add(action);
         }
+
         return new Border { Classes = { "panel-frame" }, Padding = new Thickness(18), Child = content };
     }
 }

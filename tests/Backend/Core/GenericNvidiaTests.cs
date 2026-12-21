@@ -17,6 +17,7 @@ internal static class GenericNvidiaTests
     public static void Run(TestRunner runner)
     {
         runner.Run(PollsExtraCardsOnlyDuringIdentification);
+        runner.Run(IdentificationRechecksIdentityBetweenGpuPolls);
         runner.Run(PollsOnlyRequestedCardsAndSharesAstralData);
         runner.Run(PollsAllAstralsWithoutReplacingTheSelectedGpu);
         runner.Run(IsolatesDriverFailuresAndRecoversByPciId);
@@ -41,6 +42,47 @@ internal static class GenericNvidiaTests
         runner.Run(PinFailurePreservesTimeAndDoesNotStopClocks);
         runner.Run(MigrationPreservesExistingThresholdsAndDefaults);
         runner.Run(LegacyThresholdPrecedenceSurvivesThePluginMove);
+    }
+
+    private static void IdentificationRechecksIdentityBetweenGpuPolls()
+    {
+        var clock = new TestTimeProvider();
+        var source = new TestNvidiaHardwareSource
+        {
+            Devices = [new("pci-a", "a", "RTX 5090") { SubsystemId = 0x89E31043 }],
+            ReadDevice = _ => [new("GPU Board", SensorType.Power, 0, 100)]
+        };
+        source.Uuids["pci-a"] = "GPU-A";
+        using var reader = new NvidiaTelemetryReader(source, clock);
+        reader.GetInventory(CancellationToken.None);
+        var factory = new GenericNvidiaPluginFactory(reader);
+        using var plugin = factory.Create(factory.CreateDefaultSettings());
+        var session = reader.Identification(new(null)).Session;
+
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(4));
+            _ = plugin.PollAsync(CancellationToken.None).Result;
+            TestAssert.Equal("GPU-A", reader.Identification(new(session)).Gpus.Single().HardwareId);
+
+            clock.Advance(TimeSpan.FromSeconds(1));
+            if (cycle == 1)
+            {
+                source.Uuids["pci-a"] = "GPU-B";
+            }
+
+            // Another plugin can rediscover devices before the next NVIDIA sample.
+            reader.GetDevices();
+            var frame = reader.Identification(new(session));
+            if (cycle == 0)
+            {
+                TestAssert.Equal("GPU-A", frame.Gpus.Single().HardwareId);
+            }
+            else
+            {
+                TestAssert.Equal(0, frame.Gpus.Length);
+            }
+        }
     }
 
     private static void PollsExtraCardsOnlyDuringIdentification()

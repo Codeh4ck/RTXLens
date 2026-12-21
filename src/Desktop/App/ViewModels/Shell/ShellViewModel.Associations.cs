@@ -7,6 +7,7 @@ using RTXLens.Contracts.Sensors;
 using RTXLens.Plugins.GenericNvidia.Contracts;
 using RTXLens.Plugins.Msi.Contracts;
 using RTXLens.Plugins.WireView.Contracts;
+using RTXLens.Presentation.Telemetry;
 
 namespace RTXLens.App.ViewModels.Shell;
 
@@ -33,6 +34,25 @@ internal sealed partial class ShellViewModel
 
     internal SensorSnapshot? IdentificationSnapshot { get; private set; }
 
+    internal HashSet<MonitorSource> AutomaticSources { get; private set; } = [];
+
+    internal HardwareDevice? AssociatedGpu(string plugin, string address, string? connector = null)
+    {
+        var overview = Associations;
+        var saved = overview?.Resolve(plugin, address, connector);
+
+        if (saved is not null || overview is null || AutomaticSources.Count == 0)
+        {
+            return saved;
+        }
+
+        var monitor = overview.Inventory.Devices.FirstOrDefault(device => device.PluginId == plugin && device.DeviceId == address);
+
+        return monitor?.HardwareId is { } id && AutomaticSources.Contains(new(plugin, id, connector))
+            ? overview.Inventory.Devices.Single(device => device.PluginId == NvidiaIdentity.Id)
+            : null;
+    }
+
     public void DismissAssociations()
     {
         _dismissedTopology = _topology;
@@ -54,6 +74,7 @@ internal sealed partial class ShellViewModel
             }
 
             _topology = null;
+            AutomaticSources.Clear();
             Associations = null;
             Dashboard.FindMsiGpu = null;
             _dismissedTopology = null;
@@ -67,6 +88,16 @@ internal sealed partial class ShellViewModel
         }
 
         _nextInventoryCheck = now.AddSeconds(3);
+
+        if (Associations is { } overview)
+        {
+            var automatic = ConnectionMatcher.AutomaticSources(overview, snapshot, now);
+            if (!AutomaticSources.SetEquals(automatic))
+            {
+                AutomaticSources = automatic;
+                OnPropertyChanged(nameof(Associations));
+            }
+        }
 
         var devices = snapshot.AllSensors()
             .Select(item => item.Identity)
@@ -138,6 +169,8 @@ internal sealed partial class ShellViewModel
         }
 
         _associationRequest++;
+
+        AutomaticSources = ConnectionMatcher.AutomaticSources(overview, IdentificationSnapshot, DateTimeOffset.UtcNow);
         Associations = overview;
 
         var devices = overview.Inventory.Devices;
@@ -183,18 +216,13 @@ internal sealed partial class ShellViewModel
 
         ShowAssociationPrompt = pending || ((missing || review) && _topology != _dismissedTopology);
 
-        Dashboard.FindMsiGpu = (address, connector) => overview.Resolve(MsiIdentity.Id, address, connector)?.DeviceId
-            ?? (gpus.Length == 1 && settings.Links.All(item => item.Source.PluginId != MsiIdentity.Id) ? gpus[0].DeviceId : null);
+        Dashboard.FindMsiGpu = (address, connector) => AssociatedGpu(MsiIdentity.Id, address, connector)?.DeviceId;
 
         if (!IsSimulation || settings.Revision > 0)
         {
             Dashboard.FindWireViewGpu = address =>
             {
-                var gpu = overview.Resolve(WireViewIdentity.Id, address);
-                if (gpu is null && gpus.Length == 1 && settings.Links.All(item => item.Source.PluginId != WireViewIdentity.Id))
-                {
-                    gpu = gpus[0];
-                }
+                var gpu = AssociatedGpu(WireViewIdentity.Id, address);
 
                 return gpu is null ? null : (gpu.DeviceId, overview.GpuName(gpu));
             };

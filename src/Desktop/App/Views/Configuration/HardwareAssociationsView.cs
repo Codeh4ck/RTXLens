@@ -92,6 +92,7 @@ internal sealed class HardwareAssociationsView : ProfileRequestView
             await ShowInformationAsync(window, "Hardware associations", Stack(
                 DialogText("Onboard sensors"), Caption("ROG Astral pins already belong to their GPU. No assignment is needed."),
                 DialogText("External monitors"), Caption("Choose one GPU per WireView or PSU connector. More than one source can feed the same card. Choose Unused for an empty connector."),
+                DialogText("Automatic connections"), Caption("With one GPU, RTX Lens can match one reporting WireView and one active PSU output. These matches follow live readings. Select a GPU and save to keep a fixed assignment. Choose Unused to exclude a source."),
                 DialogText("Identify"), Caption("A supported WireView shows a temporary color or rotation. The service restores its original display after 15 seconds or when you close the dialog."),
                 DialogText("After recabling"), Caption("Review the connections again. A cable move may leave every hardware ID unchanged. Saving connections does not modify existing power reactions.")));
         }
@@ -190,7 +191,7 @@ internal sealed class HardwareAssociationsView : ProfileRequestView
 
         if (monitors.Any(device => device.HardwareId is not null) && gpus.Length > 0)
         {
-            tools.Children.Add(ActionButton("Check connections", "refresh", () => RunAsync(CheckAsync)));
+            tools.Children.Add(ActionButton(gpus.Length == 1 ? "Verify connections" : "Check connections", "refresh", () => RunAsync(CheckAsync)));
         }
 
         if (meters.Length is > 1 and <= 6)
@@ -231,10 +232,11 @@ internal sealed class HardwareAssociationsView : ProfileRequestView
 
                 var source = new MonitorSource(device.PluginId, id, connector);
                 var saved = _links.GetValueOrDefault(source);
+                var automatic = gpus.Length == 1 && available.Length == 1;
 
                 List<string> options =
                 [
-                    "Unassigned", "Unused",
+                    automatic ? "Automatic" : "Unassigned", "Unused",
                     .. available.Select(gpu => overview.GpuName(gpu) == gpu.Name
                         ? GpuLabel(gpu, Array.IndexOf(gpus, gpu))
                         : $"{overview.GpuName(gpu)} · GPU {Array.IndexOf(gpus, gpu) + 1}")
@@ -253,7 +255,8 @@ internal sealed class HardwareAssociationsView : ProfileRequestView
 
                 _choices.Add(source, choice);
 
-                var method = Caption(saved?.Method ?? "Choose a connection");
+                var method = Caption();
+                Watch(method, Shell, UpdateMethod, nameof(Shell.Associations));
 
                 _methods.Add(source, method);
                 _labels.Add(source, label);
@@ -284,7 +287,7 @@ internal sealed class HardwareAssociationsView : ProfileRequestView
                             }
                     }
 
-                    method.Text = _links.GetValueOrDefault(source)?.Method ?? "Unassigned";
+                    UpdateMethod();
                     Changed();
                 };
 
@@ -292,6 +295,16 @@ internal sealed class HardwareAssociationsView : ProfileRequestView
 
                 StackAtNarrowWidth(row, 760);
                 rows.Children.Add(row);
+
+                continue;
+
+                void UpdateMethod()
+                {
+                    method.Text = _links.GetValueOrDefault(source)?.Method
+                                  ?? (automatic && Shell.AutomaticSources.Contains(source)
+                                      ? $"{overview.GpuName(available[0])} · Only GPU detected"
+                                      : "Unassigned");
+                }
             }
         }
 
@@ -348,12 +361,19 @@ internal sealed class HardwareAssociationsView : ProfileRequestView
         var wizard = new IdentificationWindow(Shell, _overview, _labels, _links);
         var results = await wizard.ShowDialog<HardwareLink[]?>(owner);
 
+        if (wizard.RefreshRequested)
+        {
+            await LoadAsync(Shell.Api);
+            return;
+        }
+
         if (results is null || !ReferenceEquals(api, Shell.Api))
         {
             return;
         }
 
         var available = _overview.Inventory.Devices.Where(gpu => gpu is { PluginId: NvidiaIdentity.Id, HardwareId: not null }).ToArray();
+
         foreach (var result in results)
         {
             var index = Array.FindIndex(available, gpu => gpu.HardwareId == result.GpuId);

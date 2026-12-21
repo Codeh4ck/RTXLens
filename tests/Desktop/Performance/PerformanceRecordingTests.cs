@@ -392,7 +392,7 @@ internal static class PerformanceRecordingTests
 
         var recorded = recorder.CompletedSession();
         var active = recorded.Series.Single(series => series.Trace.Key == powerCap.Key);
-        TestAssert.True(active.Samples.Select(sample => sample.Value).SequenceEqual(new double?[] { 0, 1, null }),
+        TestAssert.True(active.Samples.Select(sample => sample.Value).SequenceEqual([0, 1, null]),
             "Unavailable boost flags must create a gap.");
         TestAssert.Equal<double?>(2, recorded.Series.Single(series => series.Trace.Group == "PCIe traffic").Samples[0].Value);
         var loaded = PerformanceRecordingFile.Deserialize(PerformanceHtmlExporter.Export(recorded));

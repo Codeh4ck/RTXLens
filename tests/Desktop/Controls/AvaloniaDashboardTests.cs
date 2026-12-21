@@ -58,8 +58,7 @@ internal static class AvaloniaDashboardTests
                 SensorUnit.Volts, pin switch { 2 => 12.71, 4 => 12.9, _ => 11.91 }, now),
             new(new("asus-astral", "test-gpu", SensorComponent.GpuPin, SensorMetric.Power, pin), SensorUnit.Watts, 93.04, now),
             new(new("asus-astral", "test-gpu", SensorComponent.GpuPin, SensorMetric.OvercurrentDetected, pin), SensorUnit.Boolean, pin == 1 ? 1 : 0, now)
-        }).Concat(new SensorReading[]
-        {
+        }).Concat([
             new(new("asus-astral", "test-gpu", SensorComponent.GpuConnector, SensorMetric.Current, 1), SensorUnit.Amperes, 43.48, now),
             new(new("asus-astral", "test-gpu", SensorComponent.GpuConnector, SensorMetric.Power, 1), SensorUnit.Watts, 517.84, now),
             new(new("asus-astral", "test-gpu", SensorComponent.GpuConnector, SensorMetric.Voltage, 1), SensorUnit.Volts, 11.91, now),
@@ -90,7 +89,7 @@ internal static class AvaloniaDashboardTests
             Pcie(SensorMetric.MaximumLinkSpeed, SensorUnit.MegabitsPerSecond, 5),
             Pcie(SensorMetric.ReceiveThroughput, SensorUnit.BytesPerSecond, 52 * 1024 * 1024),
             Pcie(SensorMetric.TransmitThroughput, SensorUnit.BytesPerSecond, 669 * 1024)
-        }).ToArray();
+        ]).ToArray();
 
         var incident = new RTXLens.Contracts.Warnings.WarningIncident(Guid.NewGuid(), "warning", "Pin overcurrent", "asus-astral",
             now.AddMinutes(-3), null, "Interrupted")
@@ -278,7 +277,7 @@ internal static class AvaloniaDashboardTests
             var wireView = incident with
             {
                 Source = "wireview-pro2", Title = "WireView firmware fault", Detail = "", DeviceId = "test-wireview",
-                GpuReadings = readings.Where(r => r.Identity.IsGpuStatus() || r.Identity.IsGpuDiagnostic()).ToArray(),
+                GpuReadings = [.. readings.Where(r => r.Identity.IsGpuStatus() || r.Identity.IsGpuDiagnostic())],
                 Readings =
                 [
                     new(new("wireview-pro2", "test-wireview", SensorComponent.MonitorBoard, SensorMetric.Temperature, 1), SensorUnit.Celsius, 40, now),
@@ -290,12 +289,16 @@ internal static class AvaloniaDashboardTests
             };
             foreach (var active in new[] { true, false })
             {
-                var report = wireView with { Readings = wireView.Readings.Select(r => r.Identity.Metric switch
-                {
-                    SensorMetric.FaultStatus => r with { Value = active ? 0x24 : 0 },
-                    SensorMetric.FaultLog => r with { Value = active ? 0 : 0x24 },
-                    _ => r
-                }).ToArray() };
+                var report = wireView with { Readings =
+                    [
+                        .. wireView.Readings.Select(r => r.Identity.Metric switch
+                        {
+                            SensorMetric.FaultStatus => r with { Value = active ? 0x24 : 0 },
+                            SensorMetric.FaultLog => r with { Value = active ? 0 : 0x24 },
+                            _ => r
+                        })
+                    ]
+                };
                 var wireViewInfo = new WarningIncidentWindow("WireView Pro II", report.Title, report, shell.Preferences.Fahrenheit);
                 wireViewInfo.Show();
                 try
@@ -372,6 +375,7 @@ internal static class AvaloniaDashboardTests
                 window.MouseDown(point, MouseButton.Left, RawInputModifiers.None);
                 CheckButton(surface, ink);
                 window.MouseUp(default, MouseButton.Left, RawInputModifiers.None);
+                continue;
 
                 void CheckButton(Color background, Color foreground)
                 {
@@ -1619,6 +1623,310 @@ internal static class AvaloniaDashboardTests
         }
     }
 
+    public static void MatchesSingleGpuToActiveOutput(string? screenshots)
+    {
+        using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(_ => "{}")) { BaseAddress = address });
+        var session = shell.Simulation;
+        var psu = session.Plugins.Single(item => item.Id == "msi-psu");
+        var gpu = session.Plugins.Single(item => item.Id == "generic-nvidia");
+        psu.ModeIndex = gpu.ModeIndex = (int)RTXLens.Debugging.Models.DebugSourceMode.Simulated;
+        foreach (var pin in psu.Metrics.Where(item => item.Definition.Component == SensorComponent.PsuPin))
+        {
+            pin.ModeIndex = (int)RTXLens.Debugging.Models.DebugMetricMode.Fixed;
+            pin.Value = pin.Definition.ConnectorId == "2" ? 1 : 0;
+        }
+
+        session.Enabled = true;
+        shell.RefreshPresentation(force: true);
+        var view = new HardwareAssociationsView(shell);
+        var owner = new Window { Width = 1140, Height = 750, Content = view };
+        owner.Show();
+        try
+        {
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal(null, shell.Dashboard.FindMsiGpu!(psu.DeviceId, "1"));
+            TestAssert.Equal(gpu.DeviceId, shell.Dashboard.FindMsiGpu(psu.DeviceId, "2"));
+            TestAssert.Equal(0, shell.Associations!.Settings.Links.Length);
+            TestAssert.Equal(0, owner.OwnedWindows.Count);
+            AvaloniaControlsTests.Capture(owner, screenshots, "automatic-connection.png");
+
+            view.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Verify connections").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => owner.OwnedWindows.Count > 0);
+            var wizard = owner.OwnedWindows.OfType<IdentificationWindow>().Single();
+            var selected = wizard.GetVisualDescendants().OfType<CheckBox>().Single(check => check.IsChecked == true);
+            TestAssert.True(selected.Content?.ToString()?.EndsWith("Connector 2") == true, "Only the active connector should be preselected.");
+            AvaloniaControlsTests.Capture(wizard, screenshots, "connection-setup.png");
+            wizard.Close();
+            AvaloniaControlsTests.PumpUntil(() => owner.OwnedWindows.Count == 0);
+
+            var output = view.GetVisualDescendants().OfType<ComboBox>()
+                .Single(input => AutomationProperties.GetName(input)?.EndsWith("Connector 2 GPU") == true);
+            AvaloniaControlsTests.PumpUntil(() => output.IsEffectivelyEnabled);
+            output.SelectedIndex = 2;
+            var save = view.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Save associations");
+            AvaloniaControlsTests.PumpUntil(() => save.IsEffectivelyEnabled);
+            save.Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => shell.Associations?.Settings.Links.Length == 1);
+            var saved = shell.Associations!.Settings.Links.Single();
+            owner.UpdateLayout();
+
+            Button? Verify() => view.GetVisualDescendants().OfType<Button>()
+                .SingleOrDefault(button => AutomationProperties.GetName(button) == "Verify connections");
+            AvaloniaControlsTests.PumpUntil(() => Verify()?.IsEffectivelyEnabled == true);
+            Verify()!.Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => owner.OwnedWindows.Count > 0);
+            wizard = owner.OwnedWindows.OfType<IdentificationWindow>().Single();
+            selected = wizard.GetVisualDescendants().OfType<CheckBox>().Single(check => check.IsChecked == true);
+            TestAssert.True(selected.Content?.ToString()?.EndsWith("Connector 2") == true, "Verification should preselect the saved output.");
+
+            // This simulated PSU has no probe signal. The review should preserve its existing assignment.
+            wizard.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Start check").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => wizard.GetVisualDescendants().OfType<TextBlock>()
+                .Any(block => block.Text?.Contains("Still assigned to GPU 1") == true));
+            TestAssert.Equal(saved, shell.Associations!.Settings.Links.Single());
+            TestAssert.True(wizard.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == "Connection not verified"),
+                "Insufficient samples must be clearly distinguished from a verified assignment.");
+            AvaloniaControlsTests.Capture(wizard, screenshots, "inconclusive-verification.png");
+            wizard.Close();
+        }
+        finally
+        {
+            owner.Close();
+        }
+    }
+
+    public static void VerifiesSingleGpuConnection(string? screenshots)
+    {
+        using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(_ => "{}")) { BaseAddress = address });
+        shell.Simulation.Enabled = true;
+        var workstation = shell.Simulation.Workstation;
+        workstation.Enabled = true;
+        workstation.IdentificationPsu = true;
+        foreach (var card in workstation.Cards.Where(card => card.Slot != 1).ToArray())
+        {
+            workstation.Remove(card);
+        }
+
+        var view = new HardwareAssociationsView(shell);
+        var owner = new Window { Width = 1140, Height = 750, Content = view };
+        owner.Show();
+        try
+        {
+            Button Action(string name) => view.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == name);
+            var output = view.GetVisualDescendants().OfType<ComboBox>()
+                .Single(input => AutomationProperties.GetName(input)?.EndsWith("Connector 1 GPU") == true);
+            output.SelectedIndex = 2;
+            AvaloniaControlsTests.PumpUntil(() => Action("Save associations").IsEffectivelyEnabled);
+            Action("Save associations").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => shell.Associations?.Settings.Links.Length == 1 &&
+                view.GetVisualDescendants().OfType<Button>().Any(button => AutomationProperties.GetName(button) == "Verify connections" && button.IsEffectivelyEnabled));
+            var saved = shell.Associations!.Settings.Links.Single();
+            Action("Verify connections").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => owner.OwnedWindows.Count > 0);
+            var wizard = owner.OwnedWindows.OfType<IdentificationWindow>().Single();
+            Button Find(string name) => wizard.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == name);
+            wizard.UpdateLayout();
+            var size = wizard.ClientSize;
+            var details = Find("Test details");
+            var point = details.TranslatePoint(new Point(details.Bounds.Width / 2, details.Bounds.Height / 2), wizard)!.Value;
+            for (var click = 0; click < 4; click++)
+            {
+                wizard.MouseDown(point, MouseButton.Left, RawInputModifiers.None);
+                wizard.MouseUp(point, MouseButton.Left, RawInputModifiers.None);
+                Dispatcher.UIThread.RunJobs();
+                wizard.UpdateLayout();
+                TestAssert.Equal(size, wizard.ClientSize);
+                var popup = wizard.OwnedWindows.OfType<Window>().Single();
+                TestAssert.Equal("Test details", popup.Title);
+                TestAssert.True(wizard.IsEffectivelyEnabled, "Opening details must leave the stop button available.");
+                popup.Close();
+                AvaloniaControlsTests.PumpUntil(() => wizard.OwnedWindows.Count == 0);
+            }
+
+            AvaloniaControlsTests.Capture(wizard, screenshots, "connection-psu-setup.png");
+            Find("Start check").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => wizard.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == "100 W target"));
+            wizard.UpdateLayout();
+            TestAssert.Equal(size, wizard.ClientSize);
+            AvaloniaControlsTests.Capture(wizard, screenshots, "connection-psu-running.png");
+            AvaloniaControlsTests.PumpUntil(() => Find("Start check").Command!.CanExecute(null));
+            TestAssert.True(wizard.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == "Connection verified"),
+                "A matching connector should retain the existing assignment.");
+            TestAssert.True(!Find("Use selected matches").IsVisible, "A verified assignment needs no edits.");
+            AvaloniaControlsTests.Capture(wizard, screenshots, "connection-verified.png");
+            AvaloniaControlsTests.InvokeButton(Find("Test details"));
+            wizard.UpdateLayout();
+            TestAssert.Equal(size, wizard.ClientSize);
+            var info = wizard.OwnedWindows.OfType<Window>().Single();
+            TestAssert.True(!info.CanResize && !info.CanMaximize && info.SizeToContent == SizeToContent.Manual,
+                "Test details should have a fixed size.");
+            TestAssert.True(!info.GetVisualDescendants().OfType<Button>().Any(button =>
+                AutomationProperties.GetName(button) == "Maximize" && button.IsEffectivelyVisible), "Test details should hide Maximize.");
+            AvaloniaControlsTests.Capture(info, screenshots, "connection-details.png");
+            info.Close();
+
+            AvaloniaControlsTests.InvokeButton(Find("Check again"));
+            wizard.GetVisualDescendants().OfType<CheckBox>().Single(check => check.Content as string == "Connector 2").IsChecked = true;
+            Find("Start check").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => Find("Start check").Command!.CanExecute(null));
+            AvaloniaControlsTests.PumpUntil(() => wizard.ClientSize.Height > size.Height);
+            wizard.UpdateLayout();
+            TestAssert.Equal(size.Width, wizard.ClientSize.Width);
+            var results = wizard.GetVisualDescendants().OfType<ScrollViewer>().First();
+            TestAssert.True(results.Extent.Height <= results.Viewport.Height + 1, "Both connector results and the map should fit above the footer.");
+            AvaloniaControlsTests.Capture(wizard, screenshots, "connection-mixed.png");
+
+            wizard.Width = wizard.MinWidth;
+            wizard.RequestedThemeVariant = ThemeVariant.Light;
+            AvaloniaControlsTests.PumpUntil(() => wizard.ClientSize.Width == wizard.MinWidth);
+            wizard.UpdateLayout();
+            var compact = wizard.ClientSize;
+            AvaloniaControlsTests.Capture(wizard, screenshots, "connection-compact.png");
+            AvaloniaControlsTests.InvokeButton(Find("Check again"));
+            TestAssert.True(Find("Start check").IsVisible, "Retry should restore setup.");
+            AvaloniaControlsTests.Capture(wizard, screenshots, "connection-light-setup.png");
+            var observe = wizard.GetVisualDescendants().OfType<RadioButton>().Single(item => AutomationProperties.GetName(item) == "Observe activity");
+            observe.IsChecked = true;
+            Find("Start check").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => Find("Stop test").IsVisible);
+            wizard.UpdateLayout();
+            TestAssert.Equal(compact, wizard.ClientSize);
+            TestAssert.True(wizard.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "Observing activity"),
+                "Retry should respect the selected method.");
+            AvaloniaControlsTests.InvokeButton(Find("Stop test"));
+            AvaloniaControlsTests.PumpUntil(() => owner.OwnedWindows.Count == 0);
+            TestAssert.Equal(saved, shell.Associations!.Settings.Links.Single());
+        }
+        finally
+        {
+            owner.Close();
+        }
+    }
+
+    public static void DistinguishesConnectionOutcomes(string? screenshots)
+    {
+        using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(_ => "{}")) { BaseAddress = address });
+        var session = shell.Simulation;
+        session.Plugins.Single(item => item.Id == "msi-psu").ModeIndex = (int)RTXLens.Debugging.Models.DebugSourceMode.Simulated;
+        session.Enabled = true;
+        var workstation = session.Workstation;
+        workstation.Enabled = true;
+        workstation.IdentificationPsu = true;
+        workstation.Cards[0].WireView.Editor.Enabled = true;
+        workstation.Cards[1].WireView.Editor.Enabled = true;
+        shell.RefreshPresentation(force: true);
+        var owner = new Window { Width = 1140, Height = 750, Content = new HardwareAssociationsView(shell) };
+        owner.Show();
+        try
+        {
+            AvaloniaControlsTests.PumpUntil(() => shell.Associations is not null);
+            var overview = shell.Associations!;
+            var devices = overview.Inventory.Devices;
+            var meters = devices.Where(device => device.PluginId == "wireview-pro2").ToArray();
+            var identification = IdentifyDisplayWindow.OpenAsync(owner, shell, meters);
+            var prompt = owner.OwnedWindows.OfType<Window>().Single();
+            AvaloniaControlsTests.InvokeButton(prompt.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Identify"));
+            AvaloniaControlsTests.PumpUntil(() => owner.OwnedWindows.OfType<IdentifyDisplayWindow>().Any());
+            var display = owner.OwnedWindows.OfType<IdentifyDisplayWindow>().Single();
+            display.UpdateLayout();
+            TestAssert.Equal(SizeToContent.Manual, display.SizeToContent);
+            TestAssert.True(!display.CanMaximize && !display.GetVisualDescendants().OfType<Button>().Any(button =>
+                AutomationProperties.GetName(button) == "Maximize" && button.IsEffectivelyVisible), "Identify WireView should hide Maximize.");
+            var swatches = display.GetVisualDescendants().OfType<Border>().Where(border =>
+                AutomationProperties.GetName(border) is "Green" or "Purple").ToArray();
+            TestAssert.Equal(2, swatches.Length);
+            TestAssert.Equal(Color.Parse("#007338"), ((ISolidColorBrush)swatches[0].Background!).Color);
+            TestAssert.Equal(Color.Parse("#8224BC"), ((ISolidColorBrush)swatches[1].Background!).Color);
+            TestAssert.True(!display.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text is "Green" or "Purple"),
+                "Show the WireView colors directly in the countdown.");
+            var countdown = display.GetVisualDescendants().OfType<TextBlock>().First(block => block.Text == "15 s");
+            var width = display.ClientSize.Width;
+            using (var expiry = new CancellationTokenSource(TimeSpan.FromSeconds(2)))
+            {
+                Dispatcher.UIThread.MainLoop(expiry.Token);
+            }
+
+            TestAssert.True(countdown.Text != "15 s", "The display countdown should advance.");
+            display.UpdateLayout();
+            TestAssert.Equal(width, display.ClientSize.Width);
+            AvaloniaControlsTests.Capture(display, screenshots, "identify-wireview.png");
+            display.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Restore now").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => identification.IsCompletedSuccessfully);
+
+            var psu = devices.Single(device => device.DeviceId == "debug-psu");
+            var second = devices.Single(device => device.PluginId == "msi-psu" && device != psu);
+            var labels = new Dictionary<MonitorSource, string>();
+            var links = new Dictionary<MonitorSource, HardwareLink>();
+
+            void Add(HardwareDevice device, string? connector, int slot)
+            {
+                var source = new MonitorSource(device.PluginId, device.HardwareId!, connector);
+                labels.Add(source, connector is null ? $"{device.Name} · {device.DeviceId.ToUpperInvariant()}" : $"{device.Name} · Connector {connector}");
+                links.Add(source, new(source, workstation.Cards[slot - 1].HardwareId, "Manual", default));
+            }
+
+            void Check(string title, string file)
+            {
+                var wizard = new IdentificationWindow(shell, overview, labels, links);
+                wizard.Show(owner);
+                var run = wizard.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Start check");
+                run.Command!.Execute(null);
+                AvaloniaControlsTests.PumpUntil(() => run.Command!.CanExecute(null));
+                wizard.UpdateLayout();
+                TestAssert.True(wizard.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == title),
+                    $"Expected {title}. " + string.Join(" / ", wizard.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text)));
+                if (title == "1 of 5 connections not verified")
+                {
+                    var choices = wizard.GetVisualDescendants().OfType<ComboBox>();
+                    TestAssert.Equal("MSI PSU · Connector 1", choices.Single(item => AutomationProperties.GetName(item) == "Monitor shown").SelectedItem);
+                    TestAssert.Equal(2, choices.Single(item => AutomationProperties.GetName(item) == "GPU shown").SelectedIndex);
+
+                    AvaloniaControlsTests.InvokeButton(wizard.GetVisualDescendants().OfType<Button>().Single(button =>
+                        AutomationProperties.GetName(button) == "Test details"));
+                    var details = wizard.OwnedWindows.OfType<Window>().Single();
+                    details.UpdateLayout();
+                    var scroll = details.GetVisualDescendants().OfType<ScrollViewer>().Single();
+                    TestAssert.True(details.GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                        label.Text?.StartsWith("GPU 3 · Median power") == true), "The third GPU should have a power summary.");
+                    TestAssert.True(scroll.Extent.Height <= scroll.Viewport.Height, "Three GPU summaries should fit without scrolling.");
+                    AvaloniaControlsTests.Capture(details, screenshots, "connection-details-multi.png");
+                    details.Close();
+                }
+
+                if (title == "Verification interrupted")
+                {
+                    TestAssert.True(wizard.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text?.Contains("GPU 3 · Bus 83 · Missing") == true),
+                        "The missing GPU should be identified in the previous assignments.");
+                    TestAssert.True(wizard.GetVisualDescendants().OfType<Button>().Any(button =>
+                        AutomationProperties.GetName(button) == "Refresh devices" && button.IsEffectivelyVisible), "Inventory changes require a refresh.");
+                }
+
+                AvaloniaControlsTests.Capture(wizard, screenshots, file);
+                wizard.Close();
+            }
+
+            Add(psu, "1", 2);
+            Check("Assignment mismatch", "connection-mismatch.png");
+            links.Clear();
+            Check("Suggested connection", "connection-suggested.png");
+            labels.Clear();
+            Add(meters[0], null, 1);
+            Add(meters[1], null, 2);
+            Add(psu, "1", 1);
+            Add(psu, "2", 2);
+            Check("All 4 connections verified", "multi-verified.png");
+            Add(second, "1", 3);
+            Check("1 of 5 connections not verified", "multi-unverified.png");
+            workstation.Remove(workstation.Cards.Last());
+            Check("Verification interrupted", "connection-incomplete.png");
+            TestAssert.Equal(0, shell.Associations!.Settings.Links.Length);
+        }
+        finally
+        {
+            owner.Close();
+        }
+    }
+
     public static void AssignsVirtualWireViews(string? screenshots)
     {
         using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(_ => "{}")) { BaseAddress = address });
@@ -1641,12 +1949,19 @@ internal static class AvaloniaDashboardTests
             AvaloniaControlsTests.PumpUntil(() => owner.OwnedWindows.Count > 0);
             var wizard = owner.OwnedWindows.OfType<IdentificationWindow>().Single();
             Button Find(string name) => wizard.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == name);
-            Find("Identify automatically").Command!.Execute(null);
-            AvaloniaControlsTests.PumpUntil(() => Find("Identify automatically").Command!.CanExecute(null));
+            Find("Start check").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => wizard.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == "100 W target"));
+            AvaloniaControlsTests.Capture(wizard, screenshots, "connection-running.png");
+            AvaloniaControlsTests.PumpUntil(() => Find("Start check").Command!.CanExecute(null));
             wizard.UpdateLayout();
             TestAssert.True(Find("Use selected matches").IsVisible, string.Join(" / ", wizard.GetVisualDescendants().OfType<TextBlock>().Select(block => block.Text)));
             var results = wizard.GetVisualDescendants().OfType<CheckBox>().Where(check => check.Content?.ToString()?.Contains('→') == true).ToArray();
             TestAssert.Equal(2, results.Length);
+            var inspect = wizard.GetVisualDescendants().OfType<Button>()
+                .Where(button => AutomationProperties.GetName(button)?.StartsWith("Show readings for WireView") == true).ToArray();
+            AvaloniaControlsTests.InvokeButton(inspect[1]);
+            TestAssert.True(wizard.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text?.StartsWith("GPU 2 · Bus") == true),
+                "Selecting a WireView should display its matched GPU.");
             TestAssert.True(results.All(check => check.IsChecked == false), "Suggestions require confirmation.");
             foreach (var result in results)
             {
@@ -1667,6 +1982,45 @@ internal static class AvaloniaDashboardTests
             AvaloniaControlsTests.PumpUntil(() => view.GetVisualDescendants().OfType<ComboBox>().Count() == 4);
             var linked = shell.Associations!.Resolve("wireview-pro2", "debug-wireview-gpu-1");
             TestAssert.Equal(workstation.Cards.Single(item => item.Slot == 1).HardwareId, linked?.HardwareId);
+
+            var start = view.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Check connections");
+            AvaloniaControlsTests.PumpUntil(() => start.IsEffectivelyEnabled);
+            start.Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => owner.OwnedWindows.Count > 0);
+            wizard = owner.OwnedWindows.OfType<IdentificationWindow>().Single();
+            foreach (var source in wizard.GetVisualDescendants().OfType<CheckBox>())
+            {
+                source.IsChecked = true;
+            }
+
+            AvaloniaControlsTests.Capture(wizard, screenshots, "multi-setup.png");
+            Find("Start check").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => Find("Start check").Command!.CanExecute(null));
+            TestAssert.True(wizard.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == "2 verified · 2 suggested"),
+                "The two saved WireViews should be verified while both PSU outputs await approval.");
+            AvaloniaControlsTests.InvokeButton(Find("Show readings for Virtual MSI PSU · Connector 2"));
+            AvaloniaControlsTests.Capture(wizard, screenshots, "multi-psu.png");
+            TestAssert.Equal(2, shell.Associations!.Settings.Links.Length);
+
+            AvaloniaControlsTests.InvokeButton(Find("Check again"));
+            Find("Start check").Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => wizard.GetVisualDescendants().OfType<TextBlock>().Any(block => block.Text == "100 W target"));
+            var removed = workstation.Cards.Single(item => item.Slot == 3);
+            workstation.Remove(removed);
+            AvaloniaControlsTests.PumpUntil(() => Find("Start check").Command!.CanExecute(null));
+            wizard.UpdateLayout();
+            TestAssert.True(Find("Refresh devices").IsEffectivelyVisible && !Find("Use selected matches").IsVisible,
+                "An interrupted check cannot offer to apply partial results.");
+            var gpu = wizard.GetVisualDescendants().OfType<ComboBox>().Single(input => AutomationProperties.GetName(input) == "GPU shown");
+            TestAssert.Equal(0, gpu.SelectedIndex);
+            AvaloniaControlsTests.Capture(wizard, screenshots, "connection-interrupted-readings.png");
+            var sourcePicker = wizard.GetVisualDescendants().OfType<ComboBox>().Single(input => AutomationProperties.GetName(input) == "Monitor shown");
+            sourcePicker.SelectedIndex = 1;
+            TestAssert.Equal(2, gpu.SelectedIndex);
+            AvaloniaControlsTests.InvokeButton(Find("Refresh devices"));
+            AvaloniaControlsTests.PumpUntil(() => owner.OwnedWindows.Count == 0 &&
+                shell.Associations!.Inventory.Devices.All(device => device.HardwareId != removed.HardwareId));
+            TestAssert.Equal(2, shell.Associations!.Settings.Links.Length);
         }
         finally
         {

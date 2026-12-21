@@ -171,6 +171,7 @@ internal static class DebugSessionTests
         TestAssert.False(snapshot.PinWarningLimits!.Any(item => item.PluginId == wire && item.DeviceId == standalone.DeviceId), "A detached meter's profile must not transfer to the standalone meter.");
         session.ResetAll();
         TestAssert.False(workstation.Cards.Any(card => card.WireView.Editor.Enabled), "Reset clears meter attachments.");
+        return;
 
         double? Read(DebugPluginViewModel meter, SensorMetric metric, int? pin = null) =>
             snapshot.AllSensors().Single(item => item.Identity.PluginId == wire && item.Identity.DeviceId == meter.DeviceId

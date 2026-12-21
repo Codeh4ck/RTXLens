@@ -44,8 +44,7 @@ internal sealed class HardwarePage : UserControl
                     ItemsSource = panel.Faults,
                     ItemTemplate = new FuncDataTemplate<MetricViewModel>((fault, _) => new Border
                     {
-                        Padding = new Thickness(0, 0, 0, 8),
-                        Child = Readout(fault)
+                        Padding = new Thickness(0, 0, 0, 8), Child = Readout(fault)
                     })
                 });
             }
@@ -164,7 +163,7 @@ internal sealed class HardwarePage : UserControl
 
                 string Describe(string? connector)
                 {
-                    var gpu = overview.Resolve(panel.Id, address, connector);
+                    var gpu = shell.AssociatedGpu(panel.Id, address, connector);
 
                     if (gpu is null)
                     {

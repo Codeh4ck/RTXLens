@@ -160,7 +160,7 @@ internal sealed class AfterburnerSettingsWindow : LensWindow
         {
             if (args.NewSize.Height > args.PreviousSize.Height)
             {
-                Dispatcher.UIThread.Post(FitConnectorControls, DispatcherPriority.Loaded);
+                FitHeightAfterLayout(_contentScroll);
             }
         };
 
@@ -199,34 +199,6 @@ internal sealed class AfterburnerSettingsWindow : LensWindow
         Closing += OnClosing;
         _statusTimer.Tick += (_, _) => RefreshProcessState();
         UpdateAvailability();
-    }
-
-    private void FitConnectorControls()
-    {
-        var overflow = _contentScroll.Extent.Height - _contentScroll.Viewport.Height;
-        if (!IsVisible || WindowState != WindowState.Normal || _contentScroll.Viewport.Height <= 0 || overflow <= 1)
-        {
-            return;
-        }
-
-        var height = Math.Min(MaxHeight, ClientSize.Height + Math.Ceiling(overflow));
-        if (Screens.ScreenFromWindow(this) is { } screen)
-        {
-            var area = screen.WorkingArea;
-            height = Math.Min(height, area.Height / screen.Scaling);
-            if (height <= ClientSize.Height)
-            {
-                return;
-            }
-
-            var bottommostY = area.Bottom - (int)Math.Ceiling(height * screen.Scaling);
-            if (Position.Y > bottommostY)
-            {
-                Position = new PixelPoint(Position.X, Math.Max(area.Y, bottommostY));
-            }
-        }
-
-        Height = height;
     }
 
     internal static AfterburnerInstallation[] FindInstallations()

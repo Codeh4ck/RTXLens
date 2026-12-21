@@ -77,6 +77,8 @@ internal static class AvaloniaChartsTests
             window.Close();
         }
 
+        return;
+
         string[] Sources() => [.. window.GetVisualDescendants().OfType<CheckBox>().Select(input => input.Content)
             .OfType<string>().Where(label => label.StartsWith("ROG Astral", StringComparison.Ordinal))];
     }
@@ -162,6 +164,8 @@ internal static class AvaloniaChartsTests
         {
             window.Close();
         }
+
+        return;
 
         RTXLens.App.Controls.SectionPanel FrameTimeSection() => window.GetVisualDescendants()
             .OfType<RTXLens.App.Controls.SectionPanel>().Single(section => Equals(section.Header, "Frame time"));
@@ -404,6 +408,8 @@ internal static class AvaloniaChartsTests
             owner.Close();
             application.RequestedThemeVariant = previousTheme;
         }
+
+        return;
 
         static void Complete(Task task)
         {

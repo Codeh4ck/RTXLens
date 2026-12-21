@@ -10,6 +10,19 @@ public static class DisplayCue
         ("Orange", 0xFFAF4800), ("Pink", 0xFFBA0066), ("Red", 0xFFBC1515)
     ];
 
+    public static uint? GetColor(string cue)
+    {
+        foreach (var (name, color) in Palette)
+        {
+            if (name == cue)
+            {
+                return color;
+            }
+        }
+
+        return null;
+    }
+
     public static (DeviceDisplayConfig Display, string Cue) Create(DeviceDisplayConfig display, DisplayRequest request)
     {
         if (request.Rotate || display.BackgroundColor is null || display.BackgroundBitmapId is not (1 or 2 or 255) || display.Inversion is > 1)

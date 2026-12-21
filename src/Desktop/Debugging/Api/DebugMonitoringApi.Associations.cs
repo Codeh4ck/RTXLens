@@ -65,7 +65,7 @@ public sealed partial class DebugMonitoringApi
         return Task.FromResult(new AssociationOverview(inventory, _associations, [.. _displays.Values.Select(item => item.Status)]));
     }
 
-    public SensorSnapshot ProbeSnapshot(HardwareInventory inventory, string address, int second, int level, DateTimeOffset observed)
+    public SensorSnapshot ProbeSnapshot(HardwareInventory inventory, string address, int second, int watts, DateTimeOffset observed)
     {
         var workstation = session.Workstation;
         var readings = new List<SensorReading>();
@@ -76,10 +76,8 @@ public sealed partial class DebugMonitoringApi
             {
                 case NvidiaIdentity.Id:
                     {
-                        var load = device.DeviceId == address ? level : 0;
-
-                        readings.Add(new(new(NvidiaIdentity.Id, device.DeviceId, SensorComponent.GpuCore, SensorMetric.Utilization),
-                            SensorUnit.Percent, 4 + (load * 25), observed));
+                        readings.Add(new(new(NvidiaIdentity.Id, device.DeviceId, SensorComponent.GpuBoard, SensorMetric.Power),
+                            SensorUnit.Watts, device.DeviceId == address ? watts : 30, observed));
 
                         break;
                     }
@@ -105,10 +103,12 @@ public sealed partial class DebugMonitoringApi
                     }
             }
 
+            continue;
+
             void AddCurrent(SensorComponent component, string? connector, string? gpuId)
             {
-                var load = gpuId == address ? level : 0;
-                var amps = gpuId is null ? 0 : 1.8 + (load * (connector is null ? 4.7 : 3.9)) + (Math.Sin(second) * 0.1);
+                var load = gpuId == address ? watts - 30 : 0;
+                var amps = gpuId is null ? 0 : 1.8 + load * (connector is null ? 0.08 : 0.07) + Math.Sin(second) * 0.1;
 
                 readings.Add(new(new(device.PluginId, device.DeviceId, component, SensorMetric.Current, ConnectorId: connector),
                     SensorUnit.Amperes, amps, observed));

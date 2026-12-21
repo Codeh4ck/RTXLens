@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
+using JetBrains.Annotations;
 using RTXLens.Plugins.GenericNvidia.Contracts.Devices;
 using Vortice;
 using Vortice.D3DCompiler;
@@ -38,11 +40,11 @@ internal sealed class IdentificationProbe : IDisposable
         }
     }
 
-    public async Task PulseAsync(int level, CancellationToken token)
+    public async Task PulseAsync(int dutyPercent, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
 
-        await _process.StandardInput.WriteLineAsync(level.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        await _process.StandardInput.WriteLineAsync(dutyPercent.ToString(CultureInfo.InvariantCulture));
 
         if (await _process.StandardOutput.ReadLineAsync(token).AsTask().WaitAsync(TimeSpan.FromSeconds(1), token) != "Done")
         {
@@ -65,6 +67,7 @@ internal sealed class IdentificationProbe : IDisposable
 
     public static async Task RunAsync(string address)
     {
+        var highResolution = false;
         try
         {
             if (!Console.IsInputRedirected || !Console.IsOutputRedirected)
@@ -72,7 +75,7 @@ internal sealed class IdentificationProbe : IDisposable
                 return;
             }
 
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(36));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(IdentificationLoad.MaximumSeconds + 10));
             using var adapter = FindAdapter(address);
 
             D3D11.D3D11CreateDevice(adapter, DriverType.Unknown, DeviceCreationFlags.None, [FeatureLevel.Level_11_0], out var device, out ID3D11DeviceContext context).CheckError();
@@ -85,17 +88,21 @@ internal sealed class IdentificationProbe : IDisposable
                 [numthreads(8, 8, 1)]
                 void main(uint3 id : SV_DispatchThreadID)
                 {
-                    float v = id.x * 0.0007 + id.y * 0.0003;
+                    float seed = id.x * 0.0007 + id.y * 0.0003;
+                    float4 v = seed + float4(0.0, 0.17, 0.31, 0.53);
                     [loop] for (int i = 0; i < 512; ++i) v = frac(v * 1.71 + 0.213);
-                    result[id.xy] = v;
+                    result[id.xy] = dot(v, float4(0.1, 0.2, 0.3, 0.4));
                 }
                 """, "main", "Identify", "cs_5_0");
+
+
+            const int groups = 32;
 
             using var shader = gpu.CreateComputeShader(code.Span);
             using var texture = gpu.CreateTexture2D(new Texture2DDescription
             {
-                Width = 512,
-                Height = 512,
+                Width = groups * 8,
+                Height = groups * 8,
                 Format = Format.R32_Float,
                 ArraySize = 1,
                 MipLevels = 1,
@@ -109,6 +116,7 @@ internal sealed class IdentificationProbe : IDisposable
             commands.CSSetShader(shader);
             commands.CSSetUnorderedAccessView(0, view);
 
+            highResolution = OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) && timeBeginPeriod(1) == 0;
             Console.WriteLine("Ready");
 
             using var input = new StreamReader(Console.OpenStandardInput());
@@ -116,42 +124,96 @@ internal sealed class IdentificationProbe : IDisposable
             while (!timeout.IsCancellationRequested)
             {
                 var response = await input.ReadLineAsync(timeout.Token).AsTask().WaitAsync(TimeSpan.FromSeconds(2), timeout.Token);
-                if (response is not ("0" or "1" or "2" or "3"))
+                if (!int.TryParse(response, NumberStyles.None, CultureInfo.InvariantCulture, out var dutyPercent)
+                    || dutyPercent is < 0 or > IdentificationLoad.MaximumDutyPercent)
                 {
                     break;
                 }
 
-                var level = response[0] - '0';
                 var batch = Stopwatch.StartNew();
 
-                while (batch.ElapsedMilliseconds < 200 && !timeout.IsCancellationRequested)
+                RunBatch(dutyPercent, () => batch.Elapsed.TotalMilliseconds, Dispatch, Thread.Sleep, timeout.Token);
+                Console.WriteLine("Done");
+            }
+
+            void Dispatch(int count)
+            {
+                for (var i = 0; i < count; i++)
                 {
-                    if (level != 0)
-                    {
-                        for (var i = 0; i < level * 4; i++)
-                        {
-                            commands.Dispatch(64, 64, 1);
-                        }
-
-                        commands.End(completed);
-                        commands.Flush();
-
-                        while (!commands.IsDataAvailable(completed))
-                        {
-                            timeout.Token.ThrowIfCancellationRequested();
-                            Thread.Sleep(1);
-                        }
-                    }
-
-                    Thread.Sleep(5);
+                    commands.Dispatch(groups, groups, 1);
                 }
 
-                Console.WriteLine("Done");
+                commands.End(completed);
+                commands.Flush();
+
+                while (!commands.IsDataAvailable(completed))
+                {
+                    timeout.Token.ThrowIfCancellationRequested();
+                    Thread.Yield();
+                }
             }
         }
         catch (Exception)
         {
             Environment.ExitCode = 1;
+        }
+        finally
+        {
+            if (highResolution)
+            {
+                timeEndPeriod(1);
+            }
+        }
+    }
+
+    internal static void RunBatch(int dutyPercent, Func<double> elapsedMs, [InstantHandle] Action<int> dispatch, Action<int> sleep, CancellationToken token)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(dutyPercent);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(dutyPercent, IdentificationLoad.MaximumDutyPercent);
+
+        const int sliceMs = 10;
+
+        var budget = sliceMs * dutyPercent / 100d;
+        var overrun = 0d;
+        var count = 1;
+
+        for (var end = sliceMs; end <= 100; end += sliceMs)
+        {
+            token.ThrowIfCancellationRequested();
+
+            var now = elapsedMs();
+            if (now >= end)
+            {
+                continue;
+            }
+
+            var until = Math.Min(end, now + budget - overrun);
+            while (now < until)
+            {
+                token.ThrowIfCancellationRequested();
+                dispatch(count);
+
+                var completed = elapsedMs();
+                var duration = completed - now;
+                now = completed;
+
+                switch (duration)
+                {
+                    case < 0.2 when count < 2:
+                        count *= 2;
+                        break;
+                    case > 0.5 when count > 1:
+                        count /= 2;
+                        break;
+                }
+            }
+
+            // Deduct the last dispatch's excess time from the next slice.
+            overrun = Math.Max(0, now - until);
+            if (now < end)
+            {
+                sleep((int)Math.Ceiling(end - now));
+            }
         }
     }
 
@@ -230,6 +292,12 @@ internal sealed class IdentificationProbe : IDisposable
             D3DKMTCloseAdapter(ref open.Handle);
         }
     }
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeBeginPeriod(uint period);
+
+    [DllImport("winmm.dll")]
+    private static extern uint timeEndPeriod(uint period);
 
     [DllImport("gdi32.dll")]
     private static extern int D3DKMTOpenAdapterFromLuid(ref OpenAdapter adapter);

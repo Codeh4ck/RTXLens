@@ -325,7 +325,7 @@ internal sealed class WarningPowerService(RuntimeConfigurationFile configuration
         var range = control.Read();
         if (lease is not null && lease.IsUnrelatedSetting(range.Requested))
         {
-            _overridden[gpu] = active.Select(d => d.Id).ToHashSet();
+            _overridden[gpu] = [.. active.Select(d => d.Id)];
             Remove(gpu);
             SetMobileResult(active, new("failed", Message: "Another application changed the GPU power limit."));
             Log("external", $"Configured limit changed to {Watts(range.Requested)}. Released the saved {Watts(lease.Original)} restore target.", gpu);

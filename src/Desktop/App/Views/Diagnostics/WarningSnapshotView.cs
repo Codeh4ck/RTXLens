@@ -30,24 +30,32 @@ internal sealed class WarningSnapshotView : StackPanel
             Children.Add(Caption($"Readings captured {captured.LocalDateTime:G}"));
         }
 
-        var pins = incident.Readings.Where(r => r.Identity.Component is SensorComponent.GpuPin or SensorComponent.PsuPin)
-            .GroupBy(r => (r.Identity.Component, r.Identity.ConnectorId)).ToArray();
+        var pins = incident.Readings
+            .Where(r => r.Identity.Component is SensorComponent.GpuPin or SensorComponent.PsuPin)
+            .GroupBy(r => (r.Identity.Component, r.Identity.ConnectorId))
+            .ToArray();
+
         foreach (var group in pins)
         {
             var (component, connector) = group.Key;
             var label = component == SensorComponent.GpuPin ? "GPU pins" : "PSU pins";
+
             if (connector is not null)
             {
                 label += $" · Connector {connector}";
             }
 
-            var connectorReadings = incident.Readings.Where(r => r.Identity.Component ==
-                                                                 (component == SensorComponent.GpuPin ? SensorComponent.GpuConnector : SensorComponent.PsuConnector)
-                                                                 && r.Identity.ConnectorId == connector);
+            var connectorReadings = incident.Readings
+                .Where(r =>
+                    r.Identity.Component == (component == SensorComponent.GpuPin ? SensorComponent.GpuConnector : SensorComponent.PsuConnector)
+                    && r.Identity.ConnectorId == connector)
+                .ToArray();
+
             var matchesIncident = pins.Length == 1 || (incident.Connector is { } target && connector == target.ToString(CultureInfo.InvariantCulture));
             var checks = matchesIncident ? incident.Thresholds : [];
             var trigger = matchesIncident ? warning : null;
             var content = new StackPanel { Spacing = 10 };
+
             if (WarningThresholdView.CreateImbalance(connectorReadings, checks, trigger) is { } imbalance)
             {
                 content.Children.Add(imbalance);
@@ -75,8 +83,11 @@ internal sealed class WarningSnapshotView : StackPanel
             return;
         }
 
-        var deviceReadings = incident.Readings.Where(r => r.Identity.Component is not (SensorComponent.GpuPin or SensorComponent.PsuPin)
-            && !r.Identity.IsGpuStatus() && !r.Identity.IsGpuDiagnostic());
+        var deviceReadings = incident.Readings
+            .Where(r => r.Identity.Component is not (SensorComponent.GpuPin or SensorComponent.PsuPin) && !r.Identity.IsGpuStatus() &&
+                        !r.Identity.IsGpuDiagnostic())
+            .ToArray();
+
         var wireViewReadings = deviceReadings.Where(IsWireViewDeviceReading).ToArray();
         if (wireViewReadings.Length > 0)
         {
@@ -89,6 +100,7 @@ internal sealed class WarningSnapshotView : StackPanel
                 .OrderBy(r => r.Identity.Metric)
                 .Select(r => MetricCard(r.Identity, r, fahrenheit))
                 .ToArray();
+
             if (cards.Length > 0)
             {
                 Children.Add(DashboardSection(Heading(group.Key), GroupIcon(group.Key), Cards(cards)));
@@ -110,6 +122,7 @@ internal sealed class WarningSnapshotView : StackPanel
             ColumnDefinitions = new ColumnDefinitions("*,*,*"), RowDefinitions = new RowDefinitions("Auto,Auto"),
             ColumnSpacing = 12, RowSpacing = 12
         };
+
         Add(0, 0, SensorComponent.MonitorBoard, SensorMetric.Temperature, 1);
         Add(0, 1, SensorComponent.ExternalProbe, SensorMetric.Temperature, 1);
         Add(0, 2, SensorComponent.MonitorBoard, SensorMetric.FaultStatus);
@@ -124,8 +137,10 @@ internal sealed class WarningSnapshotView : StackPanel
             var identity = new SensorIdentity(WireViewIdentity.Id, readings[0].Identity.DeviceId, component, metric, channel);
             var reading = readings.FirstOrDefault(r => r.Identity == identity);
             var card = MetricCard(identity, reading, fahrenheit);
+
             Grid.SetRow(card, row);
             Grid.SetColumn(card, column);
+
             grid.Children.Add(card);
         }
     }
@@ -134,7 +149,9 @@ internal sealed class WarningSnapshotView : StackPanel
     {
         var gpus = incident.GpuReadings.Concat(incident.Readings)
             .Where(r => (r.Identity.IsGpuStatus() || r.Identity.IsGpuDiagnostic()) && Available(r).HasValue)
-            .GroupBy(r => r.Identity.DeviceId).OrderBy(group => group.Key, StringComparer.Ordinal).ToArray();
+            .GroupBy(r => r.Identity.DeviceId).OrderBy(group => group.Key, StringComparer.Ordinal)
+            .ToArray();
+
         if (gpus.Length == 0 && incident.Source is WireViewIdentity.Id or MsiIdentity.Id)
         {
             Children.Add(Section("GPU statistics", Caption("No GPU readings were saved for this incident.")));
@@ -147,9 +164,13 @@ internal sealed class WarningSnapshotView : StackPanel
                 Children.Add(Caption($"GPU · {group.Key}"));
             }
 
-            var readings = group.GroupBy(r => (r.Identity.Component, r.Identity.Metric, r.Identity.Channel))
+            var readings = group
+                .GroupBy(r => (r.Identity.Component, r.Identity.Metric, r.Identity.Channel))
                 .Select(metric => metric.OrderByDescending(r => r.Identity.PluginId == incident.Source)
-                    .ThenByDescending(r => r.ObservedAt).First()).ToArray();
+                    .ThenByDescending(r => r.ObservedAt)
+                    .First())
+                .ToArray();
+
             var gpu = new GpuStatusViewModel();
             gpu.ApplyCapturedReadings(readings, fahrenheit);
 
@@ -169,19 +190,19 @@ internal sealed class WarningSnapshotView : StackPanel
                 diagnostics.Add(GpuStatusPanel.CreatePcie(gpu.Diagnostics));
             }
 
-            if (diagnostics.Count == 1)
+            switch (diagnostics.Count)
             {
-                Children.Add(diagnostics[0]);
-            }
-            else if (diagnostics.Count == 2)
-            {
-                Children.Add(AdaptiveCards(width => width >= 680 ? 2 : 1, diagnostics.ToArray()));
+                case 1:
+                    Children.Add(diagnostics[0]);
+                    break;
+                case 2:
+                    Children.Add(AdaptiveCards(width => width >= 680 ? 2 : 1, [.. diagnostics]));
+                    break;
             }
         }
     }
 
-    private static Control PinCards(IEnumerable<SensorReading> readings, IEnumerable<SensorReading> connector,
-        PopupWarning? warning, WarningThreshold[] thresholds)
+    private static Control PinCards(IEnumerable<SensorReading> readings, IEnumerable<SensorReading> connector, PopupWarning? warning, WarningThreshold[] thresholds)
     {
         var rows = readings.GroupBy(r => r.Identity.Channel).OrderBy(g => g.Key).ToArray();
         var reportedPins = warning is null ? [] : warning.Readings.Select(r => PinNumber(r.Label)).OfType<int>().ToHashSet();
@@ -190,16 +211,23 @@ internal sealed class WarningSnapshotView : StackPanel
         var voltageChecks = thresholds.Where(check => check.Unit == SensorUnit.Volts).ToArray();
         var imbalanceFlag = Value(connector, SensorMetric.ImbalanceDetected);
         var detailedImbalance = warning?.Title.Equals("Current imbalance", StringComparison.OrdinalIgnoreCase) == true;
-        var imbalancePins = detailedImbalance && reportedPins.Count > 0 ? reportedPins
+
+        var imbalancePins = detailedImbalance && reportedPins.Count > 0
+            ? reportedPins
             : imbalanceCheck?.OffendingPins.Select(reading => reading.Pin).ToHashSet() ?? [];
+
         if ((imbalanceCheck?.OutsideLimit ?? imbalanceFlag > 0) && imbalancePins.Count == 0)
         {
-            var currents = rows.Select(row => (Pin: row.Key, Current: Value(row, SensorMetric.Current)))
-                .Where(p => p is { Pin: not null, Current: not null }).ToArray();
+            var currents = rows
+                .Select(row => (Pin: row.Key, Current: Value(row, SensorMetric.Current)))
+                .Where(p => p is { Pin: not null, Current: not null })
+                .ToArray();
+
             if (currents.Length >= 2)
             {
                 var low = currents.MinBy(p => p.Current);
                 var high = currents.MaxBy(p => p.Current);
+
                 if (high.Current > low.Current)
                 {
                     imbalancePins.Add(low.Pin!.Value);
@@ -216,9 +244,11 @@ internal sealed class WarningSnapshotView : StackPanel
             var voltage = Value(row, SensorMetric.Voltage);
             var power = Value(row, SensorMetric.Power);
             var overcurrentFlag = Value(row, SensorMetric.OvercurrentDetected);
-            var overcurrent = overcurrentCheck is { } currentLimit
-                ? amperage + 0.000001 >= currentLimit.Limit || currentLimit.OffendingPins.Any(reading => reading.Pin == pin)
+
+            var overcurrent = overcurrentCheck != null
+                ? amperage + 0.000001 >= overcurrentCheck.Limit || overcurrentCheck.OffendingPins.Any(reading => reading.Pin == pin)
                 : overcurrentFlag > 0;
+
             overcurrent |= named && warning?.Title.Contains("overcurrent", StringComparison.OrdinalIgnoreCase) == true;
 
             var imbalance = pin.HasValue && imbalancePins.Contains(pin.Value);
@@ -247,19 +277,19 @@ internal sealed class WarningSnapshotView : StackPanel
             }
 
             var hasOffense = issues.Count > 0;
-            var known = overcurrentFlag.HasValue || (amperage.HasValue && overcurrentCheck is not null)
-                || (voltage is > 0 && voltageChecks.Length > 0);
+
+            var known = overcurrentFlag.HasValue || (amperage.HasValue && overcurrentCheck is not null) || (voltage is > 0 && voltageChecks.Length > 0);
+
             var state = hasOffense ? Badge(string.Join(" + ", issues), "error")
                 : known ? Badge("No issue", "success") : Badge("Status unavailable", "info");
+
             var current = MetricValue(Format(amperage, "A", 2), 21,
                 ValueBrush(amperage, overcurrent || imbalance));
+
             var card = new StackPanel
             {
-                Spacing = 6, Children =
-                {
-                    new TextBlock { Text = pin is { } index ? $"Pin {index}" : "Pin", FontWeight = FontWeight.SemiBold },
-                    current
-                }
+                Spacing = 6,
+                Children = { new TextBlock { Text = pin is { } index ? $"Pin {index}" : "Pin", FontWeight = FontWeight.SemiBold }, current }
             };
 
             if (voltage.HasValue || power.HasValue)
@@ -280,6 +310,7 @@ internal sealed class WarningSnapshotView : StackPanel
 
             state.ContentTemplate = new Avalonia.Controls.Templates.FuncDataTemplate<string>((label, _) => DialogText(label));
             card.Children.Add(state);
+
             return Surface(card, "InsetBrush", hasOffense ? "ErrorBrush" : known ? "SuccessBrush" : "PanelBorderBrush");
 
             bool VoltageExceeded(bool minimum) => voltageChecks.Any(check => check.IsMinimum == minimum
@@ -292,16 +323,19 @@ internal sealed class WarningSnapshotView : StackPanel
         crossed ? "ErrorBrush" : value.HasValue ? "SuccessBrush" : "MutedTextBrush";
 
     private static Grid Cards(IEnumerable<Control> cards) =>
-        AdaptiveCards(width => width >= 610 ? 3 : width >= 340 ? 2 : 1, cards.ToArray());
+        AdaptiveCards(width => width >= 610 ? 3 : width >= 340 ? 2 : 1, [.. cards]);
 
     private static Border MetricCard(SensorIdentity identity, SensorReading? reading, bool fahrenheit)
     {
         var isFault = identity is { PluginId: WireViewIdentity.Id, Component: SensorComponent.MonitorBoard,
             Metric: SensorMetric.FaultStatus or SensorMetric.FaultLog };
+
         var mask = isFault ? FaultMask(reading) : null;
+
         var value = isFault
             ? mask is { } flags ? FaultDescriptions.Describe(flags) : "Unavailable"
             : reading is not null ? Display(reading, fahrenheit) : "Unavailable";
+
         var accent = mask switch
         {
             > 0 => "ErrorBrush",
@@ -309,6 +343,7 @@ internal sealed class WarningSnapshotView : StackPanel
             _ when value == "Unavailable" => "MutedTextBrush",
             _ => "PrimaryBrush"
         };
+
         return Surface(new StackPanel
         {
             Spacing = 6,
@@ -339,7 +374,7 @@ internal sealed class WarningSnapshotView : StackPanel
 
     private static ushort? FaultMask(SensorReading? reading) =>
         reading is not null && Available(reading) is >= 0 and <= ushort.MaxValue and var mask
-            && mask == Math.Truncate(mask) ? (ushort)mask : null;
+            && Math.Abs(mask - Math.Truncate(mask)) < 0.001 ? (ushort)mask : null;
 
     private static string Display(SensorReading reading, bool fahrenheit)
     {

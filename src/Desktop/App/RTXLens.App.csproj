@@ -16,6 +16,7 @@
         <Compile Remove="Views/Simulation/**/*.cs" Condition="'$(EnableTelemetryDebug)' != 'true'" />
         <Compile Include="../../../Installer/Actions/Startup/ElevatedStartupTask.cs" Link="Platform/Startup/ElevatedStartupTask.cs" />
         <Compile Include="../../Plugins/Msi/Plugin/Device/MsiPsuModels.cs" Link="Platform/Hardware/MsiPsuModels.cs" />
+        <PackageReference Include="JetBrains.Annotations" />
         <PackageReference Include="LibreHardwareMonitorLib" />
         <PackageReference Include="System.Management" />
         <PackageReference Include="System.Diagnostics.EventLog" />

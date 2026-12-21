@@ -106,6 +106,8 @@ internal static class RuntimeConfigurationTests
             directory.Delete(recursive: true);
         }
 
+        return;
+
         async Task<ServiceConfiguration> StartAsync()
         {
             using var reader = new NvidiaTelemetryReader(new TestNvidiaHardwareSource(), TimeProvider.System);

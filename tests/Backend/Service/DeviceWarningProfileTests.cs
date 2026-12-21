@@ -179,6 +179,7 @@ internal static class DeviceWarningProfileTests
         profiles = [wire with { DeviceId = "second" }];
         var exact = Evaluate(5, 7);
         TestAssert.Equal("second", exact.Snapshot.PinWarningLimits!.Single().DeviceId);
+        return;
 
         DeviceWarningEvaluation Evaluate(int seconds, double third)
         {
@@ -280,6 +281,7 @@ internal static class DeviceWarningProfileTests
         result = evaluator.Evaluate(offline, configuration, [automatic], profile);
         TestAssert.Equal(0, result.Snapshot.PinWarningLimits!.Length);
         TestAssert.False(result.Warnings.Any(warning => warning.Observation.Active), "Stale readings cannot produce active warnings.");
+        return;
 
         DeviceWarningEvaluation Evaluate(int seconds, params DeviceWarningProfile[] profiles)
             => evaluator.Evaluate(Frame(seconds, 0, 7, 0), configuration, profiles, profile);
@@ -306,6 +308,7 @@ internal static class DeviceWarningProfileTests
         var remaining = result.Warnings.Single(item => item.Observation.Active).Observation;
         TestAssert.Equal("1", remaining.ConnectorId);
         TestAssert.Equal(warnings.Single(warning => warning.ConnectorId == "1").Id, remaining.Id);
+        return;
 
         DeviceWarningEvaluation Evaluate(int seconds, double connector2, params DeviceWarningProfile[] profiles)
             => evaluator.Evaluate(Frame(seconds, 0, connector2, 0), configuration, profiles, gpu);

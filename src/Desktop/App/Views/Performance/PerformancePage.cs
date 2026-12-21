@@ -395,10 +395,11 @@ internal sealed class PerformancePage : UserControl
 
         try
         {
-            UpdateSelectors(frame.Series
-                .Where(series => series.SelectorTrace is { IsDesktopFrameRate: false })
-                .Select(series => (series.SelectorTrace!, series.Selected, series.Available))
-                .ToArray());
+            UpdateSelectors([
+                .. frame.Series
+                    .Where(series => series.SelectorTrace is { IsDesktopFrameRate: false })
+                    .Select(series => (series.SelectorTrace!, series.Selected, series.Available))
+            ]);
             UpdatePlots(frame);
             UpdateTimeline();
         }

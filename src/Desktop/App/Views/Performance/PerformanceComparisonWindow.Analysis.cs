@@ -271,6 +271,8 @@ internal sealed partial class PerformanceComparisonWindow
             }
         }
 
+        return;
+
         IEnumerable<DipChoice> RunDips(PerformanceChartFrame frame, double anchor, bool baseline)
         {
             if (frame.Series.FirstOrDefault(item => item.Trace.Identity.Metric == SensorMetric.FrameRate) is { } series)

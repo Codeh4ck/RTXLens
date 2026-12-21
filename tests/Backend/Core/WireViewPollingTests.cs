@@ -408,7 +408,7 @@ internal static class WireViewPollingTests
             }
             else if (count == 5 && buffer[offset] == 0x0E)
             {
-                device.FaultClearCommand = buffer.AsSpan(offset, count).ToArray();
+                device.FaultClearCommand = [.. buffer.AsSpan(offset, count)];
                 reply = [];
             }
             else

@@ -123,6 +123,7 @@ internal sealed partial class PerformanceComparisonWindow
         }
 
         QueuePlots();
+        return;
 
         void SetAxis(XyLineChart chart)
         {

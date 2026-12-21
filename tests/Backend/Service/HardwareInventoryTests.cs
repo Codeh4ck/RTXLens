@@ -105,6 +105,7 @@ internal static class HardwareInventoryTests
         TestAssert.Equal((byte)1, state.Configuration.Display!.Rotation);
         restarted.Change(reader, request, true);
         TestAssert.Equal(original.Rotation, state.Configuration.Display!.Rotation);
+        return;
 
         WireViewIdentificationService Service() => new(NullLogger<WireViewIdentificationService>.Instance, TimeProvider.System,
             null!, null!, new RuntimeConfigurationFile(host.ConfigurationPath));
