@@ -128,6 +128,61 @@ internal sealed class HardwarePage : UserControl
 
         actions.Children.Add(devices);
 
+        if (panel.IsWireView || panel.IsMsi)
+        {
+            var assignment = Caption();
+            var change = ActionButton("Connections", "settings-action", () =>
+            {
+                if (TopLevel.GetTopLevel(actions) is Shell.ShellWindow window)
+                {
+                    window.ShowAssociations(panel.DisplayedDeviceId, panel.IsMsi ? panel.Msi.SingleActiveConnector : null);
+                }
+            });
+
+            title.Children.Add(assignment);
+            actions.Children.Add(change);
+
+            Watch(change, shell, UpdateConnection, nameof(shell.Associations));
+            Watch(change, panel, UpdateConnection, nameof(panel.DisplayedDeviceId));
+
+            void UpdateConnection()
+            {
+                var overview = shell.Associations;
+                change.IsVisible = overview is not null;
+                assignment.IsVisible = overview is not null && panel.DisplayedDeviceId is not null;
+
+                if (overview is null || panel.DisplayedDeviceId is not { } address)
+                {
+                    return;
+                }
+
+                assignment.Text = panel.IsMsi
+                    ? string.Join("    ", panel.Msi.Connectors.Select(connector => $"Connector {connector.Id} · {Describe(connector.Id)}"))
+                    : Describe(null);
+
+                return;
+
+                string Describe(string? connector)
+                {
+                    var gpu = overview.Resolve(panel.Id, address, connector);
+
+                    if (gpu is null)
+                    {
+                        var id = overview.Inventory.Devices.FirstOrDefault(d => d.PluginId == panel.Id && d.DeviceId == address)?.HardwareId;
+                        var link = overview.Settings.Links.FirstOrDefault(item => item.Source.HardwareId == id && item.Source.ConnectorId == connector);
+
+                        return link is null ? "Unassigned" : link.GpuId is null ? "Unused" : "GPU unavailable";
+                    }
+
+                    var cards = overview.Inventory.Devices
+                        .Where(item => item.PluginId == Plugins.GenericNvidia.Contracts.NvidiaIdentity.Id)
+                        .ToArray();
+
+                    return cards.Length > 1 ? $"GPU {Array.IndexOf(cards, gpu) + 1} · {overview.GpuName(gpu)}" : overview.GpuName(gpu);
+                }
+            }
+        }
+
         var restart = ActionButton("Restart plugin", "refresh", () => shell.RestartPluginCommand.Execute(panel.Id));
         restart.Classes.Add("desktop-action");
 
@@ -195,6 +250,27 @@ internal sealed class HardwarePage : UserControl
             Watch(settings, panel, UpdateSettings);
             Watch(settings, shell, UpdateSettings, nameof(shell.CanOpenWireViewSettings));
 
+            var identify = ActionButton("Identify", "display-action", async () =>
+            {
+                if (TopLevel.GetTopLevel(actions) is Window owner
+                    && shell.Associations?.Inventory.Devices.FirstOrDefault(hardwareDevice =>
+                        hardwareDevice.PluginId == panel.Id && hardwareDevice.DeviceId == panel.DisplayedDeviceId &&
+                        hardwareDevice.HardwareId is not null) is { } identifiedDevice)
+                {
+                    await IdentifyDisplayWindow.OpenAsync(owner, shell, [identifiedDevice]);
+                }
+            });
+
+            identify.Classes.Add("desktop-action");
+
+            Watch(identify, shell, UpdateIdentify, nameof(shell.Associations));
+            Watch(identify, panel, UpdateIdentify);
+
+            void UpdateIdentify() => identify.IsVisible = panel.IsReporting && shell.Associations?.Inventory.Devices.Any(d =>
+                d.PluginId == panel.Id && d.DeviceId == panel.DisplayedDeviceId && d.HardwareId is not null
+                && d.Capabilities.Contains(Contracts.Discovery.PluginCapability.DeviceConfigurationRead)) == true;
+
+            actions.Children.Add(identify);
             actions.Children.Add(settings);
 
             void UpdateSettings() => settings.IsVisible = panel is { CanReadDevice: true, IsReporting: true } && shell.CanOpenWireViewSettings;
@@ -244,6 +320,7 @@ internal sealed class HardwarePage : UserControl
             clear.Classes.Add("desktop-action");
 
             void UpdateClear() => clear.IsVisible = panel.ShowClearFaults && (!shell.IsSimulation || shell.CanOpenWireViewSettings);
+
             Watch(clear, panel, UpdateClear);
             Watch(clear, shell, UpdateClear, nameof(shell.CanOpenWireViewSettings));
 

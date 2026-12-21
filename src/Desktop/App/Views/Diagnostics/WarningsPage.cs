@@ -152,6 +152,17 @@ internal sealed class WarningsPage : UserControl
             metadata.Children.Add(WireViewWarningLinks.Link(state.DeviceId, openDevice));
         }
 
+        if (WireViewWarningLinks.IsWireView(state) || state.PluginId == Plugins.Msi.Contracts.MsiIdentity.Id)
+        {
+            metadata.Children.Add(ActionButton("Review connection", "settings-action", () =>
+            {
+                if (TopLevel.GetTopLevel(metadata) is Shell.ShellWindow window)
+                {
+                    window.ShowAssociations(state.DeviceId, state.ConnectorId);
+                }
+            }));
+        }
+
         body.Children.Add(metadata);
 
         return new Border

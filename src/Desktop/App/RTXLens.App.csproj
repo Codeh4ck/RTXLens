@@ -26,6 +26,8 @@
         <ProjectReference Include="../WarningUI/RTXLens.WarningUI.csproj" />
         <ProjectReference Include="../Client/RTXLens.Client.csproj" />
         <ProjectReference Include="../Presentation/RTXLens.Presentation.csproj" />
+        <PackageReference Include="Vortice.D3DCompiler" />
+        <PackageReference Include="Vortice.Direct3D11" />
         <PackageReference Include="Avalonia.Desktop" />
         <PackageReference Include="Avalonia.Themes.Fluent" />
         <PackageReference Include="Avalonia.Controls.ColorPicker" />

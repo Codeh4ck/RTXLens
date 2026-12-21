@@ -16,6 +16,7 @@ internal static class GenericNvidiaTests
 {
     public static void Run(TestRunner runner)
     {
+        runner.Run(PollsExtraCardsOnlyDuringIdentification);
         runner.Run(PollsOnlyRequestedCardsAndSharesAstralData);
         runner.Run(PollsAllAstralsWithoutReplacingTheSelectedGpu);
         runner.Run(IsolatesDriverFailuresAndRecoversByPciId);
@@ -40,6 +41,35 @@ internal static class GenericNvidiaTests
         runner.Run(PinFailurePreservesTimeAndDoesNotStopClocks);
         runner.Run(MigrationPreservesExistingThresholdsAndDefaults);
         runner.Run(LegacyThresholdPrecedenceSurvivesThePluginMove);
+    }
+
+    private static void PollsExtraCardsOnlyDuringIdentification()
+    {
+        var clock = new TestTimeProvider();
+        var source = new TestNvidiaHardwareSource
+        {
+            Devices = [new("pci-a", "a", "RTX 5090"), new("pci-b", "b", "RTX 5090")],
+            ReadDevice = _ => [new("GPU Board", SensorType.Power, 0, 100)]
+        };
+        source.Uuids["pci-a"] = "GPU-A";
+        source.Uuids["pci-b"] = "GPU-B";
+        using var reader = new NvidiaTelemetryReader(source, clock);
+        reader.GetInventory(CancellationToken.None);
+        var factory = new GenericNvidiaPluginFactory(reader);
+        using var plugin = factory.Create(factory.CreateDefaultSettings());
+        var session = reader.Identification(new(null)).Session;
+        TestAssert.Throws<ArgumentException>(() => reader.Identification(new(null)));
+        var sample = plugin.PollAsync(CancellationToken.None).Result;
+        TestAssert.Equal(0, sample.AdditionalSensors.Length);
+        TestAssert.Equal(1, reader.GetTelemetry().Length);
+        TestAssert.Equal(2, reader.Identification(new(session)).Gpus.Length);
+        clock.Advance(TimeSpan.FromSeconds(6));
+        TestAssert.Throws<ArgumentException>(() => reader.Identification(new(session)));
+        _ = plugin.PollAsync(CancellationToken.None).Result;
+        TestAssert.Equal(3, source.Reads);
+        var next = reader.Identification(new(null)).Session;
+        reader.Identification(new(next, true));
+        TestAssert.Throws<ArgumentException>(() => reader.Identification(new(next)));
     }
 
     private static void PollsAllAstralsWithoutReplacingTheSelectedGpu()

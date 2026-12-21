@@ -276,7 +276,12 @@ internal sealed partial class DeviceWarningProfilesView : ProfileRequestView
             UpdateAvailability();
         };
 
-        _connector.SelectionChanged += (_, _) => UpdateSaveState();
+        _connector.SelectionChanged += (_, _) =>
+        {
+            UpdatePowerAvailability();
+            UpdateSaveState();
+        };
+
         _policy.Edited += UpdateSaveState;
 
         foreach (var input in new[] { _overcurrent, _overcurrentDuration, _activation, _imbalance, _imbalanceDuration, _low, _high, _minutes, _seconds })

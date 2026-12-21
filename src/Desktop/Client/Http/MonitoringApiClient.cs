@@ -145,6 +145,37 @@ public sealed class MonitoringApiClient(HttpClient http) : IMonitoringApi
     public async Task<ConfigurationSnapshot> GetConfigurationAsync(CancellationToken token) =>
         NormalizeConfiguration(await GetAsync(ServiceRoutes.Configuration, ClientJsonContext.Default.ConfigurationSnapshot, token));
 
+    public async Task<IdentificationFrame> IdentificationAsync(IdentificationRequest request, CancellationToken token)
+    {
+        using var response = await http.PostAsJsonAsync(ServiceRoutes.IdentificationSession, request, ClientJsonContext.Default.IdentificationRequest, token);
+        await EnsureSuccessAsync(response, token);
+
+        return await response.Content.ReadFromJsonAsync(ClientJsonContext.Default.IdentificationFrame, token)
+            ?? throw new InvalidDataException("No identification session returned.");
+    }
+
+    public Task<AssociationOverview> GetAssociationsAsync(CancellationToken token) =>
+        GetAsync(ServiceRoutes.Associations, ClientJsonContext.Default.AssociationOverview, token);
+
+    public async Task<AssociationOverview> SaveAssociationsAsync(HardwareAssociations changes, CancellationToken token)
+    {
+        using var response = await http.PutAsJsonAsync(ServiceRoutes.Associations, changes, ClientJsonContext.Default.HardwareAssociations, token);
+        await EnsureSuccessAsync(response, token);
+
+        return await response.Content.ReadFromJsonAsync(ClientJsonContext.Default.AssociationOverview, token) ?? throw new InvalidDataException("No hardware associations returned.");
+    }
+
+    public async Task<DisplayIdentification[]> IdentifyDisplayAsync(DisplayRequest request, bool restore, CancellationToken token)
+    {
+        var path = ServiceRoutes.IdentifyDisplay + (restore ? "/restore" : "");
+
+        using var response = await http.PostAsJsonAsync(path, request, ClientJsonContext.Default.DisplayRequest, token);
+        await EnsureSuccessAsync(response, token);
+
+        return await response.Content.ReadFromJsonAsync(ClientJsonContext.Default.DisplayIdentificationArray, token)
+            ?? throw new InvalidDataException("No identification status returned.");
+    }
+
     private static string WireViewDevicePath(string deviceId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceId);

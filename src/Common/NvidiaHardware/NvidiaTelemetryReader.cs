@@ -1,4 +1,5 @@
 using RTXLens.Contracts.Sensors;
+using RTXLens.Contracts.Discovery;
 using RTXLens.Plugins.GenericNvidia.Contracts.Configuration;
 using RTXLens.Hardware.Nvidia.Diagnostics;
 using RTXLens.Hardware.Nvidia.Mapping;
@@ -8,20 +9,23 @@ namespace RTXLens.Hardware.Nvidia;
 public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProvider clock) : IDisposable
 {
     private readonly Lock _lock = new();
-    private NvidiaDevice[] _devices = [];
-    private DateTimeOffset _discoveredAt = DateTimeOffset.MinValue;
-    private bool _disposed;
-    private long _driverGeneration;
-
-    public long DriverGeneration => Interlocked.Read(ref _driverGeneration);
     private readonly Dictionary<string, DeviceState> _states = [];
     private readonly HashSet<string> _monitored = [];
     private readonly Selection _gpuSelection = new();
     private readonly Selection _pinSelection = new();
     private readonly Dictionary<string, DateTimeOffset> _retryAfter = [];
+
+    private NvidiaDevice[] _devices = [];
+    private DateTimeOffset _discoveredAt = DateTimeOffset.MinValue;
+    private bool _disposed;
+    private long _driverGeneration;
     private string? _primaryId;
     private bool _multiple;
     private bool _monitorAstrals;
+    private Guid _session;
+    private DateTimeOffset _sessionExpires;
+
+    public long DriverGeneration => Interlocked.Read(ref _driverGeneration);
 
     private sealed class DeviceState(NvidiaDevice device)
     {
@@ -67,25 +71,24 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
     private sealed class Selection
     {
         private string? _requested;
-        private string? _pciId;
 
-        public string? PciId => _pciId;
+        public string? PciId { get; private set; }
 
-        public void Forget() => _pciId = null;
+        public void Forget() => PciId = null;
 
         public NvidiaDevice? Resolve(IEnumerable<NvidiaDevice> devices, string? requested)
         {
             if (_requested != requested)
             {
                 _requested = requested;
-                _pciId = null;
+                PciId = null;
             }
 
-            var device = _pciId is null
+            var device = PciId is null
                 ? devices.FirstOrDefault(item => requested is null || item.Id == requested || item.LegacyId == requested)
-                : devices.FirstOrDefault(item => item.Id == _pciId);
+                : devices.FirstOrDefault(item => item.Id == PciId);
 
-            _pciId = device?.Id ?? _pciId;
+            PciId = device?.Id ?? PciId;
             return device;
         }
     }
@@ -134,6 +137,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
             var devices = GetDevices();
             var primary = _gpuSelection.Resolve(devices, options.DeviceId);
+            var identifying = clock.GetUtcNow() < _sessionExpires;
 
             _multiple = options.PollingMode != GpuPollingMode.Selected;
             if (options.PollingMode != GpuPollingMode.All)
@@ -159,7 +163,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
                     _monitored.Add(device.Id);
                 }
 
-                if (_monitored.Contains(device.Id) || (_monitorAstrals && device.IsAstral))
+                if (identifying || _monitored.Contains(device.Id) || (_monitorAstrals && device.IsAstral))
                 {
                     PollDevice(device, staleAfter, diagnostics, timings, token);
                 }
@@ -197,7 +201,6 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
             return false;
         }
 
-        // A previous card may have invalidated the shared driver handles during this pass.
         if (_devices.Length == 0)
         {
             GetDevices();
@@ -377,6 +380,49 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
         finally
         {
             total?.Include(_multiple ? device.Id : "", state.PinTimings);
+        }
+    }
+
+    public IdentificationFrame Identification(IdentificationRequest request)
+    {
+        lock (_lock)
+        {
+            var now = clock.GetUtcNow();
+            if (request.Session is null && !request.Stop)
+            {
+                if (now < _sessionExpires)
+                {
+                    throw new ArgumentException("Another identification session is already running.");
+                }
+
+                _session = Guid.NewGuid();
+            }
+            else if (_session != request.Session || now >= _sessionExpires)
+            {
+                throw new ArgumentException("Identification expired. Start a new check.");
+            }
+
+            if (request.Stop)
+            {
+                _sessionExpires = default;
+                return new(_session, []);
+            }
+
+            _sessionExpires = now.AddSeconds(5);
+
+            var gpus = new List<IdentificationGpu>();
+            foreach (var device in _devices)
+            {
+                if (_states.TryGetValue(device.Id, out var state)
+                    && state.Error is null
+                    && state is { IdentityChecked: true, Sample: { } sample }
+                    && now - sample.ObservedAt <= state.Freshness)
+                {
+                    gpus.Add(new(device.Id, state.Uuid, state.Readings));
+                }
+            }
+
+            return new(_session, [.. gpus]);
         }
     }
 

@@ -57,6 +57,14 @@
                         <Button Grid.Column="2" Content="View warnings" Click="OpenCurrentWarnings" Classes="desktop-action error-action"/>
                     </Grid>
                 </Border>
+                <Border IsVisible="{Binding ShowAssociationPrompt}" Background="{DynamicResource InsetBrush}"
+                        BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1" CornerRadius="6" Padding="12,8" Margin="0,0,0,8">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                        <TextBlock Text="{Binding AssociationPrompt}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        <Button Grid.Column="1" Content="Review connections" Click="OpenAssociations" Classes="desktop-action"/>
+                        <Button Grid.Column="2" Content="Later" IsVisible="{Binding CanDismissAssociations}" Click="DismissAssociations" Classes="desktop-action"/>
+                    </Grid>
+                </Border>
             <Border x:Name="MainNavigation" Background="{DynamicResource InsetBrush}" BorderBrush="{DynamicResource PanelBorderBrush}"
                     BorderThickness="1" CornerRadius="8" Padding="6">
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">

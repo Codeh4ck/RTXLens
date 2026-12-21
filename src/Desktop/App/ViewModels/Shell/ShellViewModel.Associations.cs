@@ -1,0 +1,205 @@
+using System.Text.Json;
+using CommunityToolkit.Mvvm.ComponentModel;
+using RTXLens.Client.Http;
+using RTXLens.Contracts.Discovery;
+using RTXLens.Contracts.Enums;
+using RTXLens.Contracts.Sensors;
+using RTXLens.Plugins.GenericNvidia.Contracts;
+using RTXLens.Plugins.Msi.Contracts;
+using RTXLens.Plugins.WireView.Contracts;
+
+namespace RTXLens.App.ViewModels.Shell;
+
+internal sealed partial class ShellViewModel
+{
+    private readonly Dictionary<(string Device, string Connector), DateTimeOffset> _currentSince = [];
+
+    private IMonitoringApi? _associationApi;
+    private string? _topology;
+    private string? _dismissedTopology;
+    private bool _requiresRestoration;
+    public bool CanDismissAssociations => !_requiresRestoration;
+    private int _associationRequest;
+    private DateTimeOffset _nextInventoryCheck;
+
+    [ObservableProperty]
+    public partial bool ShowAssociationPrompt { get; private set; }
+
+    [ObservableProperty]
+    public partial string AssociationPrompt { get; private set; } = "";
+
+    [ObservableProperty]
+    public partial AssociationOverview? Associations { get; private set; }
+
+    internal SensorSnapshot? IdentificationSnapshot { get; private set; }
+
+    public void DismissAssociations()
+    {
+        _dismissedTopology = _topology;
+        ShowAssociationPrompt = false;
+    }
+
+    private void CheckAssociations(SensorSnapshot snapshot, DateTimeOffset now)
+    {
+        var api = Api;
+
+        if (!ReferenceEquals(_associationApi, api))
+        {
+            _associationApi = api;
+            _currentSince.Clear();
+
+            if (!IsSimulation)
+            {
+                Dashboard.FindWireViewGpu = null;
+            }
+
+            _topology = null;
+            Associations = null;
+            Dashboard.FindMsiGpu = null;
+            _dismissedTopology = null;
+            ShowAssociationPrompt = false;
+            _nextInventoryCheck = default;
+        }
+
+        if (now < _nextInventoryCheck)
+        {
+            return;
+        }
+
+        _nextInventoryCheck = now.AddSeconds(3);
+
+        var devices = snapshot.AllSensors()
+            .Select(item => item.Identity)
+            .Where(item => item.PluginId is NvidiaIdentity.Id or WireViewIdentity.Id or MsiIdentity.Id)
+            .Select(item => (item.PluginId, item.DeviceId))
+            .Distinct()
+            .Order()
+            .ToArray();
+
+        var active = snapshot
+            .AllSensors()
+            .Where(item => item is
+            {
+                Identity: { PluginId: MsiIdentity.Id, Component: SensorComponent.PsuConnector, Metric: SensorMetric.Current, ConnectorId: not null },
+                Quality: ReadingQuality.Valid, Value: > 0.1
+            } && now - item.ObservedAt < TimeSpan.FromSeconds(5))
+            .Select(item => (item.Identity.DeviceId, item.Identity.ConnectorId!))
+            .ToHashSet();
+
+        foreach (var source in _currentSince.Keys.Where(item => !active.Contains(item)).ToArray())
+        {
+            _currentSince.Remove(source);
+        }
+
+        foreach (var source in active)
+        {
+            _currentSince.TryAdd(source, now);
+        }
+
+        var key = string.Join("|", devices) + "#" + string.Join("|", ReportingConnectors(now).Order());
+        if (key == _topology)
+        {
+            return;
+        }
+
+        _topology = key;
+        if (devices.Any(item => item.PluginId is WireViewIdentity.Id or MsiIdentity.Id) || Associations is not null)
+        {
+            _ = LoadAssociationsAsync(api, ++_associationRequest);
+        }
+    }
+
+    private IEnumerable<(string Device, string Connector)> ReportingConnectors(DateTimeOffset now) =>
+        _currentSince.Where(pair => now - pair.Value >= TimeSpan.FromSeconds(3)).Select(pair => pair.Key);
+
+    internal Task RefreshAssociationStatusAsync(IMonitoringApi api) => LoadAssociationsAsync(api, ++_associationRequest);
+
+    private async Task LoadAssociationsAsync(IMonitoringApi api, int request)
+    {
+        try
+        {
+            var overview = await api.GetAssociationsAsync(StopToken);
+            if (request == _associationRequest && ReferenceEquals(api, Api))
+            {
+                UseAssociations(api, overview);
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or MonitoringApiException or IOException or JsonException
+                                      or NotSupportedException or OperationCanceledException or ArgumentException)
+        {
+        }
+    }
+
+    internal void UseAssociations(IMonitoringApi api, AssociationOverview overview)
+    {
+        if (!ReferenceEquals(api, Api))
+        {
+            return;
+        }
+
+        _associationRequest++;
+        Associations = overview;
+
+        var devices = overview.Inventory.Devices;
+        var gpus = devices.Where(item => item.PluginId == NvidiaIdentity.Id).ToArray();
+        var settings = overview.Settings;
+        var connectors = ReportingConnectors(DateTimeOffset.UtcNow).ToHashSet();
+        var reporting = IdentificationSnapshot?.AllSensors().Select(item => (item.Identity.PluginId, item.Identity.DeviceId)).ToHashSet();
+        var review = false;
+
+        foreach (var device in devices.Where(item => item.PluginId is WireViewIdentity.Id or MsiIdentity.Id))
+        {
+            if (reporting?.Contains((device.PluginId, device.DeviceId)) != true)
+            {
+                continue;
+            }
+
+            foreach (var connector in device.Connectors.Length == 0 ? new string?[] { null } : device.Connectors)
+            {
+                if (connector is not null && !connectors.Contains((device.DeviceId, connector)))
+                {
+                    continue;
+                }
+
+                var link = settings.Links.FirstOrDefault(item => item.Source.PluginId == device.PluginId
+                                                                 && item.Source.HardwareId == device.HardwareId && item.Source.ConnectorId == connector);
+
+                review |= link is null
+                    ? gpus.Length > 1 || device.PreviousHardwareId is not null
+                    : connector is not null && link.Method == "Unused";
+            }
+        }
+
+        var missing = settings.Links.Any(link => link.GpuId is not null && gpus.All(gpu => gpu.HardwareId != link.GpuId));
+        var pending = overview.Displays.Any(item => item.Error is not null || item.ExpiresAt <= DateTimeOffset.UtcNow);
+
+        _requiresRestoration = pending;
+
+        OnPropertyChanged(nameof(CanDismissAssociations));
+
+        AssociationPrompt = pending ? "A WireView display still needs to be restored."
+            : missing ? "An associated GPU is unavailable. Review its connections."
+            : "Match your WireViews and power supply connectors to their graphics cards.";
+
+        ShowAssociationPrompt = pending || ((missing || review) && _topology != _dismissedTopology);
+
+        Dashboard.FindMsiGpu = (address, connector) => overview.Resolve(MsiIdentity.Id, address, connector)?.DeviceId
+            ?? (gpus.Length == 1 && settings.Links.All(item => item.Source.PluginId != MsiIdentity.Id) ? gpus[0].DeviceId : null);
+
+        if (!IsSimulation || settings.Revision > 0)
+        {
+            Dashboard.FindWireViewGpu = address =>
+            {
+                var gpu = overview.Resolve(WireViewIdentity.Id, address);
+                if (gpu is null && gpus.Length == 1 && settings.Links.All(item => item.Source.PluginId != WireViewIdentity.Id))
+                {
+                    gpu = gpus[0];
+                }
+
+                return gpu is null ? null : (gpu.DeviceId, overview.GpuName(gpu));
+            };
+        }
+
+        RefreshPresentation(force: true);
+    }
+}

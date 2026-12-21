@@ -24,6 +24,7 @@ public sealed class DebugGpuWorkstation : ObservableObject
 
     private readonly SimulationClock _clock = new();
     private readonly SimulatedNvidiaHardwareSource _source;
+
     private NvidiaTelemetryReader _reader;
     private int _nextSlot;
     private bool _refresh;
@@ -36,6 +37,8 @@ public sealed class DebugGpuWorkstation : ObservableObject
     public bool LivePrimary { get; private set => Set(ref field, value); }
     public event Action<bool>? Changed;
     internal event Action<bool>? WireViewChanged;
+
+    public bool IdentificationPsu { get; set => Set(ref field, value); }
 
     public bool Enabled
     {
@@ -54,6 +57,7 @@ public sealed class DebugGpuWorkstation : ObservableObject
     {
         _source = new SimulatedNvidiaHardwareSource(Cards, _clock);
         _reader = CreateReader();
+
         AddDefaults();
     }
 
@@ -138,6 +142,7 @@ public sealed class DebugGpuWorkstation : ObservableObject
         var astral = snapshot!.Sensors.Any(item => item.Identity.PluginId == AsusIdentity.Id && item.Identity.DeviceId == id);
         var name = snapshot.Plugins.FirstOrDefault(item => item.PluginId == NvidiaIdentity.Id)?.Message;
         var fallback = astral ? "ROG Astral" : "NVIDIA GPU";
+
         Live = new LiveGpu(id, string.IsNullOrWhiteSpace(name) ? fallback : name, astral);
         LivePrimary = _options.DeviceId == id;
     }
@@ -153,14 +158,19 @@ public sealed class DebugGpuWorkstation : ObservableObject
     internal void Reset()
     {
         Enabled = false;
+        IdentificationPsu = false;
+
         _reader.Dispose();
         _reader = CreateReader();
+
         Telemetry = [];
         SetLiveWireView(Live?.DeviceId);
+
         foreach (var card in Cards)
         {
             card.WireView.Editor.Edited -= WireViewEdited;
         }
+
         Cards.Clear();
         AddDefaults();
     }
@@ -199,6 +209,7 @@ public sealed class DebugGpuWorkstation : ObservableObject
 
         card.WireView.Editor.Edited += WireViewEdited;
         Cards.Add(card);
+
         TopologyChanged();
     }
 
@@ -206,6 +217,7 @@ public sealed class DebugGpuWorkstation : ObservableObject
     {
         card.WireView.Editor.Edited -= WireViewEdited;
         Cards.Remove(card);
+
         TopologyChanged();
     }
 

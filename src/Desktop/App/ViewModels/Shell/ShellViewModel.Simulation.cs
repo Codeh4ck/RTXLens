@@ -111,11 +111,13 @@ internal sealed partial class ShellViewModel
 
             lock (_recordingModeLock)
             {
+                _simulationApi?.RestoreExpiredDisplays(all: true);
+
                 Volatile.Write(ref _simulationApi, api);
                 Recorder.SwitchMode(api is not null ? "simulation" : "live");
             }
 
-            _displayedSnapshot = null;
+            IdentificationSnapshot = null;
             Dashboard.FindWireViewGpu = api is null ? null : Simulation.Workstation.FindWireViewGpu;
 
             if (api is not null)
@@ -238,6 +240,7 @@ internal sealed partial class ShellViewModel
             var now = DateTimeOffset.UtcNow;
             var previous = Simulation.Workstation.Live;
 
+            _simulationApi?.RestoreExpiredDisplays();
             Simulation.ReceiveSnapshot(_session.Latest);
 
             if (Simulation.Workstation.Enabled && previous != Simulation.Workstation.Live)

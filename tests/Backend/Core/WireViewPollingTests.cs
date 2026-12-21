@@ -15,6 +15,7 @@ internal static class WireViewPollingTests
         runner.Run(InventoryUsesHardwareUidAcrossPortChanges);
         runner.Run(PollsThreeSupportedWireViews);
         runner.Run(EditsOnlyTheSelectedWireView);
+        runner.Run(PreviewsAndRestoresWithoutStoringOrRetargeting);
         runner.Run(HealthyPollsReadFreshFramesWithoutRediscovery);
         runner.Run(RediscoversAfterUnplugAndRejectsAnUnsupportedReplacement);
         runner.Run(RechecksSamePortIdentityAfterFailedOpen);
@@ -92,6 +93,31 @@ internal static class WireViewPollingTests
         TestAssert.Equal(null, primary.FaultClearCommand);
         TestAssert.Equal(0, reader.ReadAdditional(CancellationToken.None).Count());
         TestAssert.Equal(null, reader.FindDevice("com4"));
+    }
+
+    private static void PreviewsAndRestoresWithoutStoringOrRetargeting()
+    {
+        var bus = new FakeBus();
+        var meter = bus.Plug("COM3");
+        meter.Uid[0] = 4;
+        var before = meter.Settings.ToArray();
+        using var reader = bus.CreateReader();
+        reader.TryReadSensors(CancellationToken.None);
+        var config = reader.ReadIdentifiedConfig()!.Config;
+        var display = config.Display! with { Rotation = 1 };
+        var preview = reader.PreviewDisplay(config with { Display = display, FriendlyName = "Must not change" });
+        TestAssert.Equal((byte)1, preview.Display!.Rotation);
+        TestAssert.Equal(config.FriendlyName, preview.FriendlyName);
+        TestAssert.Equal(2, meter.Writes);
+
+        meter.Uid[0] = 5;
+        TestAssert.Throws<RTXLens.Core.Configuration.ConfigurationConflictException>(() =>
+            reader.PreviewDisplay(preview with { Display = config.Display }));
+        TestAssert.Equal(2, meter.Writes);
+        meter.Uid[0] = 4;
+        reader.PreviewDisplay(preview with { Display = config.Display });
+        TestAssert.Equal(4, meter.Writes);
+        TestAssert.True(before.SequenceEqual(meter.Settings), "All original bytes must be restored.");
     }
 
     private static void InventoryUsesHardwareUidAcrossPortChanges()

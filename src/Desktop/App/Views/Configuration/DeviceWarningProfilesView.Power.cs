@@ -12,6 +12,8 @@ namespace RTXLens.App.Views.Configuration;
 
 internal sealed partial class DeviceWarningProfilesView
 {
+    private readonly TextBlock _connectionHint = Caption();
+    private Button? _connections;
     private readonly ToggleSwitch _reducePower = Switch("Enable GPU power limit reduction on warning");
     private readonly ToggleSwitch _autoRestore = Switch("Automatically restore previous limit when warning clears");
     private readonly ComboBox _powerGpu = new() { PlaceholderText = "Select the GPU powered by this connector" };
@@ -54,7 +56,20 @@ internal sealed partial class DeviceWarningProfilesView
         var powerFields = Columns(Field("Target GPU", _powerGpu), Field("Reduce power limit to", limit));
         StackAtNarrowWidth(powerFields, 640);
 
-        var panel = Section("Warning reactions", Stack(_reducePower, powerFields, _autoRestore, _shutdown, _shutdownFields));
+        _connections = ActionButton("Review connection", "settings-action", () =>
+        {
+            if (TopLevel.GetTopLevel(this) is Shell.ShellWindow window)
+            {
+                window.ShowAssociations(_devices.ElementAtOrDefault(_device.SelectedIndex)?.DeviceId,
+                    SelectedSupport?.Connectors.ElementAtOrDefault(_connector.SelectedIndex - (CanSelectAllConnectors ? 1 : 0)));
+            }
+        });
+
+        Watch(_connections, Shell, UpdatePowerAvailability, nameof(Shell.Associations));
+
+        var connection = new WrapPanel { ItemSpacing = 10, Children = { _connectionHint, _connections } };
+        var panel = Section("Warning reactions", Stack(_reducePower, powerFields, connection, _autoRestore, _shutdown, _shutdownFields));
+
         panel.HeaderActions = IconButton("How warning reactions work", DesktopIcons.Info, async () =>
         {
             if (TopLevel.GetTopLevel(this) is Window owner)
@@ -148,6 +163,18 @@ internal sealed partial class DeviceWarningProfilesView
         _powerGpu.IsEnabled = enabled;
         _powerLimit.IsEnabled = enabled && SelectedPowerTarget is { Maximum: > 0 };
         _autoRestore.IsEnabled = enabled;
+
+        if (_connections is not null)
+        {
+            var overview = Shell.Associations;
+            var device = _devices.ElementAtOrDefault(_device.SelectedIndex)?.DeviceId;
+            var connector = SelectedSupport?.Connectors.ElementAtOrDefault(_connector.SelectedIndex - (CanSelectAllConnectors ? 1 : 0));
+            var gpu = PluginId is { } plugin && !string.IsNullOrEmpty(device) ? overview?.Resolve(plugin, device, connector) : null;
+
+            _connections.IsVisible = enabled && overview is not null && PluginId is "wireview-pro2" or "msi-psu";
+            _connectionHint.IsVisible = _connections.IsVisible && gpu is not null && SelectedPowerTarget?.Id != gpu.DeviceId;
+            _connectionHint.Text = _connectionHint.IsVisible ? $"Check the power target. This source is assigned to {overview!.GpuName(gpu!)} ({gpu!.DeviceId})." : null;
+        }
     }
 
     private GpuPowerReaction? ReadReaction()

@@ -172,6 +172,11 @@ internal static class WireViewConfigParserTests
         TestAssert.Equal((byte)0x7F, saved[0]);
 
         frames.Clear();
+        WireViewProReader.WriteAndVerifyConfig(desired, frames.Add, () => desired, _ => { }, persist: false);
+        TestAssert.Equal(2, frames.Count);
+        TestAssert.True(frames.All(frame => frame[0] == 0x06), "Display identification must never send NVM commands.");
+
+        frames.Clear();
         var wrong = (byte[])desired.Clone();
         wrong[44] ^= 1;
 

@@ -19,6 +19,10 @@ internal sealed class TestWireViewReader(WireViewTestState state) : IWireViewDev
 
     public DeviceConfig? ReadConfig() => Access(() => state.ConfigReadFails ? null : state.Configuration);
 
+    public IdentifiedConfig? ReadIdentifiedConfig() => ReadConfig() is { } config ? new("test-meter", config) : null;
+
+    public DeviceConfig PreviewDisplay(DeviceConfig changes) => ApplyConfig(changes);
+
     public DeviceConfig ApplyConfig(DeviceConfig changes) => Access(() =>
     {
         if (changes.EditToken != state.Configuration.EditToken)

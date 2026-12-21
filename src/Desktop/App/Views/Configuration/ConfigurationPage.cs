@@ -25,10 +25,15 @@ namespace RTXLens.App.Views.Configuration;
 internal sealed class ConfigurationPage : UserControl
 {
     private const string MobileAccessTab = "Mobile Access";
+    private const string AssociationsTab = "Hardware associations";
 
     private readonly ContentControl _mobileActions = new() { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly ShellViewModel _shell;
     private readonly ConfigurationEditorViewModel _editor;
+
+    private bool _openAssociations;
+    private HardwareAssociationsView? _hardware;
+    private (string? Address, string? Connector) _target;
 
     private readonly TabControl _tabs = new()
     {
@@ -37,7 +42,6 @@ internal sealed class ConfigurationPage : UserControl
 
     public ConfigurationPage(ShellViewModel shell)
     {
-        // Keep the scrollbar in the shell's right margin so the content stays aligned with the navigation
         Margin = new Thickness(0, 0, -PageScrollbarGutter, 0);
 
         _shell = shell;
@@ -117,7 +121,7 @@ internal sealed class ConfigurationPage : UserControl
             {
                 RealizeSelectedTab();
 
-                actions.IsVisible = !IsMobileAccessSelected;
+                actions.IsVisible = !IsMobileAccessSelected && !Equals((_tabs.SelectedItem as TabItem)?.Header, AssociationsTab);
                 _mobileActions.IsVisible = IsMobileAccessSelected;
 
                 UpdateMessage();
@@ -224,6 +228,20 @@ internal sealed class ConfigurationPage : UserControl
         });
     }
 
+    internal void ShowAssociations(string? address = null, string? connector = null)
+    {
+        _target = (address, connector);
+
+        _hardware?.SelectMonitor(address, connector);
+        _openAssociations = true;
+
+        if (_tabs.Items.OfType<TabItem>().FirstOrDefault(tab => Equals(tab.Header, AssociationsTab)) is { } target)
+        {
+            _tabs.SelectedItem = target;
+            _openAssociations = false;
+        }
+    }
+
     private void PopulateTabs()
     {
         var previous = (_tabs.SelectedItem as TabItem)?.Header as string;
@@ -246,6 +264,15 @@ internal sealed class ConfigurationPage : UserControl
         tabs.Add(Tab("GPU chart profiles", () => new GpuChartProfilesView(_shell)));
         tabs.Add(Tab("Source selections", CreateSources));
 
+        var associations = _tabs.Items.OfType<TabItem>().FirstOrDefault(tab => Equals(tab.Header, AssociationsTab));
+        tabs.Add(associations ?? Tab(AssociationsTab, () =>
+        {
+            _hardware = new HardwareAssociationsView(_shell);
+            _hardware.SelectMonitor(_target.Address, _target.Connector);
+
+            return _hardware;
+        }));
+
         var mobile = _tabs.Items.OfType<TabItem>().FirstOrDefault(tab => Equals(tab.Header, MobileAccessTab));
         tabs.Add(mobile ?? Tab(MobileAccessTab, () =>
         {
@@ -257,7 +284,9 @@ internal sealed class ConfigurationPage : UserControl
         tabs.Add(Tab("Maintenance", CreateMaintenance));
 
         _tabs.ItemsSource = tabs;
-        _tabs.SelectedItem = tabs.FirstOrDefault(tab => Equals(tab.Header, previous)) ?? tabs[0];
+        _tabs.SelectedItem = tabs.FirstOrDefault(tab => Equals(tab.Header, _openAssociations ? AssociationsTab : previous)) ?? tabs[0];
+
+        _openAssociations = false;
 
         RealizeSelectedTab();
     }

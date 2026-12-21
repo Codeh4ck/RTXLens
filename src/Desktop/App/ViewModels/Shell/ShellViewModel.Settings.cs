@@ -187,7 +187,7 @@ internal sealed partial class ShellViewModel
     public void Reconnect()
     {
         _connected = false;
-        _displayedSnapshot = null;
+        IdentificationSnapshot = null;
         _warningShutdown = null;
         Dashboard.Disconnect(Preferences);
         Dashboard.Connection = "Connecting to monitoring service…";

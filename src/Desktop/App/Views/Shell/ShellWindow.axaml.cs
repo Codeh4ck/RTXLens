@@ -319,6 +319,22 @@ internal sealed partial class ShellWindow : LensWindow
 
     private void OpenEvents(object? sender, RoutedEventArgs args) => Navigate(Page.EventLog);
 
+    private void OpenAssociations(object? sender, RoutedEventArgs args) => ShowAssociations();
+
+    internal void ShowAssociations(string? deviceId = null, string? connector = null)
+    {
+        _model.DismissAssociations();
+
+        if (PageHost.Content is not ConfigurationPage)
+        {
+            Navigate(Page.Configuration);
+        }
+
+        (PageHost.Content as ConfigurationPage)?.ShowAssociations(deviceId, connector);
+    }
+
+    private void DismissAssociations(object? sender, RoutedEventArgs args) => _model.DismissAssociations();
+
     private void OpenConfiguration(object? sender, RoutedEventArgs args) => Navigate(Page.Configuration);
 
     private void OpenCurrentWarnings(object? sender, RoutedEventArgs args) => ShowCurrentWarnings();

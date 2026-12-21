@@ -1,3 +1,4 @@
+// ReSharper disable TypeWithSuspiciousEqualityIsUsedInRecord.Global
 namespace RTXLens.Contracts.Discovery;
 
 public sealed record HardwareInventory(Guid MachineId, string MachineName, HardwareDevice[] Devices, string[] UnavailablePlugins);

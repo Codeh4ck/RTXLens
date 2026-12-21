@@ -39,6 +39,7 @@ public sealed class DashboardViewModel : ObservableObject
     public string WarningSummary { get; private set; } = "Waiting for shared warning state";
     public ObservableCollection<HardwarePanelViewModel> Panels { get; } = [];
     public GpuStatusViewModel GpuStatus { get; } = new();
+    public Func<string, string, string?>? FindMsiGpu { get; set; }
     public Func<string, (string Id, string Name)?>? FindWireViewGpu { get; set; }
     public ObservableCollection<HardwarePanelViewModel> ReportingPanels { get; } = [];
     public bool HasAlternativeGpuStatus { get; private set; }
@@ -213,10 +214,30 @@ public sealed class DashboardViewModel : ObservableObject
 
             if (activePanel == WireViewIdentity.Id && Panels.FirstOrDefault(panel => panel.IsWireView)?.DisplayedDeviceId is { } meter)
             {
-                deviceId = FindWireViewGpu?.Invoke(meter)?.Id ?? deviceId;
+                if (FindWireViewGpu is { } resolve)
+                {
+                    deviceId = resolve(meter)?.Id;
+                }
             }
 
-            GpuStatus.Apply(snapshot, _configuration, preferences, now, deviceId);
+            var msi = Panels.FirstOrDefault(panel => panel.IsMsi);
+            if (activePanel == MsiIdentity.Id && FindMsiGpu is { } find && msi is { DisplayedDeviceId: { } psu, Msi.SingleActiveConnector: { } connector })
+            {
+                deviceId = find(psu, connector);
+            }
+
+            switch (activePanel)
+            {
+                case MsiIdentity.Id when FindMsiGpu is not null && deviceId is null:
+                    GpuStatus.Clear("Assign this connector to a GPU under Hardware associations.");
+                    break;
+                case WireViewIdentity.Id when FindWireViewGpu is not null && deviceId is null:
+                    GpuStatus.Clear("Assign this WireView to a GPU under Hardware associations.");
+                    break;
+                default:
+                    GpuStatus.Apply(snapshot, _configuration, preferences, now, deviceId);
+                    break;
+            }
         }
 
         if (updateDetails)

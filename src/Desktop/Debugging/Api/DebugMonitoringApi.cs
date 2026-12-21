@@ -15,7 +15,7 @@ using RTXLens.Plugins.WireView.Contracts.Input;
 
 namespace RTXLens.Debugging.Api;
 
-public sealed class DebugMonitoringApi(DebugSession session, TimeProvider clock) : IMonitoringApi
+public sealed partial class DebugMonitoringApi(DebugSession session, TimeProvider clock) : IMonitoringApi
 {
     public Task<Contracts.Updates.ServiceVersionResponse?> GetVersionAsync(CancellationToken token) =>
         Task.FromResult<Contracts.Updates.ServiceVersionResponse?>(new(1, "1.0.0"));
@@ -73,8 +73,8 @@ public sealed class DebugMonitoringApi(DebugSession session, TimeProvider clock)
     public Task DeleteDeviceWarningProfileAsync(string id, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-
         session.UpdateWorkstationProfiles([.. Profiles.Profiles.Where(item => item.Id != id)]);
+
         return Task.CompletedTask;
     }
 
@@ -82,14 +82,20 @@ public sealed class DebugMonitoringApi(DebugSession session, TimeProvider clock)
     {
         token.ThrowIfCancellationRequested();
 
+        RestoreExpiredDisplays();
         var configuration = session.GetSimulatedWireViewConfiguration(deviceId) ?? throw new IOException("The simulated WireView Pro II is not available.");
+
         return Task.FromResult(configuration with { });
     }
 
     public Task<DeviceConfig> ApplyWireViewConfigurationAsync(string deviceId, DeviceConfig changes, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        return Task.FromResult(session.ApplySimulatedWireViewConfiguration(deviceId, changes));
+        RestoreExpiredDisplays();
+
+        return _displays.ContainsKey(deviceId)
+            ? throw new ArgumentException("Restore the display before editing settings.")
+            : Task.FromResult(session.ApplySimulatedWireViewConfiguration(deviceId, changes));
     }
 
     public Task<NvidiaDeviceInfo[]> GetNvidiaDevicesAsync(CancellationToken token) =>

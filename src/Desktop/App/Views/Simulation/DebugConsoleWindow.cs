@@ -165,6 +165,7 @@ internal sealed class DebugConsoleWindow : LensWindow
             Children =
             {
                 Caption("Enable both simulation switches. Enable Simulate WireView on any GPU to add a meter to the WireView Pro II tab. Change polling in Configuration."),
+                Switch("Add a virtual MSI PSU to Hardware associations (outputs wired to virtual GPUs 1 and 2)", workstation, nameof(workstation.IdentificationPsu)),
                 new WrapPanel
                 {
                     ItemSpacing = 8, LineSpacing = 8,

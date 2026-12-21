@@ -13,6 +13,11 @@ namespace RTXLens.Client.Http;
 public interface IMonitoringApi
 {
     Uri Address { get; }
+
+    Task<IdentificationFrame> IdentificationAsync(IdentificationRequest request, CancellationToken token) => throw new NotSupportedException();
+    Task<AssociationOverview> GetAssociationsAsync(CancellationToken token) => throw new NotSupportedException();
+    Task<AssociationOverview> SaveAssociationsAsync(HardwareAssociations changes, CancellationToken token) => throw new NotSupportedException();
+    Task<DisplayIdentification[]> IdentifyDisplayAsync(DisplayRequest request, bool restore, CancellationToken token) => throw new NotSupportedException();
     Task<RTXLens.Contracts.Updates.ServiceVersionResponse?> GetVersionAsync(CancellationToken token);
     Task<HealthResponse> GetHealthAsync(CancellationToken token);
     Task<PluginCatalog> GetPluginsAsync(CancellationToken token);

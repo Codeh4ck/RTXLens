@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Cors;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
 using RTXLens.Contracts.Errors;
 using RTXLens.Core.Diagnostics;
 using RTXLens.Plugins.WireView.Contracts.Common;
@@ -106,7 +107,15 @@ internal static class WireViewDeviceEndpoints
             try
             {
                 var changes = ReadWriteRequest(body);
-                var applied = await WireViewAccess.ExecuteAsync(runtime, plugin => Target(plugin, context).ApplyConfig(changes), token);
+                var guard = context.RequestServices.GetService<IWireViewDisplayGuard>();
+
+                var applied = await WireViewAccess.ExecuteAsync(runtime, plugin =>
+                {
+                    var reader = Target(plugin, context);
+                    guard?.CheckSettingsAccess(reader);
+
+                    return reader.ApplyConfig(changes);
+                }, token);
 
                 logger.LogActivity(LogLevel.Information, "wireview.config-applied", ActivitySource, "Device settings saved and verified.");
 

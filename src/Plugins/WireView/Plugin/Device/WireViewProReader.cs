@@ -338,9 +338,27 @@ public sealed class WireViewProReader : IWireViewDeviceReader
     public DeviceConfig? ReadConfig() => WithConfigPort((port, payload) =>
         ParseConfig(payload, payload[2]) with { EditToken = ReadEditToken(port, payload), FirmwareVersion = _firmwareVersion });
 
+    public IdentifiedConfig? ReadIdentifiedConfig() => WithConfigPort<IdentifiedConfig>((port, payload) =>
+    {
+        var uid = ReadUid(port) ?? throw new ArgumentException("Cannot verify the WireView identity.");
+        var config = ParseConfig(payload, payload[2]) with
+        {
+            FirmwareVersion = _firmwareVersion,
+            EditToken = ReadEditToken(port, payload, uid)
+        };
+
+        return new(HardwareId(uid), config);
+    });
+
+    private static string HardwareId(byte[] uid) => $"wireview/{Convert.ToHexString(SHA256.HashData(uid))}";
+
     public byte[]? ReadConfigRaw() => WithConfigPort((_, payload) => payload);
 
-    public DeviceConfig ApplyConfig(DeviceConfig changes) => WithConfigPort((port, original) =>
+    public DeviceConfig ApplyConfig(DeviceConfig changes) => ApplyConfig(changes, persist: true);
+
+    public DeviceConfig PreviewDisplay(DeviceConfig changes) => ApplyConfig(changes, persist: false);
+
+    private DeviceConfig ApplyConfig(DeviceConfig changes, bool persist) => WithConfigPort((port, original) =>
     {
         var token = ReadEditToken(port, original);
         if (token is null)
@@ -353,14 +371,24 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             throw new ConfigurationConflictException();
         }
 
+        if (!persist)
+        {
+            changes = ParseConfig(original, original[2]) with { Display = changes.Display };
+        }
+
         var desired = WireViewConfigCodec.Patch(original, changes, _firmwareVersion);
+        if (!persist)
+        {
+            original.AsSpan(0, original[2] == 0 ? 64 : original[2] == 1 ? 65 : 68).CopyTo(desired);
+        }
+
         if (desired.AsSpan().SequenceEqual(original))
         {
             return ParseConfig(original, original[2]) with { EditToken = token, FirmwareVersion = _firmwareVersion };
         }
 
         var saved = WriteAndVerifyConfig(desired, frame => port.Write(frame, 0, frame.Length),
-            () => ReadConfigPayload(port), Thread.Sleep);
+            () => ReadConfigPayload(port), Thread.Sleep, persist);
 
         return ParseConfig(saved, saved[2]) with { EditToken = ReadEditToken(port, saved), FirmwareVersion = _firmwareVersion };
     }) ?? throw new IOException("Could not read WireView settings before applying changes.");
@@ -431,14 +459,14 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         return length == legacySize ? payload[..length] : null;
     }
 
-    private string? ReadEditToken(IWireViewPort port, byte[] payload)
+    private string? ReadEditToken(IWireViewPort port, byte[] payload, byte[]? uid = null)
     {
         if (_firmwareVersion < WireViewSettingsValidation.MinimumWritableFirmware || payload.Length != WireViewConfigCodec.Size(payload[2]))
         {
             return null;
         }
 
-        var uid = ReadUid(port);
+        uid ??= ReadUid(port);
         return uid is null ? null : Convert.ToHexString(SHA256.HashData([_firmwareVersion, .. uid, .. payload.AsSpan(2)]));
     }
 
@@ -451,14 +479,18 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         return uid is null || uid.All(value => value == 0) || uid.All(value => value == byte.MaxValue) ? null : uid;
     }
 
-    internal static byte[] WriteAndVerifyConfig(byte[] desired, Action<byte[]> send, Func<byte[]?> read, Action<int> delay)
+    internal static byte[] WriteAndVerifyConfig(byte[] desired, Action<byte[]> send, Func<byte[]?> read, Action<int> delay, bool persist = true)
     {
         foreach (var frame in ConfigWriteFrames(desired))
         {
             send(frame);
         }
 
-        ReadBack(desired, read, delay);
+        var verified = ReadBack(desired, read, delay);
+        if (!persist)
+        {
+            return verified;
+        }
 
         send(NvmFrame(NvmStore));
         delay(250);
@@ -519,7 +551,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
                 }
 
                 var uid = ReadUid(port);
-                var id = uid is null ? null : $"wireview/{Convert.ToHexString(SHA256.HashData(uid))}";
+                var id = uid is null ? null : HardwareId(uid);
 
                 devices.Add((name.ToLowerInvariant(), identity.Model, id, identity.Product != DeviceProduct.Phanteks));
             }

@@ -109,6 +109,7 @@ internal static class MonitoringEndpoints
             return Results.Json(reader?.GetTelemetry() ?? [], AppJsonContext.Default.GpuTelemetryArray);
         }).WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
 
+        app.MapAssociationEndpoints();
         app.MapVersionEndpoint();
 
         app.MapConfigurationEndpoints();
@@ -123,7 +124,7 @@ internal static class MonitoringEndpoints
         });
     }
 
-    private static bool IsLocalDesktop(HttpContext context) => IsLoopbackConnection(context) && WarningProfileEndpoints.IsLocalClient(context.Request);
+    internal static bool IsLocalDesktop(HttpContext context) => IsLoopbackConnection(context) && WarningProfileEndpoints.IsLocalClient(context.Request);
 
     private static bool IsLocalWidget(HttpContext context)
     {

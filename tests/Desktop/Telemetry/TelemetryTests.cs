@@ -1,5 +1,6 @@
 using RTXLens.Contracts.Alerts;
 using RTXLens.Contracts.Enums;
+using RTXLens.Contracts.Discovery;
 using RTXLens.Contracts.Sensors;
 using RTXLens.Presentation.Notifications;
 using RTXLens.Presentation.Settings;
@@ -13,6 +14,7 @@ internal static class TelemetryTests
 {
     public static void Run(TestRunner runner)
     {
+        runner.Run(MatchesIndependentActivityWithoutPinSensors);
         runner.Run(PinHeightUsesAFixedUpwardScale);
         runner.Run(MissingValuesNeverDisplayAsZero);
         runner.Run(PeakHistoryCanBeClearedAcrossDevices);
@@ -21,6 +23,47 @@ internal static class TelemetryTests
         runner.Run(VoltageBarsFillUpwardFromTheAxisMinimum);
         runner.Run(PowerRangeFollowsCableRating);
         runner.Run(PinValuesUseAtMostTwoDecimals);
+    }
+
+    private static void MatchesIndependentActivityWithoutPinSensors()
+    {
+        var inventory = new HardwareInventory(Guid.NewGuid(), "Test", [
+            new("generic-nvidia", "pci1", "RTX 5090", "gpu1", []),
+            new("generic-nvidia", "pci2", "RTX 5090", "gpu2", []),
+            new("wireview-pro2", "COM7", "WireView", "meter", []),
+            new("msi-psu", "psu", "PSU", "supply", []) { Connectors = ["1", "2"] }
+        ], []);
+        var meter = new MonitorSource("wireview-pro2", "meter", null);
+        var connector = new MonitorSource("msi-psu", "supply", "1");
+        var origin = DateTimeOffset.UtcNow;
+        var independent = Replay();
+        TestAssert.Equal("gpu2", independent.Match(meter).GpuId);
+        TestAssert.Equal("gpu1", independent.Match(connector).GpuId);
+        TestAssert.Equal(null, independent.Match(connector with { ConnectorId = "2" }).GpuId);
+        TestAssert.Equal(null, Replay(tied: true).Match(meter).GpuId);
+        TestAssert.Equal(null, Replay(stale: true).Match(meter).GpuId);
+        TestAssert.Equal(null, Replay(quiet: true).Match(meter).GpuId);
+
+        ConnectionMatcher Replay(bool tied = false, bool stale = false, bool quiet = false)
+        {
+            var matcher = new ConnectionMatcher(inventory);
+            for (var t = 0; t < 45; t++)
+            {
+                var now = origin.AddSeconds(t);
+                var a = t % 7 < 3 ? 1 : 0;
+                var b = tied ? a : ConnectionMatcher.Level(t);
+                matcher.Add(new(1, t, now, [
+                    new(new("generic-nvidia", "pci1", SensorComponent.GpuCore, SensorMetric.Utilization), SensorUnit.Percent, a * 75, now),
+                    new(new("generic-nvidia", "pci2", SensorComponent.GpuBoard, SensorMetric.Power), SensorUnit.Watts, 60 + b * 90, now),
+                    new(new("wireview-pro2", "COM7", SensorComponent.GpuConnector, SensorMetric.Current, 1),
+                        SensorUnit.Amperes, 2 + b * (quiet ? 0.01 : 4) + Math.Sin(t) * 0.05, stale ? origin : now.AddSeconds(1)),
+                    new(new("msi-psu", "psu", SensorComponent.PsuConnector, SensorMetric.Current, ConnectorId: "1"),
+                        SensorUnit.Amperes, 3 + a * 19, now)
+                ], [], []), origin);
+            }
+
+            return matcher;
+        }
     }
 
     private static void PinHeightUsesAFixedUpwardScale()

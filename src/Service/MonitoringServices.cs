@@ -30,6 +30,10 @@ public static class MonitoringServices
         services.AddSingleton<PluginRuntimeManager>();
         services.AddSingleton<HardwareCatalog>();
         services.AddSingleton<HardwareInventoryService>();
+        services.AddSingleton<HardwareAssociationService>();
+        services.AddSingleton<WireViewIdentificationService>();
+        services.AddSingleton<Plugins.WireView.Device.IWireViewDisplayGuard>(provider => provider.GetRequiredService<WireViewIdentificationService>());
+        services.AddHostedService(provider => provider.GetRequiredService<WireViewIdentificationService>());
         services.AddSingleton<ActivityLoggerProvider>();
         services.AddSingleton<ILoggerProvider>(provider => provider.GetRequiredService<ActivityLoggerProvider>());
         services.AddLogging(logging => logging.AddFilter<ActivityLoggerProvider>(null, LogLevel.Information));
@@ -60,8 +64,10 @@ public static class MonitoringServices
         }
 
         services.AddSingleton<MonitoringActivity>();
+
         services.AddSingleton(provider => new ForegroundFrameRate(debugInstance ? "RTXLens-FrameRate-Debug" : "RTXLens-FrameRate",
             provider.GetRequiredService<TimeProvider>(), provider.GetRequiredService<ILogger<ForegroundFrameRate>>()));
+
         services.AddHostedService(provider => provider.GetRequiredService<ForegroundFrameRate>());
         services.AddHostedService<SnapshotBroadcastService>();
         services.AddHostedService<HardwareDiscoveryService>();

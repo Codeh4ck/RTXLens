@@ -24,8 +24,14 @@ namespace RTXLens.App.ViewModels.Shell;
 
 internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 {
+    private readonly CancellationTokenSource _stop = new();
+    private readonly DispatcherTimer _displayTimer;
+    private readonly DispatcherTimer _frameRateTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly PreferencesStore _store;
     private readonly Func<Uri, HttpClient> _createHttpClient;
+    private readonly int _desktopSession = GetDesktopSession();
+    private readonly Lock _recordingModeLock = new();
+
     private HttpClient _http = null!;
     private MonitoringApiClient _liveApi = null!;
     private PluginCatalog? _liveCatalog;
@@ -34,20 +40,14 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     private MonitoringSession _session = null!;
     private CancellationTokenSource? _connectionStop;
     private Task _connectionTask = Task.CompletedTask;
-    private readonly CancellationTokenSource _stop = new();
-    private readonly DispatcherTimer _displayTimer;
-    private readonly DispatcherTimer _frameRateTimer = new() { Interval = TimeSpan.FromSeconds(1) };
-    private readonly int _desktopSession = GetDesktopSession();
     private bool _readingFrameRate;
     private Task _pacingRequest = Task.CompletedTask;
     private Guid? _framePacingCapture;
     private Guid? _framePacingInstance;
     private long _framePacingSequence;
     private bool _frameRateVisible = true;
-    private SensorSnapshot? _displayedSnapshot;
     private DateTimeOffset _nextFreshnessCheck;
     private bool _connected;
-    private readonly Lock _recordingModeLock = new();
     private bool _started;
     private bool _disposed;
 
@@ -187,7 +187,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
             if (!status.Connected)
             {
-                _displayedSnapshot = null;
+                IdentificationSnapshot = null;
 
                 UpdateForegroundFrameRate(null);
                 Recorder.AcceptForegroundFrameRate(null, available: false);
@@ -598,7 +598,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         }
 
         var now = DateTimeOffset.UtcNow;
-        if (!force && ReferenceEquals(snapshot, _displayedSnapshot))
+        if (!force && ReferenceEquals(snapshot, IdentificationSnapshot))
         {
             if (now >= _nextFreshnessCheck)
             {
@@ -609,7 +609,9 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
             return;
         }
 
-        _displayedSnapshot = snapshot;
+        IdentificationSnapshot = snapshot;
+
+        CheckAssociations(snapshot, now);
         _nextFreshnessCheck = now.AddSeconds(1);
 
         var detailPanelId = ShowFanCurve ? MsiIdentity.Id : Dashboard.SelectedPanel?.Id;

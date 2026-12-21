@@ -20,9 +20,94 @@ internal static class HardwareInventoryTests
     public static async Task RunAsync(TestRunner runner)
     {
         runner.Run(RejectsUnusableIdentifiers);
+        runner.Run(AssociationsFollowHardware);
+        await runner.RunAsync(AssociationEndpointsAreLocalAsync);
+        await runner.RunAsync(RestoresDisplayAfterRestartAsync);
         await runner.RunAsync(IdentifiesGpusAndDetectsReplacementsAsync);
         await runner.RunAsync(RestrictsInventoryToLocalDesktopAsync);
         await runner.RunAsync(ServesCachedGpuTelemetryAsync);
+    }
+
+    private static void AssociationsFollowHardware()
+    {
+        var gpu = new HardwareDevice("generic-nvidia", "pci1", "RTX 5090", "uuid", []);
+        var meter = new HardwareDevice("wireview-pro2", "com1", "WireView", "uid", []);
+        var psu = new HardwareDevice("msi-psu", "hid", "PSU", "serial", []) { Connectors = ["1", "2"] };
+        var inventory = new HardwareInventory(Guid.NewGuid(), "PC", [gpu, meter, psu], []);
+        var settings = HardwareAssociations.Empty(inventory.MachineId);
+        var wire = new HardwareLink(new(meter.PluginId, "uid", null), "uuid", "Manual", default);
+        var connector = new HardwareLink(new(psu.PluginId, "serial", "2"), "uuid", "Manual", default);
+        var now = DateTimeOffset.UtcNow;
+        var saved = settings.ValidateChanges(inventory, settings with { Links = [wire, connector] }, now);
+        var moved = new AssociationOverview(inventory with
+        {
+            Devices = [gpu with { DeviceId = "pci3" }, meter with { DeviceId = "com5" }, psu]
+        }, saved, []);
+        TestAssert.Equal("pci3", moved.Resolve("wireview-pro2", "COM5")?.DeviceId);
+        TestAssert.Equal("pci3", moved.Resolve("msi-psu", "hid", "2")?.DeviceId);
+        TestAssert.Equal(null, moved.Resolve("msi-psu", "hid", "1"));
+        var replaced = moved with { Inventory = inventory with { Devices = [gpu with { HardwareId = "new" }, meter] } };
+        TestAssert.Equal(null, replaced.Resolve("wireview-pro2", "com1"));
+        TestAssert.Throws<ArgumentException>(() => settings.ValidateChanges(inventory, settings with { Links = [wire, wire] }, now));
+        TestAssert.Throws<ArgumentException>(() => settings.ValidateChanges(inventory, settings with { Links = [wire with { GpuId = "missing" }] }, now));
+        TestAssert.Throws<ArgumentException>(() => settings.ValidateChanges(inventory, settings with
+        {
+            Links = [connector with { Source = connector.Source with { ConnectorId = "3" } }]
+        }, now));
+    }
+
+    private static async Task AssociationEndpointsAreLocalAsync()
+    {
+        await using var host = await MonitoringTestHost.StartWithoutPluginsAsync();
+        const string url = "/hardware/associations";
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Add("Origin", "https://example.com");
+        using var denied = await host.Client.SendAsync(request);
+        TestAssert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+        var json = AppJsonContext.Default;
+        var snapshot = await host.Client.GetFromJsonAsync(url, json.AssociationOverview);
+        var original = snapshot!.Settings;
+        using var saved = await host.Client.PutAsJsonAsync(url, original, json.HardwareAssociations);
+        TestAssert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        using var stale = await host.Client.PutAsJsonAsync(url, original, json.HardwareAssociations);
+        TestAssert.Equal(HttpStatusCode.PreconditionFailed, stale.StatusCode);
+        TestAssert.Equal(1L, (await host.Client.GetFromJsonAsync(url, json.AssociationOverview))!.Settings.Revision);
+    }
+
+    private static async Task RestoresDisplayAfterRestartAsync()
+    {
+        await using var host = await MonitoringTestHost.StartWithoutPluginsAsync();
+        var state = new WireViewTestState();
+        var original = state.Configuration.Display! with { BackgroundColor = 0xff110011, BackgroundBitmapId = 1 };
+        state.Configuration = state.Configuration with { Display = original };
+        using var reader = new TestWireViewReader(state);
+        var request = new DisplayRequest("test-meter", 1);
+        using var first = Service();
+        TestAssert.Throws<ArgumentException>(() => first.Change(reader, request, false));
+        state.Sample = state.Sample with { FaultStatus = 0 };
+        TestAssert.Throws<ArgumentException>(() => first.Change(reader, request with { HardwareId = "replacement" }, false));
+        first.Change(reader, request, false);
+        TestAssert.True(original.BackgroundColor != state.Configuration.Display!.BackgroundColor, "The selected meter must change color.");
+        TestAssert.Throws<ArgumentException>(() => first.CheckSettingsAccess(reader));
+        using var restarted = Service();
+        TestAssert.Equal(1, restarted.Status.Length);
+        var highlighted = state.Configuration;
+        state.Configuration = highlighted with { Display = highlighted.Display! with { BackgroundColor = 0xff222222 } };
+        TestAssert.Throws<ArgumentException>(() => restarted.Change(reader, request, true));
+        TestAssert.Equal(1, restarted.Status.Length);
+        state.Configuration = highlighted;
+        state.Configuration = state.Configuration with { FanDutyMin = 48, Display = state.Configuration.Display with { TimeoutS = 42 } };
+        restarted.Change(reader, request, true);
+        TestAssert.Equal(original with { TimeoutS = 42 }, state.Configuration.Display);
+        TestAssert.Equal((byte)48, state.Configuration.FanDutyMin);
+        TestAssert.Equal(0, restarted.Status.Length);
+        restarted.Change(reader, request with { Rotate = true }, false);
+        TestAssert.Equal((byte)1, state.Configuration.Display!.Rotation);
+        restarted.Change(reader, request, true);
+        TestAssert.Equal(original.Rotation, state.Configuration.Display!.Rotation);
+
+        WireViewIdentificationService Service() => new(NullLogger<WireViewIdentificationService>.Instance, TimeProvider.System,
+            null!, null!, new RuntimeConfigurationFile(host.ConfigurationPath));
     }
 
     private static void RejectsUnusableIdentifiers()
@@ -91,6 +176,13 @@ internal static class HardwareInventoryTests
         TestAssert.Equal("pci-a", readings.Single(gpu => gpu.Primary).DeviceId);
         TestAssert.True(readings.All(gpu => gpu.BoardWatts == 320 && gpu.HardwareId is null), "Duplicate identifiers cannot identify a card.");
         TestAssert.Equal(2, source.Reads);
+        const string url = "/hardware/identification/session";
+        var json = AppJsonContext.Default;
+        using var started = await host.Client.PostAsJsonAsync(url, new IdentificationRequest(null), json.IdentificationRequest);
+        started.EnsureSuccessStatusCode();
+        var session = (await started.Content.ReadFromJsonAsync(json.IdentificationFrame))!.Session;
+        using var stopped = await host.Client.PostAsJsonAsync(url, new IdentificationRequest(session, true), json.IdentificationRequest);
+        stopped.EnsureSuccessStatusCode();
     }
 
     private static async Task RestrictsInventoryToLocalDesktopAsync()
