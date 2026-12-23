@@ -43,10 +43,35 @@ public sealed record ConnectorWarningLimits(double OvercurrentAmperes, int Overc
 
 public sealed record GpuPowerReaction(string GpuId, uint TargetMilliwatts, bool AutoRestore = true)
 {
+    public const string AssociatedGpu = "associated";
+
     public bool IsValid() => !string.IsNullOrWhiteSpace(GpuId) && GpuId.Length <= 128 && TargetMilliwatts > 0;
 }
 
-public sealed record PowerTarget(string Id, string Name, uint Minimum, uint Maximum);
+public sealed record PowerTarget(string Id, string Name, uint Minimum, uint Maximum)
+{
+    public static PowerTarget? Associated(PowerTarget[] targets, WarningProfileTarget[] sources, string? plugin, string? device)
+    {
+        if (plugin == "asus-astral")
+        {
+            var cards = sources.Where(source => source.PluginId == plugin).Select(source => source.DeviceId).ToHashSet();
+            targets = [.. targets.Where(gpu => string.IsNullOrEmpty(device) ? cards.Count == 0 || cards.Contains(gpu.Id) : gpu.Id == device)];
+        }
+
+        if (targets.Length == 0)
+        {
+            return null;
+        }
+
+        var minimum = targets.Max(target => target.Minimum);
+        var maximum = targets.Min(target => target.Maximum);
+
+        return minimum <= maximum && maximum > 0
+            ? new(GpuPowerReaction.AssociatedGpu, "Associated GPU", minimum, maximum)
+            : null;
+    }
+}
+
 public sealed record HeldGpuLimit(string GpuId, uint Original, uint Applied, bool Restoring = false);
 public sealed record WarningProfileTarget(string PluginId, string DeviceId, string Name);
 

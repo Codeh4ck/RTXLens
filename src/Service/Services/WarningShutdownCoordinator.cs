@@ -23,8 +23,7 @@ internal sealed class WindowsWarningShutdown : IWarningShutdown
     {
         var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "shutdown.exe"))
         {
-            UseShellExecute = false,
-            CreateNoWindow = true
+            UseShellExecute = false, CreateNoWindow = true
         };
 
         foreach (var argument in new[] { "/s", "/t", "0", "/d", "p:0:0", "/c", "RTX Lens protection warning" })
@@ -33,6 +32,7 @@ internal sealed class WindowsWarningShutdown : IWarningShutdown
         }
 
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the Windows shutdown command.");
+
         try
         {
             if (!process.WaitForExit(5000))
@@ -44,7 +44,6 @@ internal sealed class WindowsWarningShutdown : IWarningShutdown
         }
         catch (Exception error) when (error is InvalidOperationException or Win32Exception)
         {
-            // The process already started. Its outcome cannot safely be retried.
             return ShutdownOutcome.Unconfirmed;
         }
     }
@@ -52,10 +51,12 @@ internal sealed class WindowsWarningShutdown : IWarningShutdown
 
 internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile configurationFile, TimeProvider clock, IWarningShutdown shutdown, ILogger<WarningShutdownCoordinator> logger)
 {
-    private readonly Lock _gate = new();
+    private readonly Lock _lock = new();
     private readonly Dictionary<string, Countdown> _countdowns = new(StringComparer.Ordinal);
     private readonly DateTimeOffset _boot = clock.GetUtcNow() - TimeSpan.FromMilliseconds(Environment.TickCount64);
+
     private volatile bool _requested;
+
     private bool _rejected;
     private DateTimeOffset _retryAfter;
     private int _retryDelaySeconds;
@@ -77,9 +78,13 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
         }
 
         var remaining = new HashSet<string>(StringComparer.Ordinal);
+        WarningShutdownCandidate? due = null;
+        var earliest = DateTimeOffset.MaxValue;
+
         foreach (var warning in candidates)
         {
             remaining.Add(warning.Key);
+
             if (!_countdowns.ContainsKey(warning.Key))
             {
                 logger.LogActivity(LogLevel.Warning, "protection.shutdown-countdown", warning.Source,
@@ -88,8 +93,8 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
             }
 
             if (!_countdowns.TryGetValue(warning.Key, out var timer) || timer.Profile != warning.Profile
-                || timer.Limits != warning.Limits || warning.ObservedAt < timer.Last
-                || warning.ObservedAt - timer.Last > warning.MaxAge)
+                                                                     || timer.Limits != warning.Limits || warning.ObservedAt < timer.Last
+                                                                     || warning.ObservedAt - timer.Last > warning.MaxAge)
             {
                 timer = new(warning.Profile, warning.Limits, warning.ObservedAt, warning.ObservedAt, warning.Source);
             }
@@ -97,27 +102,13 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
             timer = timer with { Last = warning.ObservedAt };
             _countdowns[warning.Key] = timer;
 
-            if (_rejected || warning.ObservedAt < _retryAfter
-                || warning.ObservedAt - timer.Start < TimeSpan.FromSeconds(warning.Profile.ShutdownAfterSeconds!.Value))
-            {
-                continue;
-            }
+            var deadline = timer.Start.AddSeconds(warning.Profile.ShutdownAfterSeconds!.Value);
 
-            var outcome = Request(warning);
-            if (outcome is ShutdownOutcome.Accepted or ShutdownOutcome.Unconfirmed)
+            if (!_rejected && warning.ObservedAt >= _retryAfter && warning.ObservedAt >= deadline
+                && (deadline < earliest || (deadline == earliest && string.CompareOrdinal(warning.Key, due?.Key) < 0)))
             {
-                _requested = true;
-                return;
-            }
-
-            if (outcome == ShutdownOutcome.Rejected)
-            {
-                _rejected = true;
-            }
-            else
-            {
-                _retryDelaySeconds = _retryDelaySeconds == 0 ? 5 : Math.Min(60, _retryDelaySeconds * 2);
-                _retryAfter = warning.ObservedAt.AddSeconds(_retryDelaySeconds);
+                earliest = deadline;
+                due = warning;
             }
         }
 
@@ -129,11 +120,29 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
             logger.LogActivity(LogLevel.Information, "protection.shutdown-cancelled", countdown.Source,
                 "Shutdown countdown ended because the warning is no longer confirmed.");
         }
+
+        if (due is null)
+        {
+            return;
+        }
+
+        var outcome = Request(due, candidates);
+
+        switch (outcome)
+        {
+            case ShutdownOutcome.Rejected:
+                _rejected = true;
+                break;
+            case ShutdownOutcome.RetryableFailure:
+                _retryDelaySeconds = _retryDelaySeconds == 0 ? 5 : Math.Min(60, _retryDelaySeconds * 2);
+                _retryAfter = due.ObservedAt.AddSeconds(_retryDelaySeconds);
+                break;
+        }
     }
 
     public WarningShutdownReason? ReadAfterBoot()
     {
-        lock (_gate)
+        lock (_lock)
         {
             var reason = Read();
             return reason is not null && _boot > reason.BootTime.AddSeconds(5) ? reason : null;
@@ -142,7 +151,7 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
 
     public void Acknowledge(string id)
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (ReadAfterBoot()?.Id == id)
             {
@@ -164,26 +173,38 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
         }
     }
 
-    private ShutdownOutcome Request(WarningShutdownCandidate warning)
+    private ShutdownOutcome Request(WarningShutdownCandidate warning, IReadOnlyList<WarningShutdownCandidate> candidates)
     {
+        var others = candidates
+            .Where(item => item.Observation.Id != warning.Observation.Id)
+            .DistinctBy(item => item.Observation.Id)
+            .Select(item => $"{item.Observation.DeviceId} · {item.Definition.Title} · {item.Profile.Name}");
+
+        var detail = string.Join(Environment.NewLine, others.Prepend($"{warning.Observation.DeviceId} · {warning.Observation.Detail}"));
+
         var reason = new WarningShutdownReason(Guid.NewGuid().ToString("N"), clock.GetUtcNow(), _boot,
-            warning.Source, warning.Profile.Name, warning.Definition.Title, warning.Observation.Detail);
+            warning.Source, warning.Profile.Name, warning.Definition.Title, detail);
 
         return Request(reason, () => true)!.Value;
     }
 
     public ShutdownOutcome? RequestMobile(WarningState warning, Func<bool> isCurrent) =>
         Request(new WarningShutdownReason(Guid.NewGuid().ToString("N"), clock.GetUtcNow(), _boot, warning.PluginId,
-            "Mobile warning action", warning.Title, warning.Detail), isCurrent);
+            "Mobile warning action", warning.Title, $"{warning.DeviceId} · {warning.Detail}"), isCurrent);
 
     private ShutdownOutcome? Request(WarningShutdownReason reason, Func<bool> isCurrent)
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (!isCurrent())
+            {
                 return null;
+            }
+
             if (_requested)
+            {
                 return ShutdownOutcome.Accepted;
+            }
 
             var recorded = false;
 
@@ -199,16 +220,18 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
 
                 var outcome = shutdown.Request();
                 _requested = outcome is ShutdownOutcome.Accepted or ShutdownOutcome.Unconfirmed;
-                if (outcome == ShutdownOutcome.Unconfirmed)
+
+                switch (outcome)
                 {
-                    logger.LogActivity(LogLevel.Error, "protection.shutdown-unconfirmed", reason.Source,
-                        "Windows did not confirm the shutdown outcome. Further requests are suspended.", reason.Warning, eventViewer: true);
-                }
-                else if (outcome == ShutdownOutcome.Rejected)
-                {
-                    logger.LogActivity(LogLevel.Error, "protection.shutdown-rejected", reason.Source,
-                        "Windows rejected the shutdown command.", reason.Warning, eventViewer: true);
-                    RemoveFailedReason();
+                    case ShutdownOutcome.Unconfirmed:
+                        logger.LogActivity(LogLevel.Error, "protection.shutdown-unconfirmed", reason.Source,
+                            "Windows did not confirm the shutdown outcome. Further requests are suspended.", reason.Warning, eventViewer: true);
+                        break;
+                    case ShutdownOutcome.Rejected:
+                        logger.LogActivity(LogLevel.Error, "protection.shutdown-rejected", reason.Source,
+                            "Windows rejected the shutdown command.", reason.Warning, eventViewer: true);
+                        RemoveFailedReason();
+                        break;
                 }
 
                 return outcome;

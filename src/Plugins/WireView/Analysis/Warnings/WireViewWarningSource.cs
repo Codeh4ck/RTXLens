@@ -53,7 +53,7 @@ public sealed class WireViewWarningSource : IWarningSource
             continue;
 
             void Fault(string typeId, ushort mask) => observations.Add(new WarningObservation(PluginId, reading.Identity.DeviceId, typeId,
-                true, (flags & mask) != 0, "Reported by WireView Pro II firmware."));
+                true, (flags & mask) != 0, "Reported by WireView Pro II firmware.") { TrackMissingDevice = true });
         }
 
         var currentPins = snapshot.AllSensors().Where(reading => reading.Identity.PluginId == PluginId

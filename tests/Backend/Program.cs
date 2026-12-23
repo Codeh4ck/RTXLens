@@ -36,6 +36,7 @@ await runner.RunAsync(ForegroundFrameRateTests.SendsDisplayRefreshRateWhenTheDes
 runner.Run(ForegroundFrameRateTests.WidgetChoosesTheActiveDesktopWithoutADesktopApp);
 await runner.RunAsync(ForegroundFrameRateTests.WidgetCanReadFpsFromItsLocalOriginAsync);
 runner.Run(PowerLimitReadbackTests.KeepsRestoreTargetWhenOnlyEnforcedLimitChanges);
+await runner.RunAsync(WarningPowerTests.ProtectsOnlyAssociatedCardsAsync);
 ConnectorProfileTests.Run(runner);
 SettingsProfileTests.Run(runner);
 await DeviceWarningProfileTests.RunAsync(runner);

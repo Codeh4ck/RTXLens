@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace RTXLens.Contracts.Warnings;
 
 public sealed record WarningObservation(string PluginId, string DeviceId, string TypeId, bool Available, bool Active, string Detail)
@@ -6,7 +8,13 @@ public sealed record WarningObservation(string PluginId, string DeviceId, string
     public string? ConnectorId { get; init; }
     public WarningThreshold? Threshold { get; init; }
 
-    [System.Text.Json.Serialization.JsonIgnore]
+    [JsonIgnore]
+    public WarningPolicy? NotificationPolicy { get; init; }
+
+    [JsonIgnore]
+    public bool TrackMissingDevice { get; init; }
+
+    [JsonIgnore]
     public bool IncludeConnectorInId { get; init; }
 
     public string Id => PluginId + "/" + Uri.EscapeDataString(DeviceId) + "/" + TypeId

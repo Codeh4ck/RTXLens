@@ -69,9 +69,7 @@ internal sealed class WarningsConfigurationView : UserControl
             var model = editor.NvidiaWarnings;
             temperatureFields.Content = model is null
                 ? Alert("The NVIDIA plugin is unavailable.", "warning")
-                : Columns(
-                    Temperature("Core", model, nameof(model.CoreWarningEnabled), nameof(model.CoreTemperatureWarningC)),
-                    Temperature("VRAM", model, nameof(model.MemoryWarningEnabled), nameof(model.MemoryTemperatureWarningC)));
+                : TemperatureSettings(model);
 
             if (model is not null)
             {
@@ -80,6 +78,54 @@ internal sealed class WarningsConfigurationView : UserControl
         }, nameof(editor.NvidiaWarnings));
 
         return temperature;
+    }
+
+    private static Control TemperatureSettings(GenericNvidiaSettingsEditorViewModel model)
+    {
+        var picker = new ComboBox { ItemTemplate = new FuncDataTemplate<GpuChoice>((choice, _) => new TextBlock { Text = choice.Name }) };
+
+        var target = Field("GPU", picker);
+        var fields = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var panel = Stack(target, fields);
+
+        picker.SelectionChanged += (_, _) =>
+        {
+            if (picker.SelectedItem is not GpuChoice choice)
+            {
+                return;
+            }
+
+            if (choice.Id is null)
+            {
+                fields.Content = Thresholds(model);
+                return;
+            }
+
+            var profile = model.TemperaturesFor(choice.Id);
+            var policy = PolicyFields(profile.Policy);
+            var custom = Stack(Thresholds(profile),
+                Switch("Customize notifications for this GPU", profile, nameof(profile.CustomNotifications)), policy);
+
+            BindTo(policy, IsVisibleProperty, profile, nameof(profile.CustomNotifications));
+            BindTo(custom, IsVisibleProperty, profile, nameof(profile.Custom));
+
+            fields.Content = Stack(Switch("Override default temperature warnings", profile, nameof(profile.Custom)), custom);
+        };
+
+        Watch(panel, model, () =>
+        {
+            var selected = (picker.SelectedItem as GpuChoice)?.Id;
+            GpuChoice[] choices = [new(null, "All GPUs · Default settings"), .. model.TemperatureTargets];
+            picker.ItemsSource = choices;
+            picker.SelectedItem = choices.FirstOrDefault(choice => choice.Id == selected) ?? choices[0];
+            target.IsVisible = choices.Length > 2 || model.HasTemperatureOverrides;
+        }, nameof(model.TemperatureTargets));
+
+        return panel;
+
+        static Control Thresholds(object source) => Columns(
+            Temperature("Core", source, nameof(model.CoreWarningEnabled), nameof(model.CoreTemperatureWarningC)),
+            Temperature("VRAM", source, nameof(model.MemoryWarningEnabled), nameof(model.MemoryTemperatureWarningC)));
     }
 
     private static Control CreateNotifications(ConfigurationEditorViewModel editor)
@@ -154,7 +200,7 @@ internal sealed class WarningsConfigurationView : UserControl
         return Section("Per-warning overrides", overrideBody);
     }
 
-    private static Control Temperature(string label, GenericNvidiaSettingsEditorViewModel model, string enable, string threshold)
+    private static Control Temperature(string label, object model, string enable, string threshold)
     {
         var value = NumberField($"{label} warning threshold (°C)", model, threshold, 30, 120);
         BindTo(value, IsEnabledProperty, model, enable);
@@ -176,7 +222,7 @@ internal sealed class WarningsConfigurationView : UserControl
     {
         var stack = new StackPanel { Spacing = 12 };
         stack.Children.AddRange(controls);
-        
+
         return stack;
     }
 

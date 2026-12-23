@@ -12,6 +12,7 @@ internal static class GenericNvidiaEditorTests
         runner.Run(RefreshPreservesSelectionWithoutEditingTheDraft);
         runner.Run(PreservesAdditionalGpusWhenDisconnected);
         runner.Run(DisabledWarningsAndTransientNumberInputRemainSafe);
+        runner.Run(TemperatureProfilesSurviveReorderingAndDisconnection);
     }
 
     private static void PreservesAdditionalGpusWhenDisconnected()
@@ -43,6 +44,31 @@ internal static class GenericNvidiaEditorTests
         TestAssert.Equal(0, edits);
         TestAssert.True(editor.Matches(options), "Resolving a legacy device name must not dirty a draft.");
         TestAssert.Equal("pci-stable", editor.Build().DeviceId);
+    }
+
+    private static void TemperatureProfilesSurviveReorderingAndDisconnection()
+    {
+        var options = new GenericNvidiaOptions();
+        var editor = new GenericNvidiaSettingsEditorViewModel(options);
+        editor.SetDevices([new("gpu-1", "5090", "0"), new("gpu-2", "5090", "1")]);
+        var second = editor.TemperaturesFor("gpu-2");
+        second.Custom = true;
+        second.CoreTemperatureWarningC = 76;
+        second.MemoryWarningEnabled = false;
+        second.CustomNotifications = true;
+        second.Policy.NotifyOnStart = false;
+        TestAssert.False(editor.Matches(options), "Changing one GPU should dirty the draft.");
+        var saved = editor.Build();
+        TestAssert.Equal(81d, saved.CoreTemperatureWarningC);
+        TestAssert.True(saved.TemperatureOverrides["gpu-2"] is { CoreC: 76, MemoryC: null, Notifications.NotifyOnStart: false },
+            "Only the selected GPU should have custom settings.");
+        var reload = new GenericNvidiaSettingsEditorViewModel(saved);
+        reload.SetDevices([new("gpu-1", "5090", "0")]);
+        TestAssert.Equal(2, reload.TemperatureTargets.Length);
+        reload.SetDevices([new("gpu-2", "5090", "1"), new("gpu-1", "5090", "0")]);
+        TestAssert.True(reload.Matches(saved), "Discovery order should not change temperature settings.");
+        reload.TemperaturesFor("gpu-2").Custom = false;
+        TestAssert.True(reload.Matches(options), "Turning off the override restores shared settings.");
     }
 
     private static void DisabledWarningsAndTransientNumberInputRemainSafe()

@@ -5,6 +5,7 @@ namespace RTXLens.Hardware.Nvidia.Diagnostics;
 
 public interface INvidiaPowerControl : IDisposable
 {
+    string? HardwareId { get; }
     (uint Minimum, uint Maximum, uint Requested, uint? Enforced) Read();
     void Change(uint expected, uint target);
 }
@@ -31,6 +32,18 @@ public sealed class NvmlPowerControl : INvidiaPowerControl
         _fields = api.Get<NvmlApi.GetFields>("nvmlDeviceGetFieldValues");
         _enforced = api.Get<NvmlApi.GetUInt>("nvmlDeviceGetEnforcedPowerLimit");
         _configured = api.Get<NvmlApi.GetUInt>("nvmlDeviceGetPowerManagementLimit");
+    }
+
+    public string? HardwareId
+    {
+        get
+        {
+            var buffer = new byte[96];
+
+            return _api.Get<NvmlApi.GetUuid>("nvmlDeviceGetUUID") is { } read && read(_device, buffer, (uint)buffer.Length) == 0
+                ? NvidiaDiagnosticsReader.ParseUuid(buffer)
+                : null;
+        }
     }
 
     public static NvmlPowerControl Open(string gpuId)

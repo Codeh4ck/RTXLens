@@ -202,8 +202,10 @@ internal sealed class MobileWarningActionsWindow : LensWindow
         var hasSelectedLimit = lowPower || _gpuEdited || (options.Settings.GpuId == gpu?.Id && options.Settings.PowerMilliwatts is not null);
 
         var mismatches = hasSelectedLimit && gpu is { Maximum: > 0 }
-            ? options.Profiles.Where(profile => profile.GpuId == gpu.Id && profile.PowerMilliwatts != SelectedLimit)
-                .Select(profile => $"• {profile.Name} ({Watts(profile.PowerMilliwatts)})").ToArray()
+            ? options.Profiles
+                .Where(profile => (profile.GpuId == gpu.Id || profile.GpuId == GpuPowerReaction.AssociatedGpu) && profile.PowerMilliwatts != SelectedLimit)
+                .Select(profile => $"• {profile.Name} ({Watts(profile.PowerMilliwatts)})")
+                .ToArray()
             : [];
 
         SetAlert(_mismatch, mismatches.Length == 0 ? null

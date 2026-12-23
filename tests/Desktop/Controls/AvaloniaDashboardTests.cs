@@ -392,6 +392,44 @@ internal static class AvaloniaDashboardTests
         }
     }
 
+    public static void EditsPerGpuTemperatures(string? screenshotDirectory)
+    {
+        using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(_ => "{}")) { BaseAddress = address });
+        shell.Configuration.Receive(new ConfigurationSnapshot(1, new ServiceConfiguration
+        {
+            Plugins = new Dictionary<string, PluginSettings> { ["generic-nvidia"] = new() }
+        }));
+        shell.Configuration.SetNvidiaDevices([new("gpu-1", "GeForce RTX 5090", "0"), new("gpu-2", "GeForce RTX 5090", "1")]);
+        var view = new WarningsConfigurationView(shell);
+        var window = new Window { Width = 980, Height = 560, Content = view, RequestedThemeVariant = ThemeVariant.Dark };
+        window.Show();
+        try
+        {
+            ((TabControl)view.Content!).SelectedIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            var picker = Find<ComboBox>("GPU");
+            picker.SelectedIndex = 2;
+            Dispatcher.UIThread.RunJobs();
+            Find<ToggleSwitch>("Override default temperature warnings").SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            Find<ToggleSwitch>("Customize notifications for this GPU").SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            Find<NumericUpDown>("Core warning threshold (°C)").SetCurrentValue(NumericUpDown.ValueProperty, 76m);
+            Dispatcher.UIThread.RunJobs();
+            var profiles = shell.Configuration.NvidiaWarnings!.Build().TemperatureOverrides;
+            TestAssert.Equal(76d, profiles["gpu-2"].CoreC);
+            TestAssert.True(profiles.Count == 1 && profiles["gpu-2"].Notifications is not null, "Only GPU 2 has custom settings.");
+            AvaloniaControlsTests.Capture(window, screenshotDirectory, "multi-temperature.png");
+            picker.SelectedIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal(false, Find<ToggleSwitch>("Override default temperature warnings").IsChecked);
+        }
+        finally
+        {
+            window.Close();
+        }
+
+        T Find<T>(string name) where T : Control => view.GetVisualDescendants().OfType<T>().Single(item => AutomationProperties.GetName(item) == name);
+    }
+
     public static void EditsExistingPluginConfigurationModel(string? screenshotDirectory)
     {
         using var shell = CreateShell();
@@ -2058,6 +2096,8 @@ internal static class AvaloniaDashboardTests
             var workstation = session.Workstation;
             workstation.Enabled = true;
             TestAssert.Equal(4, device.ItemCount);
+            var powerTarget = editor.GetVisualDescendants().OfType<ComboBox>().Single(input => AutomationProperties.GetName(input) == "Target GPU");
+            TestAssert.Equal("Associated GPU", powerTarget.SelectedItem as string);
             workstation.Add(true);
             var added = workstation.Cards.Last();
             TestAssert.Equal(5, device.ItemCount);

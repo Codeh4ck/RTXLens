@@ -5,7 +5,8 @@ namespace RTXLens.Contracts.Warnings;
 
 public sealed record WarningIncident(Guid Id, string Kind, string Title, string Source, DateTimeOffset StartedAt, DateTimeOffset? EndedAt, string Status)
 {
-    public static WarningIncident Capture(Guid id, WarningState state, DateTimeOffset capturedAt, SensorReading[] readings, bool includeGpuContext)
+    public static WarningIncident Capture(Guid id, WarningState state, DateTimeOffset capturedAt, SensorReading[] readings, bool includeGpuContext,
+        string? gpuDeviceId = null)
     {
         var valid = readings
             .Where(reading => reading is { Quality: ReadingQuality.Valid, Value: { } value } && double.IsFinite(value))
@@ -18,8 +19,21 @@ public sealed record WarningIncident(Guid Id, string Kind, string Title, string 
             CapturedAt = capturedAt,
             Connector = int.TryParse(state.ConnectorId, out var connector) ? connector : null,
             Thresholds = state.Thresholds,
-            Readings = [.. valid.Where(reading => reading.Identity.PluginId == state.PluginId && reading.Identity.DeviceId == state.DeviceId).Take(512)],
-            GpuReadings = includeGpuContext ? [.. valid.Where(reading => reading.Identity.IsGpuStatus() || reading.Identity.IsGpuDiagnostic()).Take(512)] : []
+            Readings =
+            [
+                .. valid.Where(reading => reading.Identity.PluginId == state.PluginId && reading.Identity.DeviceId == state.DeviceId
+                                                                                      && (state.ConnectorId is null ||
+                                                                                          reading.Identity.ConnectorId is null ||
+                                                                                          reading.Identity.ConnectorId == state.ConnectorId))
+                    .Take(512)
+            ],
+            GpuReadings = includeGpuContext
+                ?
+                [
+                    .. valid.Where(reading => (gpuDeviceId is null || reading.Identity.DeviceId == gpuDeviceId)
+                                              && (reading.Identity.IsGpuStatus() || reading.Identity.IsGpuDiagnostic())).Take(512)
+                ]
+                : []
         };
     }
 

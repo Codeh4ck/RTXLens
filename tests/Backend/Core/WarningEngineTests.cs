@@ -1,6 +1,8 @@
 using RTXLens.Plugins.WireView.Contracts.Warnings;
 using RTXLens.Plugins.Asus.Contracts.Warnings;
 using RTXLens.Plugins.GenericNvidia.Contracts.Warnings;
+using RTXLens.Plugins.GenericNvidia.Contracts.Configuration;
+using System.Text.Json;
 using RTXLens.Contracts.Alerts;
 using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Enums;
@@ -27,6 +29,7 @@ internal static class WarningEngineTests
         runner.Run(GlobalMuteAndEnableApplyImmediately);
         runner.Run(OverridesAndIntervalChangesApplyLive);
         runner.Run(ChartProfilesDoNotOverrideNvidiaWarnings);
+        runner.Run(GpuTemperaturesFollowEachDevice);
         runner.Run(RejectsInvalidPolicyAndLeavesMsiWithoutInventedWarnings);
     }
     private static void DefaultsUseFiveSecondsWithoutRepetition()
@@ -129,6 +132,39 @@ internal static class WarningEngineTests
         TestAssert.Equal(2L, engine.Evaluate(WarningTestData.Frame(10), config, WarningTestData.Start.AddSeconds(10)).Sequence);
         config = config with { Warnings = config.Warnings with { Overrides = [] } };
         TestAssert.Equal(3L, engine.Evaluate(WarningTestData.Frame(15), config, WarningTestData.Start.AddSeconds(15)).Sequence);
+    }
+
+    private static void GpuTemperaturesFollowEachDevice()
+    {
+        var config = WarningTestData.Configuration();
+        var policy = new WarningPolicy { NotifyOnStart = false, ClearAfterSeconds = 0 };
+        var options = new GenericNvidiaOptions
+        {
+            PollingMode = GpuPollingMode.All,
+            TemperatureOverrides = new() { ["gpu2"] = new(70, null, policy) }
+        };
+        config.Plugins["generic-nvidia"] = new() { Options = JsonSerializer.SerializeToElement(options) };
+        var engine = new WarningEngine(WarningTestData.Registry());
+        var frame = WarningTestData.Frame(0, 75);
+        var core = frame.Sensors[0];
+        var second = core with { Identity = core.Identity with { DeviceId = "gpu2" } };
+        var memory = second with { Identity = second.Identity with { Component = SensorComponent.GpuMemory }, Value = 99 };
+        var both = frame with { AdditionalSensors = [second, memory] };
+        var warning = engine.Evaluate(both, config, frame.Timestamp).States.Single();
+        TestAssert.Equal("gpu2", warning.DeviceId);
+        TestAssert.Equal(70d, warning.Thresholds.Single().Limit);
+        TestAssert.Equal(0L, warning.NotificationSequence);
+
+        var missing = engine.Evaluate(frame, config, frame.Timestamp).States.Single();
+        TestAssert.Equal(WarningPhase.Unavailable, missing.Phase);
+        TestAssert.Equal(warning.EpisodeId, missing.EpisodeId);
+        var swapped = frame with { Sensors = [second with { Value = 60 }], AdditionalSensors = [core with { Value = 90 }] };
+        var other = engine.Evaluate(swapped, config, frame.Timestamp).States.Single();
+        TestAssert.Equal("gpu0", other.DeviceId);
+        TestAssert.Equal(1L, other.NotificationSequence);
+
+        options.TemperatureOverrides["gpu2"] = new(150, null);
+        TestAssert.Throws<ArgumentException>(() => options.Validate());
     }
 
     private static void ChartProfilesDoNotOverrideNvidiaWarnings()

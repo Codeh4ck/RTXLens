@@ -24,7 +24,7 @@ internal sealed class DebugPowerSimulation(HardwareCatalog hardware, TimeProvide
             || frame.Pins.Any(p => p?.Identity is not { Channel: >= 1 and <= 6,
                 Component: SensorComponent.GpuPin or SensorComponent.PsuPin,
                 Metric: SensorMetric.Current or SensorMetric.Voltage } id || !ValidId(id.PluginId) || !ValidId(id.DeviceId))
-            || frame.Flags.Any(f => f is null || !ValidId(f.PluginId) || !ValidId(f.DeviceId) || !ValidId(f.TypeId))
+            || frame.Flags.Any(f => !ValidId(f.PluginId) || !ValidId(f.DeviceId) || !ValidId(f.TypeId))
             || (frame.History is { } history && !ValidHistory(history)))
         {
             throw new ArgumentException("Invalid debug connector frame.");
@@ -100,7 +100,7 @@ internal sealed class DebugPowerSimulation(HardwareCatalog hardware, TimeProvide
             var observation = warning.Observation;
 
             if (!pins.Any(p => p.Identity.PluginId == observation.PluginId && p.Identity.DeviceId == observation.DeviceId
-                && (p.Identity.ConnectorId is null || enabled.Any(profile => profile.Id == observation.ProfileId && profile.ConnectorId == p.Identity.ConnectorId))))
+                && p.Identity.ConnectorId == observation.ConnectorId))
             {
                 continue;
             }
@@ -144,8 +144,7 @@ internal sealed class DebugPowerSimulation(HardwareCatalog hardware, TimeProvide
         void Remember(ConfiguredWarning warning)
         {
             var typeId = "debug/" + warning.Observation.TypeId;
-            var profile = enabled.First(p => p.Id == warning.Observation.ProfileId);
-            var observation = warning.Observation with { TypeId = typeId, DeviceId = profile.PowerReduction!.GpuId };
+            var observation = warning.Observation with { TypeId = typeId };
 
             if (!observation.Active && !_episodes.ContainsKey(observation.Id))
             {
@@ -169,13 +168,19 @@ internal sealed class DebugPowerSimulation(HardwareCatalog hardware, TimeProvide
             return device;
         }
 
-        var matches = profiles.Where(p => p.PluginId == plugin && p.ConnectorId == connector).ToArray();
+        var matches = profiles.Where(p => p.PluginId == plugin && (p.ConnectorId is null || p.ConnectorId == connector)).ToArray();
         if (matches.Select(p => p.PowerReduction!.GpuId).Distinct().Count() != 1)
         {
             return null;
         }
 
-        var devices = matches.Select(p => p.DeviceId ?? (plugin == AsusIdentity.Id ? p.PowerReduction!.GpuId : device)).Distinct().ToArray();
+        var devices = matches
+            .Select(p => p.DeviceId ?? (plugin == AsusIdentity.Id && p.PowerReduction!.GpuId != GpuPowerReaction.AssociatedGpu
+                ? p.PowerReduction.GpuId
+                : null))
+            .Distinct()
+            .ToArray();
+
         return devices.Length == 1 ? devices[0] : null;
     }
 }

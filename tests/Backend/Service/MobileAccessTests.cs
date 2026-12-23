@@ -261,7 +261,7 @@ internal static class MobileAccessTests
         var configuration = new RuntimeConfigurationFile(Path.Combine(root, "settings.json"));
         var discovery = new ProfileGpuDiscovery(clock, NullLogger<ProfileGpuDiscovery>.Instance);
         using var power = new WarningPowerService(configuration, discovery, clock, NullLogger<WarningPowerService>.Instance,
-            id => id == gpuId ? driver : throw new ArgumentException("Wrong test GPU."));
+            new TestWarningHardware(), id => id == gpuId ? driver : throw new ArgumentException("Wrong test GPU."));
         var shutdown = new WarningShutdownCoordinator(configuration, clock, actuator, NullLogger<WarningShutdownCoordinator>.Instance);
         var paths = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["SettingsProfiles:Directory"] = root }).Build();
         var settingsStore = new SettingsProfileStore(paths, NullLogger<SettingsProfileStore>.Instance);
@@ -278,7 +278,7 @@ internal static class MobileAccessTests
         var now = clock.GetUtcNow();
         var automatic = new WarningState(observed.Id, observed.PluginId, gpuId, observed.TypeId, definition.Title,
             "Pin 2 exceeded its limit", WarningPhase.Active, Guid.NewGuid().ToString("N"), now, new(), 1, now);
-        var mobile = automatic with { Id = "mobile-source", EpisodeId = Guid.NewGuid().ToString("N"), PluginId = "msi-psu", DeviceId = "test-psu" };
+        var mobile = automatic with { Id = "mobile-source", EpisodeId = Guid.NewGuid().ToString("N"), PluginId = "msi-psu", DeviceId = "test-psu", ConnectorId = "2" };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = timeout.Token;
 
@@ -421,6 +421,7 @@ internal static class MobileAccessTests
 
     private sealed class TestPowerControl(uint initial) : INvidiaPowerControl
     {
+        public string HardwareId => "uuid-2";
         private volatile uint _current = initial;
         public uint Current => _current;
         public System.Collections.Concurrent.ConcurrentQueue<uint> Writes { get; } = new();

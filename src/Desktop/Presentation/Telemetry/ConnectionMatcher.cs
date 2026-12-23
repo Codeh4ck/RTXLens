@@ -25,50 +25,8 @@ public sealed class ConnectionMatcher(HardwareInventory inventory)
         .Where(device => device.HardwareId is not null)
         .ToDictionary(device => device.HardwareId!);
 
-    public static HashSet<MonitorSource> AutomaticSources(AssociationOverview overview, SensorSnapshot? snapshot, DateTimeOffset now)
-    {
-        var inventory = overview.Inventory;
-        var gpus = inventory.Devices.Where(device => device.PluginId == NvidiaIdentity.Id).ToArray();
-        HashSet<MonitorSource> matches = [];
-
-        if (snapshot is null || gpus is not [{ HardwareId: not null, PreviousHardwareId: null }]
-            || inventory.UnavailablePlugins.Contains(NvidiaIdentity.Id))
-        {
-            return matches;
-        }
-
-        var currents = snapshot.AllSensors().Where(item => item is
-        {
-            Identity: { Component: SensorComponent.GpuConnector or SensorComponent.PsuConnector, Metric: SensorMetric.Current },
-            Quality: ReadingQuality.Valid, Value: >= 0 and < double.PositiveInfinity
-        } && now - item.ObservedAt < TimeSpan.FromSeconds(5)).ToArray();
-
-        foreach (var plugin in new[] { WireViewIdentity.Id, MsiIdentity.Id })
-        {
-            var monitors = inventory.Devices.Where(device => device.PluginId == plugin).ToArray();
-            if (monitors is not [{ HardwareId: { } id, PreviousHardwareId: null } monitor] || inventory.UnavailablePlugins.Contains(plugin))
-            {
-                continue;
-            }
-
-            var readings = currents.Where(item => item.Identity.PluginId == plugin && item.Identity.DeviceId == monitor.DeviceId).ToArray();
-            var connectors = plugin == MsiIdentity.Id ? monitor.Connectors : new string?[] { null };
-
-            if (readings.Length != connectors.Length || !readings.Select(item => item.Identity.ConnectorId).ToHashSet().SetEquals(connectors)
-                || readings.Where(item => item.Value > 0.1).ToArray() is not [var active])
-            {
-                continue;
-            }
-
-            var source = new MonitorSource(plugin, id, active.Identity.ConnectorId);
-            if (!overview.Settings.Links.Any(link => link.Source == source || (link.Source.PluginId == plugin && link.GpuId is not null)))
-            {
-                matches.Add(source);
-            }
-        }
-
-        return matches;
-    }
+    public static HashSet<MonitorSource> AutomaticSources(AssociationOverview overview, SensorSnapshot? snapshot, DateTimeOffset now) =>
+        overview.AutomaticSources(snapshot, now);
 
     public static int StageSeconds(int stage) => stage is 0 or 4 ? 3 : HoldSeconds;
 

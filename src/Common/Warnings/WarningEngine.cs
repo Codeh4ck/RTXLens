@@ -71,7 +71,7 @@ public sealed class WarningEngine
             if (!_entries.ContainsKey(observation.Id))
             {
                 var definition = configured.GetValueOrDefault(observation.Id)?.Definition ?? _definitions[observation.TypeId];
-                var policy = configured.GetValueOrDefault(observation.Id)?.Policy ?? options.PolicyFor(observation.TypeId);
+                var policy = configured.GetValueOrDefault(observation.Id)?.Policy ?? observation.NotificationPolicy ?? options.PolicyFor(observation.TypeId);
 
                 var thresholds = observations.Values
                     .Where(item => item.PluginId == observation.PluginId
@@ -89,14 +89,17 @@ public sealed class WarningEngine
 
             if ((entry.Observation.ProfileId is not null && !configured.ContainsKey(id))
                 || !configuration.Plugins.TryGetValue(entry.Observation.PluginId, out var plugin) || !plugin.Enabled
-                || (!observations.Values.Any(observation => observation.PluginId == entry.Observation.PluginId && observation.DeviceId == entry.Observation.DeviceId)
+                || (!observations.Values.Any(observation => observation.PluginId == entry.Observation.PluginId
+                        && (observation.TrackMissingDevice || observation.DeviceId == entry.Observation.DeviceId))
                     && observations.Values.Any(observation => observation.PluginId == entry.Observation.PluginId)))
             {
                 _entries.Remove(id);
                 continue;
             }
 
-            var policy = configured.GetValueOrDefault(id)?.Policy ?? options.PolicyFor(entry.Observation.TypeId);
+            var policy = configured.GetValueOrDefault(id)?.Policy ?? observations.GetValueOrDefault(id, entry.Observation).NotificationPolicy
+                ?? options.PolicyFor(entry.Observation.TypeId);
+
             var notificationsEnabled = options.NotificationsEnabled;
             var notifyEnabled = (!entry.NotificationsEnabled && notificationsEnabled) || (!entry.Policy.NotifyOnStart && policy.NotifyOnStart);
 

@@ -74,7 +74,7 @@ internal sealed class SnapshotBroadcastService(
                     snapshot = evaluated.Snapshot with { Warnings = warnings };
 
                     shutdown.Evaluate(evaluated.Shutdowns);
-                    power?.Observe(activeProfiles, observations, warnings);
+                    power?.Observe(activeProfiles, observations, warnings, snapshot);
                 });
 
                 TelemetryMetrics.SnapshotDuration.Record(Stopwatch.GetElapsedTime(started).TotalMilliseconds);

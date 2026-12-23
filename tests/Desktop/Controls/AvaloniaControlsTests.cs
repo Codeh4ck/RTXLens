@@ -31,6 +31,7 @@ internal static class AvaloniaControlsTests
             .SetupWithoutStarting();
 
         var runner = new TestRunner();
+        runner.Run(() => AvaloniaDashboardTests.EditsPerGpuTemperatures(screenshotDirectory));
         runner.Run(() => AvaloniaDashboardTests.OpensWarningHistory(screenshotDirectory));
 #if TELEMETRY_DEBUG
         runner.Run(AvaloniaDashboardTests.SimulationUsesSavedMsiConnectorProfile);

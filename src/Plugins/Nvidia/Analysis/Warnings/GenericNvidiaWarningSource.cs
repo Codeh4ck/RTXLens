@@ -39,15 +39,21 @@ public sealed class GenericNvidiaWarningSource : IWarningSource
 
         var readings = snapshot.AllSensors()
             .Where(reading => reading.Identity.PluginId == PluginId && reading is { Quality: ReadingQuality.Valid, Value: { } value } &&
-                              double.IsFinite(value) && snapshot.Timestamp - reading.ObservedAt <= TimeSpan.FromMilliseconds(settings.StaleAfterMs))
+                              double.IsFinite(value) && reading.ObservedAt <= snapshot.Timestamp &&
+                              snapshot.Timestamp - reading.ObservedAt <= TimeSpan.FromMilliseconds(settings.StaleAfterMs))
             .ToArray();
 
         var observations = new List<WarningObservation>();
 
         foreach (var device in readings.GroupBy(reading => reading.Identity.DeviceId))
         {
-            Add(GenericNvidiaWarningIds.CoreTemperature, "Core temperature", SensorComponent.GpuCore, options.CoreTemperatureWarningC);
-            Add(GenericNvidiaWarningIds.MemoryTemperature, "VRAM temperature", SensorComponent.GpuMemory, options.MemoryTemperatureWarningC);
+            var profile = options.TemperatureOverrides.GetValueOrDefault(device.Key);
+
+            Add(GenericNvidiaWarningIds.CoreTemperature, "Core temperature", SensorComponent.GpuCore,
+                profile is null ? options.CoreTemperatureWarningC : profile.CoreC);
+
+            Add(GenericNvidiaWarningIds.MemoryTemperature, "VRAM temperature", SensorComponent.GpuMemory,
+                profile is null ? options.MemoryTemperatureWarningC : profile.MemoryC);
 
             continue;
 
@@ -58,6 +64,8 @@ public sealed class GenericNvidiaWarningSource : IWarningSource
 
                 observations.Add(new WarningObservation(PluginId, device.Key, typeId, threshold is null || temperature is not null, temperature >= threshold, detail)
                 {
+                    NotificationPolicy = profile?.Notifications,
+                    TrackMissingDevice = options.PollingMode != GpuPollingMode.Selected,
                     Threshold = threshold is { } configured
                         ? new(title, SensorUnit.Celsius, configured, temperature, temperature.HasValue ? temperature >= configured : null)
                         : null

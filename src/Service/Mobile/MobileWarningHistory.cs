@@ -6,12 +6,13 @@ using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Sensors;
 using RTXLens.Contracts.Warnings;
 using RTXLens.Core.Diagnostics;
+using RTXLens.Service.Services;
 using RTXLens.Plugins.Msi.Contracts;
 using RTXLens.Plugins.WireView.Contracts;
 
 namespace RTXLens.Service.Mobile;
 
-internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarningHistory> logger)
+internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarningHistory> logger, IWarningHardware? hardware = null)
 {
     private const int MaxRecords = 2_000;
     private const long MaxDiskBytes = 64L * 1024 * 1024;
@@ -66,7 +67,10 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
 
                     if (warning.Phase == WarningPhase.Active && !records.ContainsKey(id))
                     {
-                        var incident = WarningIncident.Capture(id, warning, now, readings, includeGpuContext: warning.PluginId is WireViewIdentity.Id or MsiIdentity.Id);
+                        var external = warning.PluginId is WireViewIdentity.Id or MsiIdentity.Id;
+                        var overview = external && ReferenceEquals(readings, liveReadings) ? hardware?.Latest : null;
+                        var gpu = overview?.Resolve(warning.PluginId, warning.DeviceId, warning.ConnectorId);
+                        var incident = WarningIncident.Capture(id, warning, now, readings, external, gpu?.DeviceId);
                         var stored = Save(incident);
 
                         records.Add(id, stored);

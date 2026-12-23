@@ -31,6 +31,7 @@ public static class MonitoringServices
         services.AddSingleton<HardwareCatalog>();
         services.AddSingleton<HardwareInventoryService>();
         services.AddSingleton<HardwareAssociationService>();
+        services.AddSingleton<IWarningHardware>(provider => provider.GetRequiredService<HardwareAssociationService>());
         services.AddSingleton<WireViewIdentificationService>();
         services.AddSingleton<Plugins.WireView.Device.IWireViewDisplayGuard>(provider => provider.GetRequiredService<WireViewIdentificationService>());
         services.AddHostedService(provider => provider.GetRequiredService<WireViewIdentificationService>());

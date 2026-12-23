@@ -1,3 +1,6 @@
+using RTXLens.Contracts.Enums;
+using RTXLens.Contracts.Sensors;
+
 namespace RTXLens.Contracts.Discovery;
 
 public sealed record MonitorSource(string PluginId, string HardwareId, string? ConnectorId);
@@ -82,6 +85,51 @@ public sealed record AssociationOverview(HardwareInventory Inventory, HardwareAs
         return link?.GpuId is { } gpu
             ? Inventory.Devices.FirstOrDefault(item => item.PluginId == "generic-nvidia" && item.HardwareId == gpu)
             : null;
+    }
+
+    public HashSet<MonitorSource> AutomaticSources(SensorSnapshot? snapshot, DateTimeOffset now)
+    {
+        var inventory = Inventory;
+        var gpus = inventory.Devices.Where(device => device.PluginId == "generic-nvidia").ToArray();
+        HashSet<MonitorSource> matches = [];
+
+        if (snapshot is null || gpus is not [{ HardwareId: not null, PreviousHardwareId: null }]
+            || inventory.UnavailablePlugins.Contains("generic-nvidia"))
+        {
+            return matches;
+        }
+
+        var currents = snapshot.AllSensors().Where(item => item is
+        {
+            Identity: { Component: SensorComponent.GpuConnector or SensorComponent.PsuConnector, Metric: SensorMetric.Current },
+            Quality: ReadingQuality.Valid, Value: >= 0 and < double.PositiveInfinity
+        } && item.ObservedAt <= now && now - item.ObservedAt < TimeSpan.FromSeconds(5)).ToArray();
+
+        foreach (var plugin in new[] { "wireview-pro2", "msi-psu" })
+        {
+            var monitors = inventory.Devices.Where(device => device.PluginId == plugin).ToArray();
+            if (monitors is not [{ HardwareId: { } id, PreviousHardwareId: null } monitor] || inventory.UnavailablePlugins.Contains(plugin))
+            {
+                continue;
+            }
+
+            var readings = currents.Where(item => item.Identity.PluginId == plugin && item.Identity.DeviceId == monitor.DeviceId).ToArray();
+            var connectors = plugin == "msi-psu" ? monitor.Connectors : new string?[] { null };
+
+            if (readings.Length != connectors.Length || !readings.Select(item => item.Identity.ConnectorId).ToHashSet().SetEquals(connectors)
+                || readings.Where(item => item.Value > 0.1).ToArray() is not [var active])
+            {
+                continue;
+            }
+
+            var source = new MonitorSource(plugin, id, active.Identity.ConnectorId);
+            if (!Settings.Links.Any(link => link.Source == source || (link.Source.PluginId == plugin && link.GpuId is not null)))
+            {
+                matches.Add(source);
+            }
+        }
+
+        return matches;
     }
 
     public string GpuName(HardwareDevice gpu) => Settings.Names.FirstOrDefault(alias => alias.HardwareId == gpu.HardwareId)?.Name ?? gpu.Name;

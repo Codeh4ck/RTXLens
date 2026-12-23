@@ -25,7 +25,7 @@ internal static class MobileAccessRegistration
 
         services.AddSingleton(provider => new MobileWarningHistory(
             Path.Combine(Path.GetDirectoryName(provider.GetRequiredService<RuntimeConfigurationFile>().Path)!, "mobile-warning-history"),
-            provider.GetRequiredService<ILogger<MobileWarningHistory>>()));
+            provider.GetRequiredService<ILogger<MobileWarningHistory>>(), provider.GetRequiredService<IWarningHardware>()));
 
         services.AddSingleton(provider => new MobileHistoryEndpoints(provider.GetRequiredService<MobileWarningHistory>(),
             provider.GetRequiredService<SafeguardJournalService>(), provider.GetRequiredService<TimeProvider>(),

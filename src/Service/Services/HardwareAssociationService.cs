@@ -5,12 +5,22 @@ using RTXLens.Service.Configuration;
 
 namespace RTXLens.Service.Services;
 
-internal sealed class HardwareAssociationService(RuntimeConfigurationFile file, HardwareInventoryService inventory, TimeProvider clock)
+internal interface IWarningHardware
 {
+    AssociationOverview? Latest { get; }
+    AssociationOverview Read(CancellationToken token);
+}
+
+internal sealed class HardwareAssociationService(RuntimeConfigurationFile file, HardwareInventoryService inventory, TimeProvider clock) : IWarningHardware
+{
+    private volatile AssociationOverview? _latest;
+    public AssociationOverview? Latest => _latest;
     private readonly string _path = Path.Combine(Path.GetDirectoryName(file.Path)!, "hardware-associations.json");
     private readonly Lock _lock = new();
 
-    public AssociationOverview Read(CancellationToken token, HardwareAssociations? changes = null)
+    public AssociationOverview Read(CancellationToken token) => Read(token, null);
+
+    public AssociationOverview Read(CancellationToken token, HardwareAssociations? changes)
     {
         lock (_lock)
         {
@@ -37,7 +47,7 @@ internal sealed class HardwareAssociationService(RuntimeConfigurationFile file, 
                 SettingsProfileStore.WriteAtomically(_path, JsonSerializer.Serialize(settings, json));
             }
 
-            return new(devices, settings, []);
+            return _latest = new(devices, settings, []);
         }
     }
 }

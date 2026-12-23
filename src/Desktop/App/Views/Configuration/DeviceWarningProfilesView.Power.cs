@@ -75,7 +75,8 @@ internal sealed partial class DeviceWarningProfilesView
             if (TopLevel.GetTopLevel(this) is Window owner)
             {
                 await ShowInformationAsync(owner, "Warning reactions", UsageGuide(
-                    "To reduce load during a connector warning, enable power reduction, choose the GPU fed by this connector and select a limit in watts. Save the profile.",
+                    "Associated GPU follows each Astral card or its assigned WireView or PSU connector. Review connections before enabling protection. Ambiguous or conflicting connections leave the warning active without changing power.",
+                    "For several GPUs the slider uses their common range. The lowest requested limit stays in effect until all contributing warnings clear.",
                     "The slider uses the range reported by the NVIDIA driver, including custom BIOS limits. RTX Lens changes the board power limit only. Voltage curves, fan settings and clock offsets remain under your tuning tool’s control.",
                     "With automatic restoration enabled, the service restores the exact previous limit after the warnings clear. Otherwise choose Refresh GPU limits and Restore previous limit. If another tool changes the cap, RTX Lens releases it.",
                     "A lower board limit may leave an individual pin overloaded. Shutdown runs independently while a real warning persists. In Debug Console, override a connector pin above the saved profile threshold for its configured duration to exercise the physical GPU cap. Reset the override or disable simulation to end the simulated warning."));
@@ -125,14 +126,20 @@ internal sealed partial class DeviceWarningProfilesView
             var device = _devices.ElementAtOrDefault(_device.SelectedIndex)?.DeviceId;
             _powerTargets = [.. (_catalog?.PowerTargets ?? []).Where(t => PluginId != AsusIdentity.Id || string.IsNullOrEmpty(device) || t.Id == device)];
 
+            var associated = PowerTarget.Associated(_powerTargets, _catalog?.Targets ?? [], PluginId, device);
+            if (associated is not null)
+            {
+                _powerTargets = [associated, .. _powerTargets];
+            }
+
             if (selected is not null && _powerTargets.All(t => t.Id != selected.GpuId))
             {
                 _powerTargets = [.. _powerTargets, new(selected.GpuId, "Unavailable GPU", 0, 0)];
             }
 
-            _powerGpu.ItemsSource = _powerTargets.Select(t => $"{t.Name} ({t.Id})").ToArray();
+            _powerGpu.ItemsSource = _powerTargets.Select(t => t.Id == GpuPowerReaction.AssociatedGpu ? "Associated GPU" : $"{t.Name} ({t.Id})").ToArray();
 
-            var index = Array.FindIndex(_powerTargets, t => t.Id == selected?.GpuId);
+            var index = Array.FindIndex(_powerTargets, t => t.Id == (selected?.GpuId ?? GpuPowerReaction.AssociatedGpu));
             _powerGpu.SelectedIndex = index >= 0 ? index : _powerTargets.Length == 1 ? 0 : -1;
 
             ConfigureSlider(selected);
@@ -147,7 +154,13 @@ internal sealed partial class DeviceWarningProfilesView
 
     private void ConfigureSlider(GpuPowerReaction? selected)
     {
-        SetPowerLimitSlider(_powerLimit, SelectedPowerTarget, selected?.TargetMilliwatts);
+        var target = SelectedPowerTarget;
+        if (selected is not null && target is { Maximum: > 0 } && (selected.TargetMilliwatts < target.Minimum || selected.TargetMilliwatts > target.Maximum))
+        {
+            target = target with { Minimum = Math.Min(target.Minimum, selected.TargetMilliwatts), Maximum = Math.Max(target.Maximum, selected.TargetMilliwatts) };
+        }
+
+        SetPowerLimitSlider(_powerLimit, target, selected?.TargetMilliwatts);
         ShowWatts();
     }
 
@@ -169,11 +182,23 @@ internal sealed partial class DeviceWarningProfilesView
             var overview = Shell.Associations;
             var device = _devices.ElementAtOrDefault(_device.SelectedIndex)?.DeviceId;
             var connector = SelectedSupport?.Connectors.ElementAtOrDefault(_connector.SelectedIndex - (CanSelectAllConnectors ? 1 : 0));
-            var gpu = PluginId is { } plugin && !string.IsNullOrEmpty(device) ? overview?.Resolve(plugin, device, connector) : null;
+            var gpu = PluginId is { } plugin && !string.IsNullOrEmpty(device) ? Shell.AssociatedGpu(plugin, device, connector) : null;
 
             _connections.IsVisible = enabled && overview is not null && PluginId is "wireview-pro2" or "msi-psu";
-            _connectionHint.IsVisible = _connections.IsVisible && gpu is not null && SelectedPowerTarget?.Id != gpu.DeviceId;
-            _connectionHint.Text = _connectionHint.IsVisible ? $"Check the power target. This source is assigned to {overview!.GpuName(gpu!)} ({gpu!.DeviceId})." : null;
+
+            var associated = SelectedPowerTarget?.Id == GpuPowerReaction.AssociatedGpu;
+
+            _connectionHint.IsVisible = enabled && (associated || (_connections.IsVisible && gpu is not null && SelectedPowerTarget?.Id != gpu.DeviceId));
+
+            _connectionHint.Text = associated
+                ? PluginId == AsusIdentity.Id
+                    ? "Each warning limits only the Astral card that reported it."
+                    : gpu is null
+                        ? "Each warning needs a matching GPU. Review the connections for each device and connector."
+                        : $"This source protects {overview!.GpuName(gpu)} ({gpu.DeviceId})."
+                : _connectionHint.IsVisible
+                    ? $"Target conflict. This source is assigned to {overview!.GpuName(gpu!)} ({gpu!.DeviceId})."
+                    : null;
         }
     }
 
@@ -184,7 +209,14 @@ internal sealed partial class DeviceWarningProfilesView
             return null;
         }
 
-        return CurrentPowerSelection() ?? throw new ArgumentException("Select the GPU powered by this connector.");
+        var selection = CurrentPowerSelection() ?? throw new ArgumentException("Select the GPU powered by this connector.");
+
+        if (SelectedPowerTarget is { Maximum: > 0 } target && (selection.TargetMilliwatts < target.Minimum || selection.TargetMilliwatts > target.Maximum))
+        {
+            throw new ArgumentException($"Select a power limit between {target.Minimum / 1000m:0.###} and {target.Maximum / 1000m:0.###} W.");
+        }
+
+        return selection;
     }
 
     private void ShowHeld(HeldGpuLimit[] limits)

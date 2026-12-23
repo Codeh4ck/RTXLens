@@ -41,6 +41,8 @@ internal static class DeviceWarningProfileTests
         runner.Run(MsiDefaultTracksBothConnectorsAndYieldsToCustomLimits);
         runner.Run(Uses5080ActivationAndRequiresFreshSustainedSamples);
         runner.Run(ShutdownRequiresContinuousWarningAndSurvivesReboot);
+        runner.Run(EarliestShutdownDeadlineWinsAcrossDevices);
+        runner.Run(CapturesOnlyTheAffectedConnectorAndGpu);
         runner.Run(RetriesReasonPersistenceAndHonorsCommandOutcome);
         await runner.RunAsync(PersistsProfilesThroughLocalDesktopApiAsync);
         runner.Run(MsiCustomProfileMonitorsBothConnectorsIndependently);
@@ -331,6 +333,51 @@ internal static class DeviceWarningProfileTests
         return;
 
         DeviceWarningEvaluation Evaluate(SensorSnapshot snapshot) => evaluator.Evaluate(snapshot, configuration, [Astral], SettingsProfile.Rtx5080);
+    }
+
+    private static void CapturesOnlyTheAffectedConnectorAndGpu()
+    {
+        var frame = Frame(1, 0, 9, 0);
+        var warning = new WarningState("test", Msi.PluginId, "psu", "current", "Overcurrent", "P1",
+            WarningPhase.Active, "test", frame.Timestamp, new(), 1, frame.Timestamp) { ConnectorId = "2" };
+        var first = frame.Sensors[0];
+        var second = first with { Identity = first.Identity with { DeviceId = "gpu2" } };
+        var incident = WarningIncident.Capture(Guid.NewGuid(), warning, frame.Timestamp, [.. frame.Sensors, second], true, "gpu2");
+        TestAssert.Equal(6, incident.Readings.Length);
+        TestAssert.True(incident.Readings.All(pin => pin.Identity.ConnectorId == "2"), "Exclude the other PSU cable.");
+        TestAssert.Equal("gpu2", incident.GpuReadings.Single().Identity.DeviceId);
+    }
+
+    private static void EarliestShutdownDeadlineWinsAcrossDevices()
+    {
+        var root = Directory.CreateTempSubdirectory("rtxlens-shutdown-");
+        try
+        {
+            var file = new RuntimeConfigurationFile(Path.Combine(root.FullName, "settings.json"));
+            var clock = new TestTimeProvider();
+            var action = new FakeShutdown(Path.Combine(root.FullName, "last-warning-shutdown.json"));
+            var coordinator = new WarningShutdownCoordinator(file, clock, action, NullLogger<WarningShutdownCoordinator>.Instance);
+            var limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5090);
+            var start = WarningTestData.Start;
+            var slower = Candidate("gpu-1", 5);
+            var faster = Candidate("gpu-2", 3);
+            coordinator.Evaluate([slower, faster]);
+            coordinator.Evaluate([slower with { ObservedAt = start.AddSeconds(5) }, faster with { ObservedAt = start.AddSeconds(5) }]);
+            coordinator.Evaluate([slower with { ObservedAt = start.AddSeconds(6) }]);
+            TestAssert.Equal(1, action.Count);
+            clock.Advance(TimeSpan.FromMinutes(1));
+            var reason = new WarningShutdownCoordinator(file, clock, action, NullLogger<WarningShutdownCoordinator>.Instance).ReadAfterBoot()!;
+            TestAssert.Equal("gpu-2", reason.ProfileName);
+            TestAssert.True(reason.Detail.Contains("gpu-1") && reason.Detail.Contains("gpu-2"), "Keep both devices in the shutdown report.");
+
+            WarningShutdownCandidate Candidate(string id, int delay) => new(id, Astral with { Name = id, ShutdownAfterSeconds = delay },
+                limits, new("current", Astral.PluginId, "Overcurrent"), new(Astral.PluginId, id, "current", true, true, "P1"),
+                start, TimeSpan.FromSeconds(10), "Astral");
+        }
+        finally
+        {
+            root.Delete(true);
+        }
     }
 
     private static void ShutdownRequiresContinuousWarningAndSurvivesReboot()
