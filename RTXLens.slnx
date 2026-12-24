@@ -6,7 +6,6 @@
         <File Path="installer/Package/Package.wxs" />
         <File Path="installer/Package/RTXLens.Installer.wixproj" />
         <File Path="scripts/Build-Release.ps1" />
-        <File Path="scripts/uninstall.ps1" />
         <Project Path="installer/Actions/RTXLens.Installer.Actions.csproj" />
         <Project Path="tests/Installer/RTXLens.Installer.Tests.csproj" />
     </Folder>

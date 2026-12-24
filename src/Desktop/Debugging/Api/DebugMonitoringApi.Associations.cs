@@ -13,6 +13,64 @@ public sealed partial class DebugMonitoringApi
     private HardwareAssociations _associations = HardwareAssociations.Empty(Guid.NewGuid());
     private readonly Dictionary<string, (DisplayIdentification Status, DeviceDisplayConfig Original)> _displays = [];
 
+    private readonly Dictionary<MonitorSource, string> _liveConnections = [];
+    private readonly Dictionary<(string Plugin, string Address), string> _liveNames = [];
+
+    public DebugMonitoringApi(DebugSession session, TimeProvider clock, AssociationOverview? live, SensorSnapshot? snapshot) : this(session, clock)
+    {
+        if (live is null)
+        {
+            return;
+        }
+
+        var now = clock.GetUtcNow();
+        var devices = live.Inventory.Devices;
+        var gpus = devices.Where(item => item.PluginId == NvidiaIdentity.Id).ToArray();
+
+        var links = new List<HardwareLink>();
+        var names = new List<GpuAlias>();
+
+        foreach (var device in devices)
+        {
+            _liveNames[(device.PluginId, device.DeviceId)] = $"Live · {device.Name}";
+        }
+
+        foreach (var alias in live.Settings.Names)
+        {
+            if (gpus.FirstOrDefault(device => device.HardwareId == alias.HardwareId) is { } gpu)
+            {
+                names.Add(new("simulation/" + gpu.DeviceId, alias.Name));
+            }
+        }
+
+        var automatic = live.AutomaticSources(snapshot, now);
+        var inferred = automatic.Select(source => new HardwareLink(source, gpus[0].HardwareId, "Automatic", now));
+
+        foreach (var link in live.Settings.Links.Concat(inferred))
+        {
+            var monitor = devices.FirstOrDefault(item => item.PluginId == link.Source.PluginId && item.HardwareId == link.Source.HardwareId);
+
+            if (monitor is null)
+            {
+                continue;
+            }
+
+            var source = link.Source with { HardwareId = monitor.DeviceId };
+
+            if (link.GpuId is null)
+            {
+                links.Add(link with { Source = source });
+            }
+            else if (gpus.FirstOrDefault(item => item.HardwareId == link.GpuId) is { } gpu)
+            {
+                _liveConnections[source] = gpu.DeviceId;
+                links.Add(link with { Source = source, GpuId = "simulation/" + gpu.DeviceId });
+            }
+        }
+
+        _associations = _associations with { Links = [.. links], Names = [.. names] };
+    }
+
     public Task<AssociationOverview> GetAssociationsAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -39,7 +97,7 @@ public sealed partial class DebugMonitoringApi
                 .Select(item => item.Identity.DeviceId)
                 .Distinct()
                 .Select(address =>
-                    new HardwareDevice(NvidiaIdentity.Id, address, "Simulated GPU", "simulation/" + address, [PluginCapability.Telemetry])));
+                    new HardwareDevice(NvidiaIdentity.Id, address, _liveNames.GetValueOrDefault((NvidiaIdentity.Id, address), "Simulated GPU"), "simulation/" + address, [PluginCapability.Telemetry])));
         }
 
         foreach (var id in sensors.Select(reading => reading.Identity).DistinctBy(id => (id.PluginId, id.DeviceId)))
@@ -47,11 +105,12 @@ public sealed partial class DebugMonitoringApi
             switch (id.PluginId)
             {
                 case WireViewIdentity.Id:
-                    devices.Add(new(id.PluginId, id.DeviceId, "WireView Pro II", id.DeviceId,
+                    devices.Add(new(id.PluginId, id.DeviceId, _liveNames.GetValueOrDefault((id.PluginId, id.DeviceId), "WireView Pro II"), id.DeviceId,
                         session.FindWireView(id.DeviceId) is null ? [] : [PluginCapability.DeviceConfigurationRead]));
                     break;
                 case MsiIdentity.Id:
-                    devices.Add(new HardwareDevice(id.PluginId, id.DeviceId, "MSI PSU", id.DeviceId, []) { Connectors = ["1", "2"] });
+                    devices.Add(new HardwareDevice(id.PluginId, id.DeviceId, _liveNames.GetValueOrDefault((id.PluginId, id.DeviceId), "MSI PSU"),
+                        id.DeviceId, []) { Connectors = ["1", "2"] });
                     break;
             }
         }
@@ -84,19 +143,20 @@ public sealed partial class DebugMonitoringApi
                 case WireViewIdentity.Id:
                     {
                         var gpu = workstation.FindWireViewGpu(device.DeviceId);
-                        AddCurrent(SensorComponent.GpuConnector, null, gpu?.Id);
+                        AddCurrent(SensorComponent.GpuConnector, null, gpu?.Id ?? _liveConnections.GetValueOrDefault(new(device.PluginId, device.DeviceId, null)));
 
                         break;
                     }
-                default:
+                case MsiIdentity.Id:
                     {
-                        if (device is { PluginId: MsiIdentity.Id, DeviceId: "debug-psu" })
+                        for (var index = 0; index < device.Connectors.Length; index++)
                         {
-                            for (var index = 0; index < device.Connectors.Length; index++)
-                            {
-                                var card = workstation.Cards.FirstOrDefault(item => item.Slot == index + 1 && item.Connected);
-                                AddCurrent(SensorComponent.PsuConnector, device.Connectors[index], card?.Device.Id);
-                            }
+                            var connector = device.Connectors[index];
+                            var gpu = device.DeviceId == "debug-psu"
+                                ? workstation.Cards.FirstOrDefault(item => item.Slot == index + 1 && item.Connected)?.Device.Id
+                                : _liveConnections.GetValueOrDefault(new(device.PluginId, device.DeviceId, connector));
+
+                            AddCurrent(SensorComponent.PsuConnector, connector, gpu);
                         }
 
                         break;
@@ -118,10 +178,21 @@ public sealed partial class DebugMonitoringApi
         return new(1, second, observed, [.. readings], [], []);
     }
 
+    private readonly HashSet<string> _editedMeters = [];
+
+    public (string Id, string Name)? AttachedGpu(string address) =>
+        _editedMeters.Contains(address) ? null : session.Workstation.FindWireViewGpu(address);
+
     public async Task<AssociationOverview> SaveAssociationsAsync(HardwareAssociations changes, CancellationToken token)
     {
         var overview = await GetAssociationsAsync(token);
-        _associations = _associations.ValidateChanges(overview.Inventory, changes, clock.GetUtcNow());
+        var saved = _associations.ValidateChanges(overview.Inventory, changes, clock.GetUtcNow());
+        foreach (var link in _associations.Links.Concat(saved.Links).Where(link => link.Source.PluginId == WireViewIdentity.Id))
+        {
+            _editedMeters.Add(link.Source.HardwareId);
+        }
+
+        _associations = saved;
 
         return overview with { Settings = _associations };
     }

@@ -14,17 +14,19 @@ The desktop app's Start with Windows option applies to your Windows user account
 Start minimized is a separate setting. Opening an installed app repairs an enabled startup entry pointing to an old portable folder.
 
 UPDATING AN EXISTING INSTALLATION
-Exit RTX Lens from its tray menu, then run the new setup EXE.
+Exit RTX Lens from its tray menu, run the newer setup EXE and select Upgrade.
 Import the included widget into iCUE separately. Both the updated app and
 widget check rtxlens.com for future releases.
 
 MODIFY / REPAIR / UNINSTALL
-Use Windows Settings > Apps > RTX Lens, or run the same setup EXE again.
+Run setup again. If a different build is installed, select Repair / Uninstall
+to open that build's maintenance screen. Older setup versions cannot downgrade
+an installation. You can also use Windows Settings > Apps > RTX Lens.
 Modify lets you add/remove the desktop component without removing the service.
 Uninstall removes the installed service, app, shortcuts, startup entries and RTX Lens's Afterburner backups.
 Setup can reuse an installation folder that contains only saved profiles or leftover RTX Lens Afterburner backups.
-Uninstall-RTXLens.ps1 is an optional launcher for the registered cached uninstaller.
-Exit the desktop app using its tray menu first; unsaved configuration drafts are not forcibly discarded.
+If the cached installer is missing, run the original setup EXE for the installed build.
+Exit the desktop app using its tray menu first. Save any configuration drafts before exiting.
 
 Backend settings (%ProgramData%\RTXLens), saved GPU chart and device warning profiles (Desktop\config),
 and desktop preferences (%LocalAppData%\RTXLens) are retained during upgrade and uninstall.

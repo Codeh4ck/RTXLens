@@ -40,6 +40,11 @@ internal sealed partial class ShellViewModel
         if (device.PluginId == NvidiaIdentity.Id)
         {
             var name = overview.GpuName(device);
+            if (name == device.Name && name.StartsWith("Virtual GPU ", StringComparison.Ordinal))
+            {
+                name = name.Split(" · ").Last();
+            }
+
             return peers.Length > 1 ? $"GPU {index} · {name}" : name;
         }
 
@@ -51,13 +56,48 @@ internal sealed partial class ShellViewModel
 
     private void SelectDisplay(HardwarePanelViewModel panel, string address, string? connector)
     {
+        _selectionSource = panel.Id;
+
         Choose(panel.Id, address, connector);
+        SynchronizeSelection();
+
+        if (!IsSimulation && Preferences.RememberDevices)
+        {
+            Preferences = Preferences with { DisplayDevices = CurrentDisplays() };
+            _ = SaveDisplayPreferencesAsync();
+        }
+    }
+
+    private string? _selectionSource;
+
+    private void SynchronizeSelection()
+    {
+        if (!Preferences.SynchronizeDevices)
+        {
+            return;
+        }
+
+        var panel = Dashboard.Panels.FirstOrDefault(item => item.Id == _selectionSource) ?? Dashboard.SelectedPanel;
+        if (panel is null)
+        {
+            return;
+        }
+
+        var choice = Displays.GetValueOrDefault(panel.Id);
+        var address = choice is null ? panel.DisplayedDeviceId : DisplayAddress(choice);
+
+        if (address is null)
+        {
+            return;
+        }
+
+        var connector = choice?.Connector ?? (panel.IsMsi ? panel.Msi.SingleActiveConnector : null);
 
         var gpu = panel.IsWireView
             ? Dashboard.FindWireViewGpu?.Invoke(address)?.Id
             : panel.IsMsi ? AssociatedGpu(panel.Id, address, connector)?.DeviceId : address;
 
-        if (Preferences.SynchronizeDevices && gpu is not null)
+        if (gpu is not null)
         {
             foreach (var other in Dashboard.Panels.Where(item => item != panel))
             {
@@ -75,20 +115,12 @@ internal sealed partial class ShellViewModel
                 }
             }
         }
+    }
 
-        if (!IsSimulation && Preferences.RememberDevices)
-        {
-            Preferences = Preferences with { DisplayDevices = CurrentDisplays() };
-            _ = SaveDisplayPreferencesAsync();
-        }
-
-        return;
-
-        void Choose(string plugin, string id, string? port)
-        {
-            Displays[plugin] = new(plugin, id, Device(plugin, id)?.HardwareId, port);
-            Dashboard.SetDisplay(plugin, id, port);
-        }
+    private void Choose(string plugin, string id, string? port)
+    {
+        Displays[plugin] = new(plugin, id, Device(plugin, id)?.HardwareId, port);
+        Dashboard.SetDisplay(plugin, id, port);
     }
 
     private IEnumerable<(string Psu, string Connector)> Outputs(string gpu)

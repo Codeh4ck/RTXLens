@@ -1972,6 +1972,69 @@ internal static class AvaloniaDashboardTests
         }
     }
 
+    public static void SynchronizesUnnamedWireViews()
+    {
+        using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(_ => "{}")) { BaseAddress = address });
+        shell.Simulation.Enabled = true;
+        var workstation = shell.Simulation.Workstation;
+        workstation.Enabled = true;
+        foreach (var card in workstation.Cards)
+        {
+            card.WireView.Editor.Enabled = true;
+        }
+
+        var dashboard = shell.Dashboard;
+        var meters = dashboard.Panels.Single(panel => panel.IsWireView);
+        var nvidia = dashboard.Panels.Single(panel => panel.IsNvidia);
+        dashboard.SelectedPanel = meters;
+        var theme = Application.Current!.RequestedThemeVariant;
+        var view = new HardwareAssociationsView(shell);
+        var owner = new Window { Width = 1450, Height = 900, Content = view };
+        owner.Show();
+
+        try
+        {
+            var choices = view.GetVisualDescendants().OfType<ComboBox>()
+                .Where(input => AutomationProperties.GetName(input)?.Contains("WireView") == true).ToArray();
+            TestAssert.Equal(3, choices.Length);
+            for (var index = 0; index < choices.Length; index++)
+            {
+                choices[index].SelectedIndex = index + 2;
+            }
+
+            var save = view.GetVisualDescendants().OfType<Button>().Single(button => AutomationProperties.GetName(button) == "Save associations");
+            save.Command!.Execute(null);
+            AvaloniaControlsTests.PumpUntil(() => shell.Associations?.Settings.Links.Length == 3);
+            owner.Content = new HardwarePage(meters, shell);
+            Dispatcher.UIThread.RunJobs();
+            var picker = owner.GetVisualDescendants().OfType<ComboBox>().Single(input => AutomationProperties.GetName(input) == $"{meters.Name} device");
+            shell.SetPreferences(shell.Preferences with { SynchronizeDevices = false });
+            var third = workstation.Cards[2];
+            picker.SelectedIndex = Array.IndexOf(meters.DeviceIds, third.WireView.Editor.DeviceId);
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal(third.WireView.Editor.DeviceId, meters.DisplayedDeviceId);
+            shell.SetPreferences(shell.Preferences with { SynchronizeDevices = true });
+            shell.RefreshPresentation(force: true);
+            TestAssert.Equal(third.Device.Id, nvidia.DisplayedDeviceId);
+            TestAssert.Equal("GPU 3 · Gigabyte RTX 5080", dashboard.GpuStatus.DeviceText);
+            dashboard.SelectedPanel = nvidia;
+            shell.RefreshPresentation(force: true);
+            TestAssert.Equal("GPU 3 · Gigabyte RTX 5080", dashboard.GpuStatus.DeviceText);
+            dashboard.SelectedPanel = meters;
+
+            picker.SelectedIndex = Array.IndexOf(meters.DeviceIds, workstation.Cards[1].WireView.Editor.DeviceId);
+            Dispatcher.UIThread.RunJobs();
+            shell.RefreshPresentation(force: true);
+            TestAssert.Equal(workstation.Cards[1].Device.Id, nvidia.DisplayedDeviceId);
+            TestAssert.Equal(workstation.Cards[1].Device.Id, dashboard.Panels.Single(panel => panel.IsAsus).DisplayedDeviceId);
+        }
+        finally
+        {
+            owner.Close();
+            Application.Current!.RequestedThemeVariant = theme;
+        }
+    }
+
     public static void AssignsVirtualWireViews(string? screenshots)
     {
         using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(_ => "{}")) { BaseAddress = address });

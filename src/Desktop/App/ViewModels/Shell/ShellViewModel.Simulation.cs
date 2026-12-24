@@ -107,7 +107,7 @@ internal sealed partial class ShellViewModel
         {
             Dashboard.Panels.FirstOrDefault(panel => panel.IsWireView)?.MarkDisconnected(Preferences);
 
-            var api = Simulation.Enabled ? new DebugMonitoringApi(Simulation, TimeProvider.System) : null;
+            var api = Simulation.Enabled ? new DebugMonitoringApi(Simulation, TimeProvider.System, Associations, _session.Latest) : null;
 
             lock (_recordingModeLock)
             {
@@ -117,6 +117,7 @@ internal sealed partial class ShellViewModel
                 Recorder.SwitchMode(api is not null ? "simulation" : "live");
             }
 
+            _selectionSource = null;
             IdentificationSnapshot = null;
             Dashboard.FindWireViewGpu = api is null ? null : Simulation.Workstation.FindWireViewGpu;
 

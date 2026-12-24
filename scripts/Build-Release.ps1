@@ -171,7 +171,11 @@ try
 
     & (Join-Path $PSScriptRoot 'Collect-Licenses.ps1') -SolutionDirectory $solution -OutputPath (Join-Path $release 'THIRD-PARTY-NOTICES.txt')
 
-    Copy-Item -LiteralPath (Join-Path $solution 'scripts/uninstall.ps1') -Destination (Join-Path $release 'Uninstall-RTXLens.ps1') -Force
+    $oldLauncher = Join-Path $release 'Uninstall-RTXLens.ps1'
+    if (Test-Path -LiteralPath $oldLauncher -PathType Leaf)
+    {
+        Remove-Item -LiteralPath $oldLauncher -Force
+    }
 
     $widget = Get-Content -LiteralPath (Join-Path $solution '.dist\latest.json') -Raw | ConvertFrom-Json
     $commit = 'unavailable'

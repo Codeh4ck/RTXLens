@@ -184,7 +184,25 @@ internal sealed partial class ShellViewModel
         _associationRequest++;
 
         AutomaticSources = ConnectionMatcher.AutomaticSources(overview, IdentificationSnapshot, DateTimeOffset.UtcNow);
+
+        Dashboard.FindWireViewGpu = address =>
+        {
+            if (AssociatedGpu(WireViewIdentity.Id, address) is { } gpu)
+            {
+                return (gpu.DeviceId, overview.GpuName(gpu));
+            }
+
+#if TELEMETRY_DEBUG
+            if (api is Debugging.Api.DebugMonitoringApi simulation)
+            {
+                return simulation.AttachedGpu(address);
+            }
+#endif
+            return null;
+        };
+
         Associations = overview;
+        SynchronizeSelection();
 
         Recorder.SetDevices(overview, AutomaticSources);
 
@@ -232,16 +250,6 @@ internal sealed partial class ShellViewModel
         ShowAssociationPrompt = pending || ((missing || review) && _topology != _dismissedTopology);
 
         Dashboard.FindMsiGpu = (address, connector) => AssociatedGpu(MsiIdentity.Id, address, connector)?.DeviceId;
-
-        if (!IsSimulation || settings.Revision > 0)
-        {
-            Dashboard.FindWireViewGpu = address =>
-            {
-                var gpu = AssociatedGpu(WireViewIdentity.Id, address);
-
-                return gpu is null ? null : (gpu.DeviceId, overview.GpuName(gpu));
-            };
-        }
 
         RefreshPresentation(force: true);
     }

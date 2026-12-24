@@ -80,7 +80,7 @@ public sealed class GpuStatusViewModel : ObservableObject
         ];
     }
 
-    public void Apply(SensorSnapshot snapshot, ConfigurationSnapshot? configuration, AppPreferences preferences, DateTimeOffset now, string? deviceId = null)
+    public void Apply(SensorSnapshot snapshot, ConfigurationSnapshot? configuration, AppPreferences preferences, DateTimeOffset now, string? deviceId = null, string? deviceName = null)
     {
         ShowInternalClocksOnGpuStatusPanels = preferences.ShowInternalClocksOnGpuStatusPanels;
 
@@ -109,7 +109,7 @@ public sealed class GpuStatusViewModel : ObservableObject
 
         IsUnavailable = false;
         State = "Receiving GPU telemetry";
-        DeviceText = secondary ? devices[0] : health.Message ?? devices[0];
+        DeviceText = deviceName ?? (secondary ? devices[0] : health.Message ?? devices[0]);
 
         _lastObservedAt = readings.Where(Valid).Max(reading => reading.ObservedAt);
 

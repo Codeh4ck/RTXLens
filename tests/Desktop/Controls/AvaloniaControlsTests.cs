@@ -39,6 +39,7 @@ internal static class AvaloniaControlsTests
         runner.Run(() => AvaloniaDashboardTests.MatchesSingleGpuToActiveOutput(screenshotDirectory));
         runner.Run(() => AvaloniaDashboardTests.VerifiesSingleGpuConnection(screenshotDirectory));
         runner.Run(() => AvaloniaDashboardTests.DistinguishesConnectionOutcomes(screenshotDirectory));
+        runner.Run(AvaloniaDashboardTests.SynchronizesUnnamedWireViews);
         runner.Run(() => AvaloniaDashboardTests.AssignsVirtualWireViews(screenshotDirectory));
 #endif
         if (warningsOnly) { runner.PrintSummary(); return runner.FailedCount == 0 ? 0 : 1; }

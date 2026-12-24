@@ -348,7 +348,7 @@ internal sealed class HardwareAssociationsView : ProfileRequestView
 
         Report(unavailablePlugins.Length > 0
             ? "Unavailable plugins · " + string.Join(", ", unavailablePlugins)
-            : Shell.IsSimulation ? "Virtual workstation · Changes are discarded when simulation ends." : null);
+            : Shell.IsSimulation ? "Simulation starts with your live connections. Checks replay simulated readings. Changes are discarded when simulation ends." : null);
     }
 
     private async Task CheckAsync(IMonitoringApi api)

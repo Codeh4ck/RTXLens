@@ -24,19 +24,28 @@
             <Label X="11" Y="80" Width="-11" Height="30" FontId="2" DisablePrefix="yes" Visible="no" Name="CheckingForUpdatesLabel" />
         </Page>
         <Page Name="Install">
-            <Label X="11" Y="80" Width="-11" Height="20" FontId="3">The RTX Lens monitoring service is included.</Label>
-            <Checkbox Name="RtxDesktop" X="11" Y="102" Width="-11" Height="23" FontId="0" TabStop="yes">Install the RTX Lens desktop app</Checkbox>
-            <Checkbox Name="PawnIoThermals" X="11" Y="129" Width="-11" Height="23" FontId="0" TabStop="yes">Enable RTX 50-series hotspot and VRAM chip temperatures</Checkbox>
-            <Label X="28" Y="156" Width="-18" Height="45" FontId="3" DisablePrefix="yes">Setup installs or updates the signed PawnIO driver to read GPU hotspot and individual VRAM chip temperatures on supported GeForce RTX 50-series cards.</Label>
-            <Label X="11" Y="204" Width="-11" Height="17" FontId="3">Installation folder</Label>
-            <Editbox Name="RtxInstallFolder" X="11" Y="224" Width="-97" Height="23" FontId="3" TabStop="yes" FileSystemAutoComplete="yes" EnableCondition="NOT RtxPreviousFolder" />
-            <Button X="-11" Y="224" Width="80" Height="23" FontId="0" TabStop="yes" EnableCondition="NOT RtxPreviousFolder">
+            <Label X="11" Y="80" Width="-11" Height="20" FontId="3">
+                <Text Condition="RtxInstalledVersion">RTX Lens [RtxInstalledVersion] is installed.</Text>
+                <Text>The RTX Lens monitoring service is included.</Text>
+            </Label>
+            <Label X="11" Y="112" Width="-11" Height="65" FontId="0" VisibleCondition="RtxInstalledVersion &gt;= WixBundleVersion">
+                <Text Condition="RtxInstalledVersion &gt; WixBundleVersion">A newer version is installed. Open maintenance to repair it, change components or uninstall it.</Text>
+                <Text>Open maintenance to repair the installed build, change components or uninstall RTX Lens.</Text>
+            </Label>
+            <Checkbox VisibleCondition="NOT RtxInstalledVersion OR RtxInstalledVersion &lt; WixBundleVersion" Name="RtxDesktop" X="11" Y="102" Width="-11" Height="23" FontId="0" TabStop="yes">Install the RTX Lens desktop app</Checkbox>
+            <Checkbox VisibleCondition="NOT RtxInstalledVersion OR RtxInstalledVersion &lt; WixBundleVersion" Name="PawnIoThermals" X="11" Y="129" Width="-11" Height="23" FontId="0" TabStop="yes">Enable RTX 50-series hotspot and VRAM chip temperatures</Checkbox>
+            <Label VisibleCondition="NOT RtxInstalledVersion OR RtxInstalledVersion &lt; WixBundleVersion" X="28" Y="156" Width="-18" Height="45" FontId="3" DisablePrefix="yes">Setup installs or updates the signed PawnIO driver to read GPU hotspot and individual VRAM chip temperatures on supported GeForce RTX 50-series cards.</Label>
+            <Label VisibleCondition="NOT RtxInstalledVersion OR RtxInstalledVersion &lt; WixBundleVersion" X="11" Y="204" Width="-11" Height="17" FontId="3">Installation folder</Label>
+            <Editbox VisibleCondition="NOT RtxInstalledVersion OR RtxInstalledVersion &lt; WixBundleVersion" Name="RtxInstallFolder" X="11" Y="224" Width="-97" Height="23" FontId="3" TabStop="yes" FileSystemAutoComplete="yes" EnableCondition="NOT RtxPreviousFolder" />
+            <Button VisibleCondition="NOT RtxInstalledVersion OR RtxInstalledVersion &lt; WixBundleVersion" X="-11" Y="224" Width="80" Height="23" FontId="0" TabStop="yes" EnableCondition="NOT RtxPreviousFolder">
                 <Text>Browse...</Text>
                 <BrowseDirectoryAction VariableName="RtxInstallFolder" />
             </Button>
-            <Button Name="InstallUpdateButton" X="11" Y="-11" Width="200" Height="23" TabStop="yes" FontId="0" EnableCondition="WixStdBAUpdateAvailable" HideWhenDisabled="yes">#(loc.UpdateButton)</Button>
-
-            <Button Name="InstallButton" X="-91" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">#(loc.InstallInstallButton)</Button>
+            <Button Name="RtxMaintenanceButton" X="11" Y="-11" Width="155" Height="23" TabStop="yes" FontId="0" VisibleCondition="RtxInstalledVersion">Repair / Uninstall...</Button>
+            <Button Name="InstallButton" X="-106" Y="-11" Width="90" Height="23" TabStop="yes" FontId="0">
+                <Text Condition="RtxInstalledVersion">Upgrade</Text>
+                <Text>#(loc.InstallInstallButton)</Text>
+            </Button>
             <Button Name="InstallCancelButton" X="-11" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">
                 <Text>#(loc.InstallCancelButton)</Text>
                 <CloseWindowAction />
@@ -56,7 +65,7 @@
             <Label X="28" Y="172" Width="-18" Height="45" FontId="3" DisablePrefix="yes">Setup installs or updates the signed PawnIO driver to read GPU hotspot and individual VRAM chip temperatures on supported GeForce RTX 50-series cards.</Label>
             <Label X="11" Y="80" Width="-11" Height="30" FontId="2" DisablePrefix="yes">#(loc.ModifyHeader)</Label>
             <Button Name="ModifyUpdateButton" X="11" Y="-11" Width="200" Height="23" TabStop="yes" FontId="0" EnableCondition="WixStdBAUpdateAvailable" HideWhenDisabled="yes">#(loc.UpdateButton)</Button>
-            <Button Name="RepairButton" X="-171" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0" HideWhenDisabled="yes">Apply / Repair</Button>
+            <Button Name="RepairButton" X="-216" Y="-11" Width="120" Height="23" TabStop="yes" FontId="0" HideWhenDisabled="yes">Apply / Repair</Button>
             <Button Name="UninstallButton" X="-91" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">#(loc.ModifyUninstallButton)</Button>
             <Button Name="ModifyCancelButton" X="-11" Y="-11" Width="75" Height="23" TabStop="yes" FontId="0">
                 <Text>#(loc.ModifyCancelButton)</Text>

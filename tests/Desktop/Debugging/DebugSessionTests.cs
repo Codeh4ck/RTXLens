@@ -31,6 +31,7 @@ internal static class DebugSessionTests
         await runner.RunAsync(SimulationAlertsFollowTheSelectedServiceAsync);
         runner.Run(SimulatesMultipleGpusThroughTheHardwareReader);
         runner.Run(SwitchingDevicesDoesNotChangeThePrimaryOrMixReadings);
+        await runner.RunAsync(ReplaysLiveConnectionsIndependentlyOfSimulationEditsAsync);
         await runner.RunAsync(SimulatesIndependentWireViewsOnLiveAndVirtualCardsAsync);
         await runner.RunAsync(CombinesLiveAndVirtualGpusWithoutMixingReadingsAsync);
         runner.Run(EditsEveryMetricWithoutLosingItsIdentity);
@@ -76,6 +77,49 @@ internal static class DebugSessionTests
         await Publish("workstation", ServiceEndpoint.LivePort);
         await Publish("localhost", 8000);
         TestAssert.True(calls.SequenceEqual([false, true, false]), "Only the selected local service should receive each alert.");
+    }
+
+    private static async Task ReplaysLiveConnectionsIndependentlyOfSimulationEditsAsync()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var session = Live(now);
+        session.Workstation.Enabled = true;
+        var live = new SensorSnapshot(1, 1, now, [
+            new(new("generic-nvidia", "gpu", SensorComponent.GpuBoard, SensorMetric.Power), SensorUnit.Watts, 32, now),
+            new(new("msi-psu", "psu", SensorComponent.PsuConnector, SensorMetric.Current, ConnectorId: "1"), SensorUnit.Amperes, 0, now),
+            new(new("msi-psu", "psu", SensorComponent.PsuConnector, SensorMetric.Current, ConnectorId: "2"), SensorUnit.Amperes, 3, now)
+        ], [new("generic-nvidia", PluginState.Ready, now, "5090"), new("msi-psu", PluginState.Ready, now, null)], []);
+        session.ReceiveSnapshot(live);
+
+        var machine = Guid.NewGuid();
+        var inventory = new HardwareInventory(machine, "Local", [
+            new("generic-nvidia", "gpu", "5090", "uuid", []),
+            new("msi-psu", "psu", "MSI", "serial", []) { Connectors = ["1", "2"] }
+        ], []);
+        var settings = new HardwareAssociations(machine, 6, [
+            new(new("msi-psu", "serial", "1"), null, "Unused", now),
+            new(new("msi-psu", "serial", "2"), "uuid", "Automatic", now)
+        ], [new("uuid", "My Astral")]);
+
+        var api = new DebugMonitoringApi(session, TimeProvider.System, new(inventory, settings, []), live);
+        var overview = await api.GetAssociationsAsync(CancellationToken.None);
+        TestAssert.Equal("My Astral", overview.GpuName(overview.Inventory.Devices.Single(item => item.DeviceId == "gpu")));
+        TestAssert.Equal("Unused", overview.Settings.Links[0].Method);
+        TestAssert.Equal("gpu", overview.Resolve("msi-psu", "psu", "2")?.DeviceId);
+        var inferred = new DebugMonitoringApi(session, TimeProvider.System, new(inventory, HardwareAssociations.Empty(machine), []), live);
+        TestAssert.Equal("gpu", (await inferred.GetAssociationsAsync(CancellationToken.None)).Resolve("msi-psu", "psu", "2")?.DeviceId);
+
+        var snapshot = api.ProbeSnapshot(overview.Inventory, "gpu", 1, 140, now);
+        var currents = snapshot.AllSensors().Where(item => item.Identity.PluginId == "msi-psu").ToArray();
+        TestAssert.Equal(0d, currents.Single(item => item.Identity.ConnectorId == "1").Value);
+        TestAssert.True(currents.Single(item => item.Identity.ConnectorId == "2").Value > 9, "Connector 2 should track the live card in replay.");
+
+        var saved = await api.SaveAssociationsAsync(overview.Settings with { Links = [], Names = [] }, CancellationToken.None);
+        TestAssert.Equal(0, saved.Settings.Links.Length);
+        TestAssert.Equal("uuid", settings.Links[1].GpuId);
+        TestAssert.Equal(6L, settings.Revision);
+        TestAssert.True(api.ProbeSnapshot(saved.Inventory, "gpu", 1, 140, now).AllSensors()
+            .Any(item => item.Identity.ConnectorId == "2" && item.Value > 9), "Edits must not rewire the test.");
     }
 
     private static async Task SimulatesIndependentWireViewsOnLiveAndVirtualCardsAsync()

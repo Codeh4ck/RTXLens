@@ -665,7 +665,14 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     public void SetPreferences(AppPreferences preferences)
     {
         var fpsVisibilityChanged = preferences.ShowFpsCounter != Preferences.ShowFpsCounter;
+        var synchronize = preferences.SynchronizeDevices && !Preferences.SynchronizeDevices;
+
         Preferences = preferences;
+
+        if (synchronize)
+        {
+            SynchronizeSelection();
+        }
 
         if (fpsVisibilityChanged)
         {

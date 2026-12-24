@@ -19,7 +19,7 @@
     <Target Name="BuildSetupFocus" BeforeTargets="CoreCompile">
         <ItemGroup><BindPath Include="$(IntermediateOutputPath)" /></ItemGroup>
         <MakeDir Directories="$(IntermediateOutputPath)" />
-        <Exec WorkingDirectory="$(IntermediateOutputPath)" Command="&quot;$(ZigExePath)&quot; c++ -target x86_64-windows-gnu -shared -Os -s -fno-exceptions -fno-rtti -nostdlib++ -I&quot;$(NuGetPackageRoot)wixtoolset.bootstrapperapplicationapi/7.0.0/build/native/include&quot; -I&quot;$(NuGetPackageRoot)wixtoolset.wixstandardbootstrapperapplicationfunctionapi/7.0.0/lib/native/include&quot; &quot;$(MSBuildProjectDirectory)/SetupFocus.cpp&quot; -luser32 -o SetupFocus.dll" />
+        <Exec WorkingDirectory="$(IntermediateOutputPath)" Command="&quot;$(ZigExePath)&quot; c++ -target x86_64-windows-gnu -shared -Os -s -fno-exceptions -fno-rtti -nostdlib++ -I&quot;$(NuGetPackageRoot)wixtoolset.bootstrapperapplicationapi/7.0.0/build/native/include&quot; -I&quot;$(NuGetPackageRoot)wixtoolset.wixstandardbootstrapperapplicationfunctionapi/7.0.0/lib/native/include&quot; &quot;$(MSBuildProjectDirectory)/SetupFocus.cpp&quot; -luser32 -ladvapi32 -lcomctl32 -o SetupFocus.dll" />
         <ItemGroup>
             <FileWrites Include="$(IntermediateOutputPath)SetupFocus.dll" />
         </ItemGroup>

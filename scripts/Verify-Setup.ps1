@@ -24,6 +24,23 @@ if (!$focus -or !(Test-Path -LiteralPath (Join-Path $baDirectory 'SetupFocus.dll
     throw 'Setup is missing its registered window-focus extension.'
 }
 
+[xml]$theme = Get-Content -LiteralPath (Join-Path $baDirectory 'thm.xml') -Raw
+# WiX ignores buttons nested in panels. Check the actual page controls.
+$actions = @{
+    Install = @('InstallButton', 'RtxMaintenanceButton', 'InstallCancelButton')
+    Modify = @('RepairButton', 'UninstallButton', 'ModifyCancelButton')
+}
+foreach ($page in $actions.Keys)
+{
+    foreach ($button in $actions[$page])
+    {
+        if (!$theme.SelectSingleNode("//*[local-name()='Page' and @Name='$page']/*[local-name()='Button' and @Name='$button']"))
+        {
+            throw "Setup requires $button directly on the $page page."
+        }
+    }
+}
+
 foreach ($source in @($MsiPath, $VcRedistPath, $PawnIoSetupPath))
 {
     $expected = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
