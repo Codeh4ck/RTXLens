@@ -7,7 +7,7 @@ import { MetricText } from './MetricText.ts';
 import { setText, setVariable } from './setText.ts';
 
 const template = `
-    <header class="panel-header">
+    <div class="panel-header">
         <div class="panel-heading"><span class="icon panel-icon" data-icon="pin" aria-hidden="true"></span>
             <div class="heading-text"><h1 class="panel-title"></h1><p class="panel-source"></p></div></div>
         <div class="panel-actions"><span class="gpu-usage" aria-label="GPU usage"><span>GPU</span><b class="gpu-usage-value"></b></span><span class="core-voltage" aria-label="GPU core voltage">C. VLT <b class="core-voltage-value"></b></span>
@@ -15,7 +15,7 @@ const template = `
             <b class="widget-clock" title="Local system time" hidden></b>
             <b class="widget-fps" title="Foreground frames per second" hidden></b>
             <nav class="page-controls" aria-label="Hidden panels"><button type="button" class="previous-panel" aria-label="Previous panel">‹</button><button type="button" class="next-panel" aria-label="Next panel">›</button></nav></div>
-    </header>
+    </div>
     <div class="panel-summary"></div>
     <div class="chart-caption">
         <div class="spread-badge" aria-label="Current spread and pin extremes" title="Maximum current minus minimum current">
