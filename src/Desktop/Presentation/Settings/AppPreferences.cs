@@ -49,7 +49,7 @@ public sealed record AppPreferences
     public string? LastTab { get; init; }
     public DisplayDevice?[]? DisplayDevices { get; init; }
     public PinComparison?[]? PinComparisons { get; init; }
-    public string StartupTabId { get; init; } = string.Empty;
+    public string? StartupTabId { get; init; } = string.Empty;
     public bool RememberWindowSize { get; init; } = true;
     public bool RememberWindowPosition { get; init; } = true;
     public Dictionary<string, WindowPlacement>? WindowPlacements { get; init; }
@@ -66,7 +66,7 @@ public sealed record AppPreferences
     public void Validate()
     {
         if (WarningSoundVolume is < 0 or > 100 || WarningSound is not ("Warning1" or "Warning2" or "Warning3" or "Warning4" or "Custom")
-                                               || string.IsNullOrWhiteSpace(StartupTabId) || StartupTabId.Length > 128 ||
+                                               || StartupTabId is null || StartupTabId.Length > 128 ||
                                                !Enum.IsDefined(UpdateFrequency) ||
                                                !Enum.IsDefined(Theme) || !Enum.IsDefined(PinMetric) || TextScale is < 0.85 or > 1.5 ||
                                                !double.IsFinite(TextScale)

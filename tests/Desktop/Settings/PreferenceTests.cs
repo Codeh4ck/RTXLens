@@ -106,6 +106,7 @@ internal static class PreferenceTests
     private static void RejectsInvalidPreferences()
     {
         TestAssert.Throws<ArgumentException>(() => (new AppPreferences { AccentColor = null! }).Validate());
+        TestAssert.Throws<ArgumentException>(() => (new AppPreferences { StartupTabId = null }).Validate());
         TestAssert.Throws<ArgumentException>(() => (new AppPreferences { ServiceAddress = "file:///C:/Windows/" }).Validate());
         TestAssert.Throws<ArgumentException>(() => (new AppPreferences { ServiceAddress = "http://user:secret@localhost/" }).Validate());
         TestAssert.Throws<ArgumentException>(() => (new AppPreferences { TextScale = double.NaN }).Validate());
