@@ -53,31 +53,37 @@ internal sealed class FanCurveWindow : LensWindow
         {
             ItemsSource = editor.CurvePoints,
             ItemsPanel = new FuncTemplate<Panel?>(() => new StackPanel { Spacing = 7 }),
-            ItemTemplate = new FuncDataTemplate<MsiFanCurvePointViewModel>((point, _) =>
-                point is null ? null : CreatePointRow(point, editor))
+            ItemTemplate = new FuncDataTemplate<MsiFanCurvePointViewModel>((point, _) => CreatePointRow(point, editor))
         };
 
         var add = IconButton("Add point", "add-action", () => editor.AddCurvePoint());
         BindTo(add, IsEnabledProperty, editor, nameof(editor.CanAddCurvePoint));
+
         var labels = PointColumns(Caption("Temperature (°C)"), Caption("Duty (%)"));
         labels.Margin = new Thickness(0, 0, 14, 0);
+
         var scroll = Scroll(new Border { Padding = new Thickness(0, 0, 14, 0), Child = pointList });
         scroll.Name = "CurvePointScroll";
         scroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+
         var list = new Grid { RowDefinitions = new RowDefinitions("Auto,*"), RowSpacing = 7, Children = { labels, scroll } };
         Grid.SetRow(scroll, 1);
+
         var pointsPanel = new SectionPanel { Header = "Curve points", HeaderActions = add, Padding = new Thickness(12), Content = list };
 
         var delay = Section("Fan control", NumberField("Fan response delay (seconds)", editor, nameof(editor.ResponseDelaySeconds), 0, 60));
         delay.Padding = new Thickness(12);
+
         var validation = Message(tone: "error");
         validation.IsVisible = false;
+
         var done = CommitButton("Done", () =>
         {
             try
             {
                 var updated = editor.BuildCurve();
                 updated.Validate();
+
                 if (!updated.Matches(original))
                 {
                     settings.SetCurve(updated);
@@ -91,11 +97,13 @@ internal sealed class FanCurveWindow : LensWindow
                 validation.IsVisible = true;
             }
         });
+
         var restoreDefaults = ActionButton("Restore defaults", "refresh", () =>
         {
             settings.FanModeIndex = (int)MsiFanControl.Automatic;
             Close();
         });
+
         var footer = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -105,17 +113,20 @@ internal sealed class FanCurveWindow : LensWindow
         };
 
         var actions = new StackPanel { Spacing = 8, Children = { validation, footer } };
+
         var right = new Grid
         {
             RowDefinitions = new RowDefinitions("Auto,*,Auto"),
             RowSpacing = 12,
             Children = { delay, pointsPanel, actions }
         };
+
         Grid.SetRow(pointsPanel, 1);
         Grid.SetRow(actions, 2);
 
         var guide = Caption("Double-click to add a point.");
         var left = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), RowSpacing = 10, Children = { curve, guide } };
+
         Grid.SetRow(curve, 1);
         Grid.SetRow(guide, 2);
 
@@ -126,16 +137,22 @@ internal sealed class FanCurveWindow : LensWindow
         var telemetryToken = telemetry.Token;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         var readingDuty = false;
+
         MsiSnapshot? liveSnapshot = null;
-        var live = shell.Dashboard.Panels.FirstOrDefault(panel => panel.IsMsi)?.Msi;
+
+        var targetDevice = settings.SelectedDevice.Id;
+        var live = shell.Dashboard.Panels.Any(panel => panel.IsMsi) ? new MsiPanelViewModel() : null;
         var chartPanel = new SectionPanel { Header = "Temperature / fan duty", Content = left };
+
         var chartColumn = new Grid
         {
             RowDefinitions = new RowDefinitions("*,Auto"),
             RowSpacing = 8,
             Children = { chartPanel, controllerAlert }
         };
+
         Grid.SetRow(controllerAlert, 1);
+
         var columns = Columns(chartColumn, right);
         columns.ColumnDefinitions[0].Width = new GridLength(2.2, GridUnitType.Star);
         columns.ColumnDefinitions[1].MinWidth = 340;
@@ -143,16 +160,17 @@ internal sealed class FanCurveWindow : LensWindow
 
         if (live is not null)
         {
-            var readings = Columns(Hardware.HardwarePage.Readout(live.Temperature), Hardware.HardwarePage.Readout(live.FanSpeed),
-                requestedReadout);
+            var readings = Columns(Hardware.HardwarePage.Readout(live.Temperature), Hardware.HardwarePage.Readout(live.FanSpeed), requestedReadout);
             readings.ColumnDefinitions[1].Width = new GridLength(0.85, GridUnitType.Star);
             readings.ColumnDefinitions[2].Width = new GridLength(1.15, GridUnitType.Star);
 
             columns.RowDefinitions = new RowDefinitions("Auto,*");
             columns.RowSpacing = 12;
+
             Grid.SetColumnSpan(readings, 2);
             Grid.SetRow(chartColumn, 1);
             Grid.SetRow(right, 1);
+
             columns.Children.Add(readings);
 
             live.Temperature.PropertyChanged += LiveChanged;
@@ -174,6 +192,7 @@ internal sealed class FanCurveWindow : LensWindow
 
         editor.CurvePoints.CollectionChanged += PointsChanged;
         shell.PropertyChanged += OnShellPropertyChanged;
+
         curve.PropertyChanged += (_, args) =>
         {
             if (args.Property != SimpleCurveControl.PointsProperty || synchronizing)
@@ -186,14 +205,15 @@ internal sealed class FanCurveWindow : LensWindow
             {
                 var points = curve.Points.ToArray();
                 var existing = editor.CurvePoints.OrderBy(point => point.TemperatureC).ToArray();
+
                 if (points.Length > existing.Length)
                 {
-                    var added = points.First(point => existing.All(item => item.TemperatureC != point.X));
+                    var added = points.First(point => existing.All(item => Math.Abs(item.TemperatureC - point.X) > 0.001));
                     editor.AddCurvePoint(added.X, added.Y);
                 }
                 else if (points.Length < existing.Length)
                 {
-                    editor.RemoveCurvePoint(existing.First(point => points.All(item => item.X != point.TemperatureC)));
+                    editor.RemoveCurvePoint(existing.First(point => points.All(item => Math.Abs(item.X - point.TemperatureC) > 0.001)));
                 }
                 else
                 {
@@ -213,6 +233,7 @@ internal sealed class FanCurveWindow : LensWindow
         };
 
         timer.Tick += async (_, _) => await RefreshRequestedDutyAsync();
+
         Opened += async (_, _) =>
         {
             timer.Start();
@@ -220,14 +241,18 @@ internal sealed class FanCurveWindow : LensWindow
             shell.RefreshPresentation(force: true);
             await RefreshRequestedDutyAsync();
         };
+
         Closed += (_, _) =>
         {
             timer.Stop();
             telemetry.Cancel();
             telemetry.Dispose();
+
             shell.ShowFanCurve = false;
+
             editor.CurvePoints.CollectionChanged -= PointsChanged;
             shell.PropertyChanged -= OnShellPropertyChanged;
+
             foreach (var point in subscribed)
             {
                 point.PropertyChanged -= PointChanged;
@@ -239,6 +264,7 @@ internal sealed class FanCurveWindow : LensWindow
                 live.FanDuty.PropertyChanged -= LiveChanged;
             }
         };
+
         return;
 
         void SyncChart()
@@ -294,9 +320,11 @@ internal sealed class FanCurveWindow : LensWindow
             {
                 curve.Guides = [new XyGuide(XyAxisDirection.X, snapshot.TemperatureC)];
                 var reported = new XyMarker(new Point(snapshot.TemperatureC, snapshot.FanDutyPercent));
+
                 curve.Markers = snapshot.TargetFanDutyPercent is { } target
                     ? [new XyMarker(new Point(snapshot.TemperatureC, target), Filled: false, Radius: 8), reported]
                     : [reported];
+
                 return;
             }
 
@@ -323,6 +351,7 @@ internal sealed class FanCurveWindow : LensWindow
         {
             liveSnapshot = null;
             requested.Value = "Unavailable";
+
             UpdateControllerAlert(null);
             LiveChanged(null, new PropertyChangedEventArgs(string.Empty));
         }
@@ -337,21 +366,32 @@ internal sealed class FanCurveWindow : LensWindow
 
         async Task RefreshRequestedDutyAsync()
         {
+            if (live is not null)
+            {
+                shell.Dashboard.UpdateFanPreview(live, targetDevice, DateTimeOffset.UtcNow);
+            }
+
             if (readingDuty || telemetryToken.IsCancellationRequested || shell.IsSimulation)
             {
                 return;
             }
 
             readingDuty = true;
+
             var api = shell.Api;
-            var token = telemetryToken;
+
             try
             {
-                var snapshot = await api.GetMsiSnapshotAsync(token);
-                if (!token.IsCancellationRequested && ReferenceEquals(shell.Api, api) && !shell.IsSimulation)
+                var snapshot = await api.GetMsiSnapshotAsync(telemetryToken);
+
+                if (!telemetryToken.IsCancellationRequested && ReferenceEquals(shell.Api, api) && !shell.IsSimulation)
                 {
-                    liveSnapshot = DateTimeOffset.UtcNow - snapshot.ObservedAt <= TimeSpan.FromSeconds(5) ? snapshot : null;
+                    liveSnapshot = (targetDevice is null || targetDevice == snapshot.DeviceId) && DateTimeOffset.UtcNow - snapshot.ObservedAt <= TimeSpan.FromSeconds(5)
+                        ? snapshot
+                        : null;
+
                     requested.Value = liveSnapshot?.TargetFanDutyPercent is { } duty ? $"{duty} %" : "Unavailable";
+
                     UpdateControllerAlert(liveSnapshot?.FanControllerMessage);
                     LiveChanged(null, new PropertyChangedEventArgs(string.Empty));
                 }
@@ -359,7 +399,7 @@ internal sealed class FanCurveWindow : LensWindow
             catch (Exception error) when (error is HttpRequestException or MonitoringApiException or IOException
                 or OperationCanceledException or NotSupportedException or System.Text.Json.JsonException)
             {
-                if (!token.IsCancellationRequested && ReferenceEquals(shell.Api, api))
+                if (!telemetryToken.IsCancellationRequested && ReferenceEquals(shell.Api, api))
                 {
                     ClearControllerReadings();
                 }
@@ -375,14 +415,18 @@ internal sealed class FanCurveWindow : LensWindow
     {
         var temperature = CreatePointInput(point, nameof(point.TemperatureC), false);
         var duty = CreatePointInput(point, nameof(point.DutyPercent), true);
+
         AutomationProperties.SetName(temperature, "Temperature (°C)");
         AutomationProperties.SetName(duty, "Duty (%)");
 
         var remove = IconButton("Remove point", DesktopIcons.ChartClear, () => editor.RemoveCurvePoint(point));
         BindTo(remove, IsEnabledProperty, editor, nameof(editor.CanRemoveCurvePoint));
+
         var row = PointColumns(temperature, duty);
         Grid.SetColumn(remove, 2);
+
         row.Children.Add(remove);
+
         return row;
     }
 
@@ -399,6 +443,7 @@ internal sealed class FanCurveWindow : LensWindow
             TextAlignment = TextAlignment.Center,
             Classes = { "curve-point" }
         };
+
         BindTo(input, NumericUpDown.ValueProperty, point, property, Avalonia.Data.BindingMode.TwoWay);
         return input;
     }
@@ -414,6 +459,7 @@ internal sealed class FanCurveWindow : LensWindow
             if (args.NameScope.Find<TextBox>("PART_TextBox") is { } input)
             {
                 input.MaxLength = 3;
+
                 input.AddHandler(TextInputEvent, (_, change) =>
                 {
                     if (change.Text?.Any(character => character is < '0' or > '9') == true)
@@ -426,19 +472,18 @@ internal sealed class FanCurveWindow : LensWindow
 
         protected override void OnSpin(SpinEventArgs args)
         {
-            if (isDuty && args.Direction == SpinDirection.Increase && Value is null or < 25)
+            switch (isDuty)
             {
-                SetCurrentValue(ValueProperty, 25m);
-                return;
+                case true when args.Direction == SpinDirection.Increase && Value is null or < 25:
+                    SetCurrentValue(ValueProperty, 25m);
+                    return;
+                case true when args.Direction == SpinDirection.Decrease && Value is > 0 and <= 25:
+                    SetCurrentValue(ValueProperty, 0m);
+                    return;
+                default:
+                    base.OnSpin(args);
+                    break;
             }
-
-            if (isDuty && args.Direction == SpinDirection.Decrease && Value is > 0 and <= 25)
-            {
-                SetCurrentValue(ValueProperty, 0m);
-                return;
-            }
-
-            base.OnSpin(args);
         }
 
         protected override void OnLostFocus(Avalonia.Input.FocusChangedEventArgs args)
@@ -460,9 +505,10 @@ internal sealed class FanCurveWindow : LensWindow
             ColumnSpacing = 8,
             Children = { temperature, duty }
         };
+
         Grid.SetColumn(duty, 1);
         return row;
     }
 
-    private static bool TryRead(string value, out double reading) => double.TryParse(value.Split(' ', 2)[0].TrimEnd('%'), out reading);
+    private static bool TryRead(string value, out double reading) => double.TryParse(value.Split(' ', 2)[0].TrimEnd('%'), CultureInfo.InvariantCulture, out reading);
 }

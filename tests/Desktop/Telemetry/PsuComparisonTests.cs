@@ -24,6 +24,8 @@ internal static class PsuComparisonTests
     public static void Run(TestRunner runner)
     {
         runner.Run(MapsConnectorsIndependentlyWithoutChangingChartUnits);
+        runner.Run(ComparisonUsesAssignedPsuRegardlessOfDisplayedPsu);
+        runner.Run(FanPreviewUsesConfiguredPsuRegardlessOfDisplayedPsu);
         runner.Run(DefaultsOffAndHonorsIndependentToggles);
         runner.Run(HidesComparisonOnSourceLossAndRecovers);
         runner.Run(ExpiresIndividualPinsWithoutReusingOldValues);
@@ -48,6 +50,45 @@ internal static class PsuComparisonTests
         dashboard.Apply(frame, BothEnabled with { WireViewPsuConnector = 2, AsusPsuConnector = 1 }, frame.Timestamp);
         TestAssert.Equal<double?>(2.125, wire.Pins[0].PsuCurrent);
         TestAssert.Equal<double?>(1.125, asus.Pins[0].PsuCurrent);
+    }
+
+    private static void ComparisonUsesAssignedPsuRegardlessOfDisplayedPsu()
+    {
+        var dashboard = CreateDashboard();
+        var frame = Frame();
+        var other = frame.Sensors.Where(reading => reading.Identity.PluginId == "msi-psu")
+            .Select(reading => reading with { Identity = reading.Identity with { DeviceId = "other" }, Value = reading.Value + 3 });
+        dashboard.ComparisonSource = panel => panel.IsAsus ? ("other", 2) : ("psu", 1);
+        dashboard.Apply(frame with { AdditionalSensors = [.. other] }, BothEnabled, frame.Timestamp);
+        TestAssert.Equal("psu", dashboard.Panels[2].DisplayedDeviceId);
+        TestAssert.Equal<double?>(5.125, dashboard.Panels[1].Pins[0].PsuCurrent);
+        dashboard.SetDisplay("msi-psu", "other");
+        dashboard.Apply(frame with { AdditionalSensors = [.. other] }, BothEnabled, frame.Timestamp);
+        TestAssert.Equal<double?>(1.125, dashboard.Panels[0].Pins[0].PsuCurrent);
+        dashboard.Apply(frame, BothEnabled, frame.Timestamp);
+        TestAssert.False(dashboard.Panels[1].ShowPsuComparison, "A missing PSU cannot fall back to another supply.");
+    }
+
+    private static void FanPreviewUsesConfiguredPsuRegardlessOfDisplayedPsu()
+    {
+        var dashboard = CreateDashboard();
+        var frame = Frame();
+        var temperature = new SensorReading(new("msi-psu", "psu", SensorComponent.Psu, SensorMetric.Temperature),
+            SensorUnit.Celsius, 38, frame.Timestamp);
+        frame = frame with
+        {
+            Sensors = [.. frame.Sensors, temperature],
+            AdditionalSensors = [temperature with { Identity = temperature.Identity with { DeviceId = "other" }, Value = 50 }]
+        };
+
+        dashboard.SetDisplay("msi-psu", "other");
+        dashboard.Apply(frame, BothEnabled, frame.Timestamp);
+        var preview = new MsiPanelViewModel();
+        dashboard.UpdateFanPreview(preview, "psu", frame.Timestamp);
+        TestAssert.True(dashboard.Panels[2].Msi.Temperature.Value.Contains("50"), "The dashboard should show the selected PSU.");
+        TestAssert.True(preview.Temperature.Value.Contains("38"), "The fan preview must follow the configured PSU.");
+        dashboard.UpdateFanPreview(preview, "psu", frame.Timestamp.AddSeconds(2));
+        TestAssert.False(preview.Temperature.Value.Contains("38"), "Stale preview readings must expire.");
     }
 
     private static void DefaultsOffAndHonorsIndependentToggles()

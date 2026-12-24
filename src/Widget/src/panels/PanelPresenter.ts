@@ -172,7 +172,14 @@ export class PanelPresenter {
             : 'Automatic';
         const electricalPlugin = selectedSource === 'WireView' ? WireViewId : pluginId;
         const electricalDevice = electricalPlugin === pluginId ? deviceId : this.store.device(electricalPlugin, '', now);
+        // Global source selections describe the primary GPU only.
+        const secondary = isNvidia && this.store.snapshot?.widgetDevices?.nvidia &&
+            !this.store.snapshot.sensors.some(reading => reading.identity.pluginId === NvidiaId && reading.identity.deviceId === deviceId);
         const electrical = (metric: string) => {
+            if (secondary) {
+                return selectedSource === 'None' ? null : this.store.value(pluginId, deviceId, 'GpuConnector', metric, now, 1);
+            }
+
             const selection = isNvidia
                 ? this.store.snapshot?.selections.find(selection => selection.name === `gpu-status/${metric.toLowerCase()}`)
                 : undefined;
@@ -268,8 +275,7 @@ export class PanelPresenter {
         }
 
         if (!hideFans) {
-            const channels = this.store.snapshot?.sensors.filter(reading => reading.identity.pluginId === pluginId
-                && reading.identity.deviceId === deviceId && reading.identity.component === 'GpuFan'
+            const channels = this.store.readingsFor(pluginId).filter(reading => reading.identity.deviceId === deviceId && reading.identity.component === 'GpuFan'
                 && reading.identity.metric === 'FanSpeed' && reading.identity.channel !== null)
                 .map(reading => reading.identity.channel!).sort((left, right) => left - right).slice(0, 2) ?? [];
             const fans = channels.map((channel, index) => {
@@ -319,9 +325,11 @@ export class PanelPresenter {
         }
         const fill = (value: number) => Math.max(0, Math.min(100, ((value - min) / (max - min)) * 100));
         const component = isPsu ? 'PsuPin' : 'GpuPin';
-        const psuDevice = this.store.device(MsiId, '', now);
+        const devices = this.store.snapshot?.widgetDevices;
+        const assigned = isWire ? devices?.wireViewPsu : devices?.astralPsu;
+        const psuDevice = devices ? assigned ?? null : this.store.device(MsiId, '', now);
         const comparison = !isPsu && this.settings.enabled(`${prefix}Compare`);
-        const connector = this.settings.text(`${prefix}Connector`);
+        const connector = (isWire ? devices?.wireViewConnector : devices?.astralConnector) ?? this.settings.text(`${prefix}Connector`);
         data.axisUnit = unit;
         data.voltage = unit === 'V';
 
@@ -336,7 +344,7 @@ export class PanelPresenter {
               ? isPsu ? 'PSU-side current' : 'Protection limit unavailable'
               : `Headroom to ${this.format.value(limit, 'A')} ${limit === profileLimit ? 'profile' : isWire ? 'device' : 'service'} limit`;
         data.comparisonLabel = comparison
-            ? `PSU C${connector} · current beneath P1-P6` +
+            ? devices && !assigned ? 'PSU comparison unavailable' : `PSU C${connector} · current beneath P1-P6` +
               (!isWire ? ' · reversed P6-P1' : '') +
               (!this.store.reporting(MsiId, now) || !psuDevice ? ' · unavailable' : '')
             : '';

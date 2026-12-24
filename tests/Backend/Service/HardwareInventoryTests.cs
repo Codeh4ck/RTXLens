@@ -65,6 +65,17 @@ internal static class HardwareInventoryTests
         using var denied = await host.Client.SendAsync(request);
         TestAssert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
         var json = AppJsonContext.Default;
+        const string widget = "/hardware/widget-devices";
+        var devices = new WidgetDevices("gpu-2", "gpu-2", null, "msi", "2");
+        using var browser = new HttpRequestMessage(HttpMethod.Put, widget) { Content = JsonContent.Create(devices, json.WidgetDevices) };
+        browser.Headers.Add("Origin", "https://example.com");
+        using var blocked = await host.Client.SendAsync(browser);
+        TestAssert.Equal(HttpStatusCode.Forbidden, blocked.StatusCode);
+        using var invalid = await host.Client.PutAsJsonAsync(widget, devices with { Connector = "3" }, json.WidgetDevices);
+        TestAssert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var selected = await host.Client.PutAsJsonAsync(widget, devices, json.WidgetDevices);
+        TestAssert.Equal(HttpStatusCode.NoContent, selected.StatusCode);
+
         var snapshot = await host.Client.GetFromJsonAsync(url, json.AssociationOverview);
         var original = snapshot!.Settings;
         using var saved = await host.Client.PutAsJsonAsync(url, original, json.HardwareAssociations);

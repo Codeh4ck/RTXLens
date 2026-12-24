@@ -44,7 +44,9 @@ public sealed partial class PerformanceRecorder
         return devices.ToDictionary(device => device, device =>
         {
             var brand = _astralDevices.Contains(device) ? "ROG Astral" : "NVIDIA";
-            return devices.Count > 1 ? $"{brand} ({device})" : brand;
+            var label = _devices.GetValueOrDefault((NvidiaIdentity.Id, device, null))?.Label ?? device;
+
+            return devices.Count > 1 ? $"{brand} ({label})" : brand;
         });
     }
 

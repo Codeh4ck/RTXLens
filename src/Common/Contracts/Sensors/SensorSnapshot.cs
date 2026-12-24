@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using RTXLens.Contracts.Health;
 using RTXLens.Contracts.Alerts;
 
@@ -12,6 +13,9 @@ public sealed record SensorSnapshot(
     ResolvedSelection[] Selections,
     long ConfigurationRevision = 0)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Discovery.WidgetDevices? WidgetDevices { get; init; }
+
     public SensorReading[] AdditionalSensors { get; init; } = [];
 
     public IEnumerable<SensorReading> AllSensors() => AdditionalSensors.Length == 0 ? Sensors : Sensors.Concat(AdditionalSensors);

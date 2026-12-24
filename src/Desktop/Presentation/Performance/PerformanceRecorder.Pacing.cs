@@ -9,7 +9,7 @@ public sealed partial class PerformanceRecorder
 
     public Guid? GetFramePacingCapture()
     {
-        lock (_gate)
+        lock (_lock)
         {
             return _recording && _mode == "live" && _traces.GetValueOrDefault(PerformanceTrace.FrameTimeIdentity.Key)?.Selected == true
                 ? Guid.ParseExact(_sessionId, "N") : null;
@@ -18,7 +18,7 @@ public sealed partial class PerformanceRecorder
 
     public void StopFramePacingCapture(Guid capture)
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (!_recording || _sessionId != capture.ToString("N"))
             {
@@ -33,7 +33,7 @@ public sealed partial class PerformanceRecorder
 
     public void AcceptFramePacing(Guid capture, FramePacingPage page)
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (GetFramePacingCapture() != capture || !_traces.TryGetValue(PerformanceTrace.FrameTimeIdentity.Key, out var state))
             {
@@ -81,7 +81,7 @@ public sealed partial class PerformanceRecorder
         var key = PerformanceTrace.FrameTimeIdentity.Key;
         if (!_traces.TryGetValue(key, out var state))
         {
-            if (!available || _traces.Count >= 256)
+            if (!available || _traces.Count >= MaximumTraces)
             {
                 return;
             }

@@ -23,13 +23,15 @@ namespace RTXLens.App.Views.Diagnostics;
 
 internal sealed class WarningHistoryView : UserControl
 {
-    private sealed record Row(WarningIncident Incident, string Source, string Title)
+    private sealed record Row(WarningIncident Incident, string Source, string Title, string Device)
     {
-        public string Label => $"{Source} - {Title}";
+        public string Label => $"{Source} - {Title} {Device}".TrimEnd();
     }
 
     private readonly ShellViewModel _shell;
     private readonly ListBox _list = new() { Classes = { "event-rows" } };
+    private readonly ComboBox _device = new();
+    private readonly Button _openDevice;
     private readonly ComboBox _source = new();
     private readonly ComboBox _status = new();
     private readonly ComboBox _sort = new() { ItemsSource = new[] { "Newest first", "Oldest first" }, SelectedIndex = 0 };
@@ -41,6 +43,7 @@ internal sealed class WarningHistoryView : UserControl
     private readonly Button _inspect;
     private readonly Button _refresh;
     private readonly Button _clear;
+
     private Row[] _rows = [];
     private CancellationTokenSource? _lifetime;
     private bool _loading;
@@ -50,10 +53,29 @@ internal sealed class WarningHistoryView : UserControl
     public WarningHistoryView(ShellViewModel shell)
     {
         _shell = shell;
+
+        _openDevice = ActionButton("Open device", "settings-action", () =>
+        {
+            if (!_shell.IsSimulation && _list.SelectedItem is Row { Incident: { DeviceId: { } id } incident } &&
+                TopLevel.GetTopLevel(this) is ShellWindow window)
+            {
+                window.ShowWarningDevice(incident.Source, id, incident.Connector?.ToString(CultureInfo.InvariantCulture));
+            }
+        });
+
+        _openDevice.IsVisible = false;
+
+        AutomationProperties.SetName(_device, "Filter history by device");
+        Options(_device, "All devices", []);
+
+        _device.SelectionChanged += (_, _) => Filter();
+
         _inspect = ActionButton("View warning info", DesktopIcons.Info, InspectAsync);
         _inspect.IsEnabled = false;
         _inspect.Classes.Add("primary-action");
+
         _refresh = ActionButton("Refresh", "refresh", LoadAsync);
+
         _clear = ActionButton("Clear warning history", DesktopIcons.ChartClear, ClearAsync);
         _clear.IsEnabled = false;
         _clear.HorizontalAlignment = HorizontalAlignment.Right;
@@ -68,7 +90,7 @@ internal sealed class WarningHistoryView : UserControl
         Options(_source, "All sources", []);
         Options(_status, "All statuses", []);
 
-        _list.ItemTemplate = new FuncDataTemplate<Row>((row, _) => row is null ? null : IncidentRow(row));
+        _list.ItemTemplate = new FuncDataTemplate<Row>((row, _) => IncidentRow(row));
 
         _list.AddHandler(DoubleTappedEvent, async void (_, args) =>
         {
@@ -99,7 +121,7 @@ internal sealed class WarningHistoryView : UserControl
         _sort.SelectionChanged += (_, _) => Filter();
         _search.TextChanged += (_, _) => Filter();
 
-        var actions = new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { _refresh, _inspect } };
+        var actions = new WrapPanel { ItemSpacing = 8, LineSpacing = 6, Children = { _refresh, _openDevice, _inspect } };
 
         var title = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 10 };
         title.Children.Add(Glyph("info", 38, history: true));
@@ -115,6 +137,7 @@ internal sealed class WarningHistoryView : UserControl
             Children =
             {
                 FilterField("Source", _source, 190),
+                FilterField("Device", _device, 240),
                 FilterField("Status", _status, 150),
                 FilterField("Date order", _sort, 150),
                 FilterField("Search", _search, 180)
@@ -212,7 +235,7 @@ internal sealed class WarningHistoryView : UserControl
         var local = incident.StartedAt.LocalDateTime;
         var dateLabel = new TextBlock { Text = local.ToString("d", CultureInfo.InvariantCulture), FontWeight = FontWeight.SemiBold };
         var date = new StackPanel { Spacing = 2, Children = { dateLabel, Caption(local.ToString("T", CultureInfo.InvariantCulture)) } };
-        var label = Field(row.Source, row.Title, 15);
+        var label = Field(row.Device.Length == 0 ? row.Source : $"{row.Source} · {row.Device}", row.Title, 15);
         var status = Badge(incident.Status);
 
         if (incident.Status == "Interrupted")
@@ -335,10 +358,17 @@ internal sealed class WarningHistoryView : UserControl
             .. items.Select(incident =>
             {
                 var (source, title) = PopupWarning.Describe(incident.Title, incident.Source);
-                return new Row(incident, source, title);
+                var device = incident.DeviceId is not { } id ? "" : _shell.IsSimulation ? id : _shell.DeviceName(incident.Source, id);
+                if (incident.Connector is { } connector)
+                {
+                    device += $" · Connector {connector}";
+                }
+
+                return new Row(incident, source, title, device);
             })
         ];
 
+        Options(_device, "All devices", _rows.Select(row => row.Device).Where(device => device.Length > 0));
         Options(_source, "All sources", _rows.Select(row => row.Source));
         Options(_status, "All statuses", _rows.Select(row => row.Incident.Status));
 
@@ -351,6 +381,10 @@ internal sealed class WarningHistoryView : UserControl
 
         _refresh.IsEnabled = ready;
         _inspect.IsEnabled = ready && _list.SelectedItem is Row;
+
+        _openDevice.IsVisible = ready && !_shell.IsSimulation && _list.SelectedItem is Row { Incident: { DeviceId: { } id } incident }
+            && _shell.Dashboard.ReportingPanels.Any(panel => panel.Id == incident.Source && panel.DeviceIds.Contains(id));
+
         _clear.IsEnabled = ready && _rows.Any(row => row.Incident is { Kind: "warning", Status: not "Active" });
     }
 
@@ -413,6 +447,7 @@ internal sealed class WarningHistoryView : UserControl
 
         var previous = _list.SelectedItem as Row;
         var matching = _rows.Where(r => (_source.SelectedIndex <= 0 || Equals(_source.SelectedItem, r.Source))
+            && (_device.SelectedIndex <= 0 || Equals(_device.SelectedItem, r.Device))
             && (_status.SelectedIndex <= 0 || Equals(_status.SelectedItem, r.Incident.Status))
             && r.Label.Contains(_search.Text?.Trim() ?? "", StringComparison.CurrentCultureIgnoreCase));
 

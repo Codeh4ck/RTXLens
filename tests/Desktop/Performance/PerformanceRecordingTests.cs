@@ -1,5 +1,7 @@
 using RTXLens.Contracts.Configuration;
+using RTXLens.Contracts.Discovery;
 using RTXLens.Contracts.Enums;
+using RTXLens.Presentation.Performance.Comparison;
 using RTXLens.Contracts.Health;
 using RTXLens.Contracts.Monitoring;
 using RTXLens.Contracts.Sensors;
@@ -19,6 +21,7 @@ internal static class PerformanceRecordingTests
         runner.Run(RecordsDesktopRefreshRateOnItsOwnLine);
         runner.Run(RecordsFrameTimesOnlyWhenSelectedAndPreservesCaptureBreaks);
         runner.Run(RecordsGpuDiagnosticsPerPhysicalCard);
+        runner.Run(RecordsAndComparesAdditionalGpusByIdentity);
         runner.Run(RestoresLiveSourcesAfterSimulation);
         runner.Run(KeepsSimulatedSamplesOutOfLiveSelectors);
         runner.Run(BulkSelectionIsScopedAndNotifiesOnce);
@@ -35,6 +38,37 @@ internal static class PerformanceRecordingTests
         runner.Run(RejectsInvalidImportsWithoutChangingTheCurrentSession);
         runner.Run(ImportedSessionsPreserveGapsAndLiveSourceAvailability);
         runner.Run(DisabledPluginsDisappearAndReturnWithoutLosingRecordedSamples);
+    }
+
+    private static void RecordsAndComparesAdditionalGpusByIdentity()
+    {
+        var clock = new RecordingClock();
+        var recorder = Create(clock);
+        var machine = Guid.NewGuid();
+        HardwareDevice[] devices =
+        [
+            new("generic-nvidia", "gpu0", "RTX 5090", "GPU-A", []),
+            new("generic-nvidia", "gpu1", "RTX 5090", "GPU-B", [])
+        ];
+        recorder.SetDevices(new(new(machine, "Test", devices, []), new(machine, 1, [], []), []), []);
+        var frame = Frame(clock, 1);
+        var first = frame.Sensors.Single(reading => reading.Identity is { DeviceId: "gpu0", Metric: SensorMetric.Temperature });
+        frame = frame with { AdditionalSensors = [first with { Identity = first.Identity with { DeviceId = "gpu1" }, Value = 72 }] };
+        recorder.Accept(frame);
+        var traces = recorder.ReadFrame(null, new Dictionary<string, int>()).Series.Select(item => item.Trace)
+            .Where(trace => trace.Identity is { PluginId: "generic-nvidia", Metric: SensorMetric.Temperature }).ToArray();
+        TestAssert.Equal(2, traces.Length);
+        recorder.SelectMany(traces.Select(item => item.Key), true);
+        recorder.Start();
+        recorder.Accept(frame);
+        recorder.Stop();
+        var recorded = recorder.CompletedSession();
+        var imported = PerformanceRecordingFile.Deserialize(PerformanceRecordingFile.Serialize(recorded));
+        var second = RecordingComparison.ForGpu(imported, "GPU-B");
+        TestAssert.Equal("gpu1", second.Series.Single().Trace.DeviceId);
+        var pair = new RecordingComparison(recorded, second).Metrics().Single().DefaultPair();
+        TestAssert.Equal("GPU-B", pair.Baseline?.Trace.HardwareId);
+        TestAssert.Equal("GPU-B", pair.Comparison?.Trace.HardwareId);
     }
 
     private static void TemperaturesIncludeReportedWireViewSensors()

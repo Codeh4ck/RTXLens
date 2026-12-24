@@ -82,6 +82,16 @@ internal sealed class IcueWidgetSettingsView : UserControl
         switch (group)
         {
             case "Panels and layout":
+                var follow = ConfigurationPage.Switch("Follow RTX Lens desktop device selections");
+
+                follow.IsChecked = _shell.Preferences.FollowDesktopDevices;
+                follow.IsCheckedChanged += async (_, _) =>
+                {
+                    await _shell.ChangePreferencesAsync(current => current with { FollowDesktopDevices = follow.IsChecked == true });
+                };
+
+                body.Children.Add(follow);
+                body.Children.Add(Caption("Applies to all widget profiles. Pin comparisons follow the desktop PSU assignments. Explicit MSI panels keep their connector."));
                 body.Children.Add(ProfileManagement());
                 break;
             case "Readings and alerts":
@@ -141,7 +151,6 @@ internal sealed class IcueWidgetSettingsView : UserControl
             }
 
             var card = Section(section.Key, rows);
-
             card.HeaderActions = section.Key switch
             {
                 "GPU status" => Help("Optional GPU clocks", "Crossbar and System appear when the selected NVIDIA GPU reports them.", "Choose Always show Crossbar and System clocks to keep both readings beneath the core and memory clocks, alongside VRAM, temperatures and fans. Compact slots otherwise offer a clock page switch. Hiding fans also keeps both clocks visible."),
@@ -451,6 +460,7 @@ internal sealed class IcueWidgetSettingsView : UserControl
     private void CopyDesktopPreferences()
     {
         var preferences = _shell.Preferences;
+        var monitors = _shell.Dashboard.Panels;
         var pinMetric = preferences.PinMetric switch { PinMetric.Power => "W", PinMetric.Voltage => "V", _ => "A" };
 
         var values = new Dictionary<string, string>
@@ -462,8 +472,8 @@ internal sealed class IcueWidgetSettingsView : UserControl
             ["showHeadroom"] = preferences.ShowHeadroom ? "true" : "false",
             ["asusCompare"] = preferences.ShowAsusPsuCurrent ? "true" : "false",
             ["wireviewCompare"] = preferences.ShowWireViewPsuCurrent ? "true" : "false",
-            ["asusConnector"] = preferences.AsusPsuConnector.ToString(CultureInfo.InvariantCulture),
-            ["wireviewConnector"] = preferences.WireViewPsuConnector.ToString(CultureInfo.InvariantCulture),
+            ["asusConnector"] = Connector(false).ToString(CultureInfo.InvariantCulture),
+            ["wireviewConnector"] = Connector(true).ToString(CultureInfo.InvariantCulture),
             ["checkUpdates"] = preferences.AutomaticallyCheckForUpdates ? "true" : "false",
             ["updateFrequency"] = preferences.UpdateFrequency.ToString()
         };
@@ -474,12 +484,19 @@ internal sealed class IcueWidgetSettingsView : UserControl
         }
 
         Refresh();
+        return;
+
+        int Connector(bool wireView)
+        {
+            var panel = monitors.FirstOrDefault(item => wireView ? item.IsWireView : item.IsAsus);
+            return panel is not null && _shell.Dashboard.ComparisonSource?.Invoke(panel) is { } source
+                ? source.Connector : wireView ? preferences.WireViewPsuConnector : preferences.AsusPsuConnector;
+        }
     }
 
     private static ComboBox Select(string label, IReadOnlyList<string> options, string current, Action<string> change)
     {
         var combo = new ComboBox { ItemsSource = options, SelectedItem = current };
-
         AutomationProperties.SetName(combo, label);
 
         combo.SelectionChanged += (_, _) =>

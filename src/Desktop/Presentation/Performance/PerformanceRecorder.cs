@@ -11,10 +11,69 @@ namespace RTXLens.Presentation.Performance;
 
 public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = null, int maximumSamples = 2_000_000)
 {
+    internal const int MaximumTraces = 1024;
+
+    private readonly Dictionary<(string Plugin, string Address, string? Connector), TraceDevice> _devices = [];
+    private sealed record TraceDevice(string? HardwareId, string? GpuId, string? GpuName, string? Label);
+
+    public void SetDevices(AssociationOverview? overview, HashSet<MonitorSource> automatic)
+    {
+        lock (_lock)
+        {
+            _devices.Clear();
+
+            if (overview is null)
+            {
+                return;
+            }
+
+            var devices = overview.Inventory.Devices;
+            var gpus = devices.Where(item => item.PluginId == NvidiaIdentity.Id).ToArray();
+
+            foreach (var device in devices)
+            {
+                var peers = devices.Where(item => item.PluginId == device.PluginId).ToArray();
+                var number = Array.IndexOf(peers, device) + 1;
+
+                if (device.PluginId == NvidiaIdentity.Id)
+                {
+                    var name = CardName(device);
+                    var info = new TraceDevice(device.HardwareId, device.HardwareId, name, name);
+
+                    _devices[(device.PluginId, device.DeviceId, null)] = info;
+                    _devices[(AsusIdentity.Id, device.DeviceId, null)] = info;
+
+                    continue;
+                }
+
+                foreach (var port in device.Connectors.Cast<string?>().Prepend(null))
+                {
+                    var gpu = overview.Resolve(device.PluginId, device.DeviceId, port);
+                    if (device.HardwareId is { } id && automatic.Contains(new(device.PluginId, id, port)) && gpus is [var only])
+                    {
+                        gpu = only;
+                    }
+
+                    var name = gpu is null ? null : CardName(gpu);
+                    var label = peers.Length > 1 ? $"#{number}" : null;
+
+                    if (gpu is not null && gpus.Length > 1)
+                    {
+                        label = label is null ? name : $"{label} · {name}";
+                    }
+
+                    _devices[(device.PluginId, device.DeviceId, port)] = new(device.HardwareId, gpu?.HardwareId, name, label);
+                }
+            }
+
+            string CardName(HardwareDevice gpu) => gpus.Length > 1 ? $"GPU {Array.IndexOf(gpus, gpu) + 1} · {overview.GpuName(gpu)}" : overview.GpuName(gpu);
+        }
+    }
+
     public const string ImportedStatus = "Imported recording.";
 
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
-    private readonly Lock _gate = new();
+    private readonly Lock _lock = new();
     private readonly Dictionary<string, TraceState> _traces = new(StringComparer.Ordinal);
 
     private readonly Dictionary<string, string> _sourceNames = new(StringComparer.Ordinal)
@@ -41,7 +100,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
     {
         get
         {
-            lock (_gate)
+            lock (_lock)
             {
                 return _recording && _traces.GetValueOrDefault(PerformanceTrace.ForegroundFrameRateIdentity.Key)?.Selected == true;
             }
@@ -50,7 +109,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void AcceptForegroundFrameRate(double? value, bool available, bool isDisplayRefreshRate = false)
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (_mode != "live")
             {
@@ -62,7 +121,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
             if (!_traces.TryGetValue(identity.Key, out var state))
             {
-                if (!available || _traces.Count >= 256)
+                if (!available || _traces.Count >= MaximumTraces)
                 {
                     return;
                 }
@@ -82,7 +141,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
             Capture(state, isDisplayRefreshRate ? null : valid);
 
             var desktopIdentity = PerformanceTrace.DesktopFrameRateIdentity;
-            if (!_traces.TryGetValue(desktopIdentity.Key, out var desktop) && isDisplayRefreshRate && valid.HasValue && _traces.Count < 256)
+            if (!_traces.TryGetValue(desktopIdentity.Key, out var desktop) && isDisplayRefreshRate && valid.HasValue && _traces.Count < MaximumTraces)
             {
                 desktop = CreateFrameRateTrace(desktopIdentity, _traces.Count, now);
                 desktop.Selected = state.Selected;
@@ -116,7 +175,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void SetConfiguration(ServiceConfiguration configuration)
     {
-        lock (_gate)
+        lock (_lock)
         {
             _settings = new(configuration.Plugins, StringComparer.Ordinal);
 
@@ -132,7 +191,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void SetCatalog(PluginCatalog catalog)
     {
-        lock (_gate)
+        lock (_lock)
         {
             foreach (var plugin in catalog.Plugins)
             {
@@ -143,7 +202,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void SwitchMode(string mode)
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (_mode == mode)
             {
@@ -157,6 +216,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
             MarkUnavailable();
 
+            _devices.Clear();
             _astralDevices.Clear();
             _reportedReasons.Clear();
 
@@ -183,9 +243,15 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void Accept(SensorSnapshot snapshot)
     {
-        lock (_gate)
+        lock (_lock)
         {
             var now = _clock.GetUtcNow();
+
+            if (snapshot.AdditionalSensors.Length > 0)
+            {
+                snapshot = snapshot with { Sensors = [.. snapshot.AllSensors()], AdditionalSensors = [] };
+            }
+
             UpdateMsiConnectors(snapshot, now);
 
             var ready = snapshot.Plugins
@@ -197,6 +263,14 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
             UpdateDuration();
 
             var gpuSources = GpuSources(snapshot);
+
+            var multiple = snapshot.Sensors
+                .Select(item => item.Identity)
+                .GroupBy(id => id.PluginId)
+                .Where(group => group.Select(id => id.DeviceId).Distinct().Skip(1).Any())
+                .Select(group => group.Key)
+                .ToHashSet();
+
             UpdateGpuDetails(snapshot, IsUsable);
 
             foreach (var reading in ChartReadings(snapshot, IsUsable))
@@ -204,16 +278,26 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
                 var identity = reading.Identity;
                 var settings = _settings.GetValueOrDefault(identity.PluginId);
                 var usable = IsUsable(reading);
+                var device = _devices.GetValueOrDefault((identity.PluginId, identity.DeviceId, identity.ConnectorId));
                 var source = gpuSources.GetValueOrDefault(identity.DeviceId);
 
                 if (identity.PluginId is not (AsusIdentity.Id or NvidiaIdentity.Id) || source is null)
                 {
                     source = _sourceNames.GetValueOrDefault(identity.PluginId, identity.PluginId);
+
+                    if (device?.Label is { } label)
+                    {
+                        source += $" · {label}";
+                    }
+                    else if (multiple.Contains(identity.PluginId))
+                    {
+                        source += $" · {identity.DeviceId[..Math.Min(identity.DeviceId.Length, 120)]}";
+                    }
                 }
 
                 if (!_traces.TryGetValue(identity.Key, out var state))
                 {
-                    if (!usable || !IsActiveConnector(identity) || _traces.Count >= 256)
+                    if (!usable || !IsActiveConnector(identity) || _traces.Count >= MaximumTraces)
                     {
                         continue;
                     }
@@ -233,10 +317,26 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
                     state.SimulationOnly = false;
                 }
 
+                if (_recording && state.Samples.Count > 0 && !state.Imported &&
+                    ((state.Trace.HardwareId is { } original && device?.HardwareId != original) ||
+                     (state.Trace.GpuId is { } gpuId && device?.GpuId != gpuId)))
+                {
+                    state.Available = false;
+
+                    AddGap(state);
+                    continue;
+                }
+
                 if (!state.Imported && state.Trace.Source != source)
                 {
                     var definition = PerformanceTrace.Create(reading, source, 0)!;
-                    state.Trace = definition with { Color = state.Trace.Color };
+                    state.Trace = state.Trace with { Source = definition.Source, Label = definition.Label };
+                }
+
+                if (!state.Imported && (state.Trace.HardwareId != device?.HardwareId || state.Trace.GpuId != device?.GpuId
+                    || state.Trace.GpuName != device?.GpuName))
+                {
+                    state.Trace = state.Trace with { HardwareId = device?.HardwareId, GpuId = device?.GpuId, GpuName = device?.GpuName };
                 }
 
                 usable &= IsActiveConnector(identity) || state.Samples.Count > 0;
@@ -277,7 +377,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void MarkDisconnected()
     {
-        lock (_gate)
+        lock (_lock)
         {
             MarkUnavailable();
         }
@@ -287,7 +387,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void Select(string key, bool selected)
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (!SetSelection(key, selected))
             {
@@ -300,7 +400,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void Start()
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (_recording)
             {
@@ -345,7 +445,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void Stop()
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (_recording)
             {
@@ -358,7 +458,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void Clear()
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (_recording)
             {
@@ -397,7 +497,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public PerformanceChartFrame ReadFrame(string? previousSessionId, IDictionary<string, int> cursors, bool includeSamples = true, bool includeDisabled = false)
     {
-        lock (_gate)
+        lock (_lock)
         {
             RefreshAvailability();
             UpdateDuration();
@@ -441,7 +541,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public PerformanceChartFrame CompletedSession()
     {
-        lock (_gate)
+        lock (_lock)
         {
             if (_recording || _sampleCount == 0)
             {
@@ -464,7 +564,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
     {
         PerformanceRecordingFile.Validate(session);
 
-        lock (_gate)
+        lock (_lock)
         {
             if (_recording)
             {

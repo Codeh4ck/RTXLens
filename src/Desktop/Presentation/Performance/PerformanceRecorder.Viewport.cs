@@ -4,7 +4,7 @@ public sealed partial class PerformanceRecorder
 {
     public PerformanceChartFrame ReadDisplayFrame(PerformanceViewport viewport)
     {
-        lock (_gate)
+        lock (_lock)
         {
             var frame = ReadFrame(null, new Dictionary<string, int>(), includeSamples: false);
             var end = viewport.Follow ? Math.Max(10, frame.DurationSeconds) : viewport.Fit ? Math.Max(1, frame.DurationSeconds) : viewport.End;
@@ -29,7 +29,7 @@ public sealed partial class PerformanceRecorder
 
     public PerformanceHover ReadHover(string sessionId, long requestId, double seconds)
     {
-        lock (_gate)
+        lock (_lock)
         {
             var values = new Dictionary<string, double?>(StringComparer.Ordinal);
 
@@ -51,7 +51,7 @@ public sealed partial class PerformanceRecorder
         samples = samples[..keys.Count];
         samples.Clear();
 
-        lock (_gate)
+        lock (_lock)
         {
             if (sessionId != _sessionId || !double.IsFinite(seconds) || seconds < 0)
             {

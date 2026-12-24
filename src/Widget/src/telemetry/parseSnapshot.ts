@@ -45,9 +45,19 @@ export function parseSnapshot(value: unknown): SensorSnapshot {
         throw new Error('Invalid service snapshot.');
     }
 
+    const devices = value.widgetDevices;
+    if (devices != null && (!isRecord(devices) || Object.values(devices).some(id =>
+        id != null && (typeof id !== 'string' || !id.trim() || id.length > 512)) ||
+        [devices.connector, devices.astralConnector, devices.wireViewConnector].some(port => port != null && port !== '1' && port !== '2'))) {
+        throw new Error('Invalid desktop device selection.');
+    }
+    const additional = value.additionalSensors ?? [];
+    if (!Array.isArray(additional) || additional.length > 16384) {
+        throw new Error('Invalid additional sensors.');
+    }
     const keys = new Set<string>();
 
-    for (const reading of value.sensors) {
+    for (const reading of additional.length ? value.sensors.concat(additional) : value.sensors) {
         if (!isRecord(reading) || !isRecord(reading.identity)) {
             throw new Error('Invalid sensor identity.');
         }

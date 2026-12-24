@@ -8,6 +8,30 @@ import { Formatter } from '../src/formatting/Formatter.ts';
 import { PeakStore } from '../src/telemetry/PeakStore.ts';
 import { PanelPresenter } from '../src/panels/PanelPresenter.ts';
 
+test('desktop selections follow additional sensors and do not silently switch on disconnect', () => {
+    const frame = fixture();
+    const store = new TelemetryStore();
+    const now = Date.parse(frame.timestamp);
+    const gpu = frame.sensors.find(sensor => sensor.identity.pluginId === 'generic-nvidia');
+    const other = { ...gpu, identity: { ...gpu.identity, deviceId: 'other' }, value: 42 };
+    frame.additionalSensors = [other];
+    frame.widgetDevices = { nvidia: 'other', astral: 'card', wireView: 'meter', msi: 'psu', connector: '2' };
+    store.update(parseSnapshot(frame));
+    assert.equal(store.device('generic-nvidia', '', now), 'other');
+    assert.equal(store.device('asus-astral', '', now), 'card');
+    assert.equal(store.device('wireview-pro2', '', now), 'meter');
+    assert.equal(store.device('msi-psu', '', now), 'psu');
+    assert.equal(store.byKey(other.identity.key, now)?.value, 42);
+    frame.additionalSensors = [];
+    store.update(parseSnapshot(frame));
+    assert.equal(store.device('generic-nvidia', '', now), 'other');
+    assert.equal(store.byKey(other.identity.key, now), null);
+    delete frame.widgetDevices;
+    store.update(parseSnapshot(frame));
+    assert.equal(store.device('generic-nvidia', '', now), gpu.identity.deviceId);
+    assert.throws(() => parseSnapshot({ ...frame, additionalSensors: [gpu] }), /Duplicate/);
+});
+
 test('GPU status uses backend profile sources and does not fall back locally when unavailable', () => {
     const frame = parseSnapshot(fixture());
     const store = new TelemetryStore();
@@ -35,6 +59,19 @@ test('GPU status uses backend profile sources and does not fall back locally whe
     assert.match(shown.summary[0].text, /321/);
     assert.match(shown.summary[1].text, /26[.,]7/);
     assert.equal(shown.summary[2].text, '-');
+
+    const secondary = parseSnapshot({
+        ...fixture(),
+        sensors: [{
+            ...power,
+            identity: { pluginId: binding.pluginId, deviceId: 'other', component: 'GpuBoard', metric: 'Power', channel: null, connectorId: null },
+            value: 95
+        }]
+    }).sensors[0];
+    store.update({ ...frame, additionalSensors: [secondary], widgetDevices: { nvidia: 'other' } });
+    const extra = presenter.present({ ...binding, deviceId: 'other' }, Date.parse(frame.timestamp));
+    assert.match(extra.summary[0].text, /95/);
+    assert.equal(extra.summary[1].text, '-');
 
     frame.selections = [];
     store.update(frame);

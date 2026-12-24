@@ -10,8 +10,38 @@ internal static class PreferenceTests
     {
         runner.Run(RejectsInvalidPreferences);
         await runner.RunAsync(PersistsExitConfirmationChoiceAsync);
+        await runner.RunAsync(RemembersHardwareAndComparisonChoicesAsync);
         await runner.RunAsync(PersistsAndRecoversFromCorruptPreferencesAsync);
         await runner.RunAsync(WindowPlacementPreferencesAreIndependentAsync);
+    }
+
+    private static async Task RemembersHardwareAndComparisonChoicesAsync()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"rtxlens-displays-{Guid.NewGuid():N}.json");
+        try
+        {
+            var store = new PreferencesStore(path);
+            var original = store.Load();
+            TestAssert.True(original.RememberDevices && original.SynchronizeDevices && original.FollowDesktopDevices,
+                "The default settings should keep the desktop and widget together.");
+            var device = new DisplayDevice("msi-psu", "address", "hardware", "2");
+            var comparison = new PinComparison("asus-astral", "gpu", "hardware", "1");
+            await store.SaveAsync(original with
+            {
+                DisplayDevices = [device], PinComparisons = [comparison], FollowDesktopDevices = false,
+                LastTab = "msi-psu", RememberLastTab = true
+            });
+
+            var saved = store.Load();
+            TestAssert.Equal(device, saved.DisplayDevices!.Single());
+            TestAssert.Equal(comparison, saved.PinComparisons!.Single());
+            TestAssert.True(saved is { LastTab: "msi-psu", RememberLastTab: true, FollowDesktopDevices: false }, "Startup settings must round trip.");
+            TestAssert.Throws<ArgumentException>(() => (saved with { DisplayDevices = [device with { Connector = "3" }] }).Validate());
+        }
+        finally
+        {
+            File.Delete(path);
+        }
     }
 
     private static async Task WindowPlacementPreferencesAreIndependentAsync()

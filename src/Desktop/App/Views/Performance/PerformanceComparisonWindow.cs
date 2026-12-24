@@ -42,6 +42,7 @@ internal sealed partial class PerformanceComparisonWindow : LensWindow
     private readonly Button _swap;
     private readonly TabControl _tabs;
     private readonly Grid _comparisonBody;
+
     private RecordingComparison? _runs;
     private ComparisonInterval _range;
     private bool _changingRanges;
@@ -199,7 +200,25 @@ internal sealed partial class PerformanceComparisonWindow : LensWindow
         Grid.SetColumn(buttons, 1);
         actions.Children.Add(buttons);
 
-        var content = new StackPanel { Spacing = 6, Children = { actions, slot.Info, slot.Alert } };
+        AutomationProperties.SetName(slot.Gpu, $"{slot.DefaultName} GPU");
+        slot.Gpu.SelectionChanged += (_, _) =>
+        {
+            if (_updatingGpus)
+            {
+                return;
+            }
+
+            if (slot == _baseline && slot.Gpu.SelectedItem is GpuChoice { Id: { } id })
+            {
+                _updatingGpus = true;
+                _comparison.Match(id);
+                _updatingGpus = false;
+            }
+
+            ConfigureRuns(reset: false);
+        };
+
+        var content = new StackPanel { Spacing = 6, Children = { actions, slot.Gpu, slot.Info, slot.Alert } };
         var icon = ReferenceEquals(slot, _baseline) ? "recording-baseline" : "recording-comparison";
 
         return DashboardSection(slot.DefaultName, icon, content);
@@ -387,6 +406,18 @@ internal sealed partial class PerformanceComparisonWindow : LensWindow
             }
 
             slot.Recording = recording;
+
+            _updatingGpus = true;
+            slot.PopulateGpus();
+
+            var common = _baseline.GpuIds.Intersect(_comparison.GpuIds).FirstOrDefault();
+            if (common is not null)
+            {
+                _baseline.Match(common);
+                _comparison.Match(common);
+            }
+
+            _updatingGpus = false;
             slot.FileName = name;
 
             ConfigureRuns(reset: true);
@@ -424,7 +455,16 @@ internal sealed partial class PerformanceComparisonWindow : LensWindow
         }
 
         var priorChoices = _selections.ToDictionary(item => item.Choice.Metric);
+        var left = _baseline.SelectedGpu;
+        var right = _comparison.SelectedGpu;
+
         (_baseline.Recording, _comparison.Recording) = (_comparison.Recording, _baseline.Recording);
+        _updatingGpus = true;
+
+        _baseline.PopulateGpus(right);
+        _comparison.PopulateGpus(left);
+
+        _updatingGpus = false;
         (_baseline.FileName, _comparison.FileName) = (_comparison.FileName, _baseline.FileName);
         (_baseline.Anchor, _comparison.Anchor) = (_comparison.Anchor, _baseline.Anchor);
 
@@ -455,7 +495,8 @@ internal sealed partial class PerformanceComparisonWindow : LensWindow
             _baseline.Anchor = _comparison.Anchor = 0;
         }
 
-        _runs = new(baseline, comparison, _baseline.Anchor, _comparison.Anchor);
+        _runs = new(RecordingComparison.ForGpu(baseline, _baseline.SelectedGpu),
+            RecordingComparison.ForGpu(comparison, _comparison.SelectedGpu), _baseline.Anchor, _comparison.Anchor);
 
         _comparisonBody.IsVisible = true;
         _baselineAnchor.Maximum = (decimal)baseline.DurationSeconds;
@@ -501,7 +542,7 @@ internal sealed partial class PerformanceComparisonWindow : LensWindow
             _selections.Add(selection);
         }
 
-        if (reset && !_selections.Any(item => item.Selected))
+        if (!_selections.Any(item => item.Selected) && swapped is null)
         {
             var first = _selections.FirstOrDefault(item => item.Paired) ?? _selections.FirstOrDefault();
             first?.Selected = true;
@@ -730,7 +771,17 @@ internal sealed partial class PerformanceComparisonWindow : LensWindow
                     var left = TraceChoices(item.Choice.Baseline, item.Baseline);
                     var right = TraceChoices(item.Choice.Comparison, item.Comparison);
 
-                    left.SelectionChanged += (_, _) => ChangePair(item, left, right);
+                    left.SelectionChanged += (_, _) =>
+                    {
+                        if (left.SelectedItem is TraceChoice source && right.Items.OfType<TraceChoice>()
+                            .Where(other => RecordingComparison.SameSource(source.Series.Trace, other.Series.Trace)).ToArray() is [var matched])
+                        {
+                            right.SelectedItem = matched;
+                        }
+
+                        ChangePair(item, left, right);
+                    };
+
                     right.SelectionChanged += (_, _) => ChangePair(item, left, right);
 
                     if (item.Choice.Baseline.Length > 0)
@@ -817,8 +868,46 @@ internal sealed partial class PerformanceComparisonWindow : LensWindow
         return (seconds < 0 ? "−" : "") + string.Create(CultureInfo.CurrentCulture, $"{wholeSeconds / 3600:00}:{wholeSeconds / 60 % 60:00}:{wholeSeconds % 60:00}");
     }
 
+    private bool _updatingGpus;
+
+    private sealed record GpuChoice(string? Id, string Name)
+    {
+        public override string ToString() => Name;
+    }
+
     private sealed class RunSlot(string name)
     {
+        public ComboBox Gpu { get; } = new() { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Stretch };
+        public string? SelectedGpu => (Gpu.SelectedItem as GpuChoice)?.Id;
+        public IEnumerable<string> GpuIds => Gpu.Items.OfType<GpuChoice>().Select(item => item.Id).OfType<string>();
+
+        public void PopulateGpus(string? selected = null)
+        {
+            var cards = Recording!.Series
+                .Select(item => item.Trace)
+                .Where(trace => trace.GpuId is not null)
+                .DistinctBy(trace => trace.GpuId)
+                .Select((trace, index) => new GpuChoice(trace.GpuId, trace.GpuName ?? $"GPU {index + 1} · {trace.Source}"))
+                .ToArray();
+
+            Gpu.IsVisible = cards.Length > 1;
+            Gpu.ItemsSource = new[] { new GpuChoice(null, "All sources") }.Concat(cards).ToArray();
+            Gpu.SelectedIndex = 0;
+
+            if (selected is not null)
+            {
+                Match(selected);
+            }
+        }
+
+        public void Match(string id)
+        {
+            if (Gpu.IsVisible && Gpu.Items.OfType<GpuChoice>().FirstOrDefault(item => item.Id == id) is { } choice)
+            {
+                Gpu.SelectedItem = choice;
+            }
+        }
+
         public string DefaultName { get; } = name;
         public TextBox Label { get; } = new() { Text = name, MaxLength = 40 };
 

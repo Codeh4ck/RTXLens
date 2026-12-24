@@ -114,6 +114,7 @@ internal sealed class HardwarePage : UserControl
 
         var updating = false;
 
+        Watch(devices, shell, UpdateDevices, nameof(shell.Associations));
         Watch(devices, panel, UpdateDevices, nameof(panel.DeviceIds));
         Watch(devices, panel, UpdateDevices, nameof(panel.DisplayedDeviceId));
 
@@ -126,6 +127,26 @@ internal sealed class HardwarePage : UserControl
         };
 
         actions.Children.Add(devices);
+
+        if (panel.IsMsi)
+        {
+            var connector = new ComboBox { ItemsSource = new[] { "Automatic", "Connector 1", "Connector 2" } };
+            Avalonia.Automation.AutomationProperties.SetName(connector, "Displayed PSU connector");
+
+            Watch(connector, panel.Msi, () => connector.SelectedIndex = panel.Msi.SelectedConnector switch { "1" => 1, "2" => 2, _ => 0 },
+                nameof(panel.Msi.SelectedConnector));
+
+            connector.SelectionChanged += (_, _) =>
+            {
+                var port = connector.SelectedIndex switch { 1 => "1", 2 => "2", _ => null };
+                if (port != panel.Msi.SelectedConnector && panel.DisplayedDeviceId is { } id)
+                {
+                    shell.Dashboard.SelectDevice(panel, id, port);
+                }
+            };
+
+            actions.Children.Add(connector);
+        }
 
         if (panel.IsWireView || panel.IsMsi)
         {
@@ -377,6 +398,11 @@ internal sealed class HardwarePage : UserControl
 
         string DeviceLabel(string id, int index)
         {
+            if (shell.Device(panel.Id, id) is not null)
+            {
+                return shell.DeviceName(panel.Id, id);
+            }
+
             if (panel.IsWireView)
             {
                 return shell.Dashboard.FindWireViewGpu?.Invoke(id)?.Name ?? id.ToUpperInvariant();
@@ -551,7 +577,7 @@ internal sealed class HardwarePage : UserControl
         comparison.HorizontalAlignment = HorizontalAlignment.Center;
 
         BindTo(comparison, TextBlock.TextProperty, panel, nameof(panel.PsuComparisonLabel));
-        BindTo(comparison, IsVisibleProperty, panel, nameof(panel.ShowPsuComparison));
+        BindTo(comparison, IsVisibleProperty, panel, nameof(panel.ShowPsuComparisonLabel));
 
         var reset = ActionButton("Reset peaks", "refresh", () =>
         {

@@ -1,5 +1,5 @@
 import { hardwareLabels } from '../panels/hardwareLabels.ts';
-import { AsusId, WireViewId } from '../pluginIds.ts';
+import { AsusId, MsiId, NvidiaId, WireViewId } from '../pluginIds.ts';
 import type { ConfigurationSnapshot } from '../contracts/ConfigurationSnapshot.ts';
 import type { ConnectionState } from '../contracts/ConnectionState.ts';
 import type { PluginHealth } from '../contracts/PluginHealth.ts';
@@ -40,7 +40,9 @@ export class TelemetryStore {
             this.healthByPlugin.set(plugin.pluginId, plugin);
         }
 
-        for (const reading of snapshot.sensors) {
+        const readings = snapshot.additionalSensors?.length && snapshot.widgetDevices
+            ? snapshot.sensors.concat(snapshot.additionalSensors) : snapshot.sensors;
+        for (const reading of readings) {
             const id = reading.identity.pluginId;
             let group = this.byPlugin.get(id);
             if (!group) {
@@ -107,7 +109,10 @@ export class TelemetryStore {
             return requested.trim();
         }
 
-        return this.readingsFor(pluginId).find(reading => this.valid(reading, now))?.identity.deviceId ?? null;
+        const devices = this.snapshot?.widgetDevices;
+        const selected = pluginId === NvidiaId ? devices?.nvidia : pluginId === AsusId ? devices?.astral
+            : pluginId === WireViewId ? devices?.wireView : pluginId === MsiId ? devices?.msi : null;
+        return selected ?? this.readingsFor(pluginId).find(reading => this.valid(reading, now))?.identity.deviceId ?? null;
     }
 
     reading(

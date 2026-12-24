@@ -132,6 +132,19 @@ test('PSU comparisons choose each connector independently', () => {
     assert.match(second.comparisonLabel, /C1/);
 });
 
+test('desktop pin comparisons use the assigned PSU even when another supply is selected', () => {
+    const frame = fixture();
+    const pin = frame.sensors.find(reading => reading.identity.pluginId === 'msi-psu' && reading.identity.component === 'PsuPin'
+        && reading.identity.channel === 6 && reading.identity.connectorId === '2');
+    frame.additionalSensors = [{ ...pin, identity: { ...pin.identity, deviceId: 'other' }, value: 7.5 }];
+    frame.widgetDevices = { msi: pin.identity.deviceId, astralPsu: 'other', astralConnector: '2' };
+    const { settings, store, presenter, now } = context({ panel1: 'asusPins', asusCompare: true, asusConnector: '1' }, frame);
+    const binding = resolvePanel(1, settings, store, now);
+    assert.equal(presenter.present(binding, now).pins[0].comparison, '7.5 A');
+    store.update(parseSnapshot({ ...frame, additionalSensors: [] }));
+    assert.equal(presenter.present(binding, now).pins[0].comparison, '-');
+});
+
 test('Astral reverses only the PSU comparison while WireView and MSI retain native pin order', () => {
     const frame = fixture();
     for (const reading of frame.sensors) {

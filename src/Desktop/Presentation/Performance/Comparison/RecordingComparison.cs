@@ -10,6 +10,28 @@ public sealed record RecordingComparison(PerformanceChartFrame Baseline, Perform
     public ComparisonInterval Overlap => BaselineRange.Intersect(ComparisonRange);
     public ComparisonInterval Extent => new(Math.Min(BaselineRange.Start, ComparisonRange.Start), Math.Max(BaselineRange.End, ComparisonRange.End));
 
+    public static PerformanceChartFrame ForGpu(PerformanceChartFrame frame, string? gpuId)
+    {
+        if (gpuId is null)
+        {
+            return frame;
+        }
+
+        var series = frame.Series.Where(item => item.Trace.GpuId == gpuId || item.Trace.UsesFrameRateFeed).ToArray();
+        var devices = series.Select(item => item.Trace.DeviceId).ToHashSet();
+
+        return frame with
+        {
+            Series = series, SampleCount = series.Sum(item => (long)item.Count),
+            GpuDetails = [.. frame.GpuDetails.Where(item => devices.Contains(item.DeviceId))]
+        };
+    }
+
+    public static bool SameSource(PerformanceTrace left, PerformanceTrace right) =>
+        left.Identity.PluginId == right.Identity.PluginId && left.Identity.ConnectorId == right.Identity.ConnectorId
+        && left.HardwareId is not null && left.HardwareId == right.HardwareId
+        && (left.GpuId is null || right.GpuId is null || left.GpuId == right.GpuId);
+
     public MetricChoice[] Metrics()
     {
         var comparison = Comparison.Series.Where(series => series.Count > 0).ToLookup(series => ComparisonMetric.From(series.Trace));
@@ -33,6 +55,21 @@ public sealed record RecordingComparison(PerformanceChartFrame Baseline, Perform
 
         public (PerformanceSeries? Baseline, PerformanceSeries? Comparison) DefaultPair()
         {
+            if (Baseline.Length > 1 || Comparison.Length > 1)
+            {
+                var matches = (from left in Baseline
+                               from right in Comparison
+                               where SameSource(left.Trace, right.Trace)
+                               select (left, right))
+                    .Take(2)
+                    .ToArray();
+
+                if (matches is [var match])
+                {
+                    return match;
+                }
+            }
+
             var baseline = Baseline.Length == 1 ? Baseline[0] : null;
             var comparison = Comparison.Length == 1 ? Comparison[0] : null;
 

@@ -13,8 +13,11 @@ internal interface IWarningHardware
 
 internal sealed class HardwareAssociationService(RuntimeConfigurationFile file, HardwareInventoryService inventory, TimeProvider clock) : IWarningHardware
 {
+    public volatile WidgetDevices? WidgetSelection;
     private volatile AssociationOverview? _latest;
+
     public AssociationOverview? Latest => _latest;
+
     private readonly string _path = Path.Combine(Path.GetDirectoryName(file.Path)!, "hardware-associations.json");
     private readonly Lock _lock = new();
 

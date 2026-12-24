@@ -39,6 +39,23 @@ public sealed class DashboardViewModel : ObservableObject
     public string WarningSummary { get; private set; } = "Waiting for shared warning state";
     public ObservableCollection<HardwarePanelViewModel> Panels { get; } = [];
     public GpuStatusViewModel GpuStatus { get; } = new();
+    public Func<string, string, string>? DeviceName { get; set; }
+    public Func<HardwarePanelViewModel, (string Psu, int Connector)?>? ComparisonSource { get; set; }
+    public Action<HardwarePanelViewModel, string, string?>? DeviceSelected { get; set; }
+
+    public void SetDisplay(string plugin, string? device, string? connector = null)
+    {
+        if (Panels.FirstOrDefault(item => item.Id == plugin) is { } panel)
+        {
+            panel.SelectDevice(device);
+
+            if (panel.IsMsi)
+            {
+                panel.Msi.SelectedConnector = connector;
+            }
+        }
+    }
+
     public Func<string, string, string?>? FindMsiGpu { get; set; }
     public Func<string, (string Id, string Name)?>? FindWireViewGpu { get; set; }
     public ObservableCollection<HardwarePanelViewModel> ReportingPanels { get; } = [];
@@ -129,14 +146,16 @@ public sealed class DashboardViewModel : ObservableObject
         RefreshPsuComparisons(DateTimeOffset.UtcNow);
     }
 
-    public void SelectDevice(HardwarePanelViewModel panel, string deviceId)
+    public void SelectDevice(HardwarePanelViewModel panel, string deviceId, string? connector = null)
     {
         if (_lastSnapshot is not { } snapshot || !panel.DeviceIds.Contains(deviceId))
         {
             return;
         }
 
-        panel.SelectDevice(deviceId);
+        SetDisplay(panel.Id, deviceId, connector);
+
+        DeviceSelected?.Invoke(panel, deviceId, connector);
         Apply(snapshot, _preferences, DateTimeOffset.UtcNow, detailPanelId: panel.Id);
     }
 
@@ -206,7 +225,7 @@ public sealed class DashboardViewModel : ObservableObject
 
         RefreshReportingPanels();
 
-        if (updateDetails && (detailPanelId != MsiIdentity.Id || Panels.Any(panel => panel is { IsMsi: true, Msi.HideInactiveConnector: true })))
+        if (updateDetails && (detailPanelId != MsiIdentity.Id || Panels.Any(panel => panel is { IsMsi: true, Msi.HideInactiveConnector: true } or { IsMsi: true, Msi.SelectedConnector: not null })))
         {
             var activePanel = detailPanelId ?? SelectedPanel?.Id;
             var gpuPanel = activePanel == AsusIdentity.Id ? AsusIdentity.Id : NvidiaIdentity.Id;
@@ -294,25 +313,34 @@ public sealed class DashboardViewModel : ObservableObject
         RefreshPsuComparisons(DateTimeOffset.UtcNow);
     }
 
+    public void UpdateFanPreview(MsiPanelViewModel preview, string? deviceId, DateTimeOffset now)
+    {
+        var readings = _lastSnapshot?.AllSensors().Where(item => item.Identity.PluginId == MsiIdentity.Id) ?? [];
+        var staleAfter = _configuration?.Configuration.Plugins.GetValueOrDefault(MsiIdentity.Id)?.StaleAfterMs ?? 5000;
+
+        preview.Update([.. readings.Where(item => deviceId is null || item.Identity.DeviceId == deviceId)], _preferences, now, staleAfter);
+    }
+
     private void RefreshPsuComparisons(DateTimeOffset now)
     {
         var source = Panels.FirstOrDefault(panel => panel.IsMsi);
         var staleAfterMs = _configuration?.Configuration.Plugins.GetValueOrDefault(MsiIdentity.Id)?.StaleAfterMs ?? 5000;
 
-        var readings = source is { Enabled: true, IsReporting: true, State: "Ready", HasUnambiguousDevice: true } && _lastSnapshot is { } snapshot
-            ? snapshot.AllSensors().Where(reading => reading.Identity.DeviceId == source.DisplayedDeviceId
-                && reading is { Identity: { PluginId: MsiIdentity.Id, Component: SensorComponent.PsuPin, Metric: SensorMetric.Current }, Unit: SensorUnit.Amperes, Quality: ReadingQuality.Valid, Value: { } value and >= 0 }
-                                                && double.IsFinite(value) && now - reading.ObservedAt <= TimeSpan.FromMilliseconds(staleAfterMs)).ToArray()
+        var readings = source is { Enabled: true, IsReporting: true, State: "Ready" } && _lastSnapshot is { } snapshot
+            ? snapshot.AllSensors().Where(reading => reading is
+                {
+                    Identity: { PluginId: MsiIdentity.Id, Component: SensorComponent.PsuPin, Metric: SensorMetric.Current },
+                    Unit: SensorUnit.Amperes, Quality: ReadingQuality.Valid, Value: { } value and >= 0
+                } && double.IsFinite(value) && now - reading.ObservedAt <= TimeSpan.FromMilliseconds(staleAfterMs)).ToArray()
             : [];
-
-        if (readings.Select(reading => reading.Identity.DeviceId).Distinct().Skip(1).Any())
-        {
-            readings = [];
-        }
 
         foreach (var panel in Panels.Where(panel => panel.IsWireView || panel.IsAsus))
         {
-            panel.UpdatePsuComparison(readings, _preferences);
+            var match = ComparisonSource?.Invoke(panel);
+            var device = ComparisonSource is null && source?.HasUnambiguousDevice == true ? source.DisplayedDeviceId : match?.Psu;
+            var name = device is not null && source?.DeviceIds.Length > 1 ? DeviceName?.Invoke(MsiIdentity.Id, device) ?? device : "MSI PSU";
+
+            panel.UpdatePsuComparison([.. readings.Where(reading => reading.Identity.DeviceId == device)], _preferences, match?.Connector, name);
         }
     }
 
@@ -330,7 +358,8 @@ public sealed class DashboardViewModel : ObservableObject
                 NvidiaIdentity.Id => 3,
                 _ => 4
             })
-            .ThenBy(panel => panel.Id, StringComparer.Ordinal).ToArray();
+            .ThenBy(panel => panel.Id, StringComparer.Ordinal)
+            .ToArray();
 
         if (SelectedPanel is not null && !reporting.Contains(SelectedPanel))
         {

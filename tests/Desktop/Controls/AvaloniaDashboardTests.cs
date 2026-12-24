@@ -1591,6 +1591,13 @@ internal static class AvaloniaDashboardTests
             TestAssert.Equal(2, meters.DeviceIds.Length);
             shell.Dashboard.SelectDevice(meters, meter.DeviceId);
             TestAssert.Equal(8.75, meters.Pins[0].Current);
+            var gpu = shell.Dashboard.Panels.Single(panel => panel.IsNvidia);
+            var astral = shell.Dashboard.Panels.Single(panel => panel.IsAsus);
+            shell.Dashboard.SelectDevice(gpu, session.Workstation.Cards[1].Device.Id);
+            TestAssert.Equal(session.Workstation.Cards[1].Device.Id, astral.DisplayedDeviceId);
+            shell.Dashboard.SelectDevice(meters, meter.DeviceId);
+            TestAssert.Equal(session.Workstation.Cards[0].Device.Id, gpu.DisplayedDeviceId);
+            TestAssert.True(shell.Preferences.DisplayDevices is null, "Virtual devices must stay out of startup preferences.");
             TestAssert.True(shell.CanOpenWireViewSettings && meters.CanReadDevice, "A GPU's meter must have settings.");
             var settings = new WireViewDeviceWindow(shell, meters);
             settings.Show(console);

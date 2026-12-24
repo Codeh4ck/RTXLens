@@ -46,6 +46,8 @@ internal sealed class WarningsPage : UserControl
         Theme = (ControlTheme)Application.Current!.FindResource("ConfigurationTabTheme")!
     };
 
+    private static readonly string[] AllDevicesSelection = ["All devices"];
+
     private static Control ActiveWarnings(ShellViewModel shell, Action openHistory, Action<string> openDevice)
     {
         var dashboard = shell.Dashboard;
@@ -84,8 +86,29 @@ internal sealed class WarningsPage : UserControl
         {
             ItemsSource = dashboard.CurrentWarnings,
             ItemsPanel = new FuncTemplate<Panel?>(() => new StackPanel { Spacing = 10 }),
-            ItemTemplate = new FuncDataTemplate<WarningState>((warning, _) => warning is null ? null : Card(warning, shell.IsSimulation, openDevice))
+            ItemTemplate = new FuncDataTemplate<WarningState>((warning, _) => Card(warning, shell, openDevice))
         };
+
+        var filter = new ComboBox { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetName(filter, "Filter active warnings by device");
+
+        string[] labels = [];
+
+        filter.SelectionChanged += (_, _) => Filter();
+        Watch(filter, dashboard, () =>
+        {
+            var devices = dashboard.CurrentWarnings.Select(item => DeviceLabel(shell, item)).Distinct().Order().ToArray();
+            if (!labels.SequenceEqual(devices))
+            {
+                var selected = filter.SelectedItem as string;
+                labels = devices;
+                filter.ItemsSource = AllDevicesSelection.Concat(labels).ToArray();
+                filter.SelectedIndex = Array.IndexOf(labels, selected) + 1;
+                filter.IsVisible = labels.Length > 1;
+            }
+
+            Filter();
+        }, nameof(dashboard.WarningSummary));
 
         var heading = new Grid
         {
@@ -94,12 +117,34 @@ internal sealed class WarningsPage : UserControl
         };
 
         Grid.SetColumn(count, 1);
-        return Scroll(new StackPanel { Spacing = 12, Children = { heading, state, cards } });
+        return Scroll(new StackPanel { Spacing = 12, Children = { heading, filter, state, cards } });
+
+        void Filter()
+        {
+            if (filter is { SelectedItem: string device, SelectedIndex: > 0 })
+            {
+                var matching = dashboard.CurrentWarnings.Where(item => DeviceLabel(shell, item) == device).ToArray();
+                if (cards.ItemsSource is not WarningState[] current || !matching.SequenceEqual(current))
+                {
+                    cards.ItemsSource = matching;
+                }
+            }
+            else
+            {
+                cards.ItemsSource = dashboard.CurrentWarnings;
+            }
+        }
     }
 
-    private static Control Card(WarningState state, bool simulation, Action<string> openDevice)
+    private static string DeviceLabel(ShellViewModel shell, WarningState state)
     {
-        var warning = PopupWarning.FromState(state, simulation);
+        var name = shell.DeviceName(state.PluginId, state.DeviceId);
+        return state.ConnectorId is { } connector ? $"{name} · Connector {connector}" : name;
+    }
+
+    private static Control Card(WarningState state, ShellViewModel shell, Action<string> openDevice)
+    {
+        var warning = PopupWarning.FromState(state, shell.IsSimulation);
         var active = state.Phase == WarningPhase.Active;
         var tone = active ? "error" : "warning";
         var status = Badge(state.Phase == WarningPhase.Unavailable ? "Unable to verify" : state.Phase.ToString(), tone);
@@ -138,7 +183,7 @@ internal sealed class WarningsPage : UserControl
             Children =
             {
                 Field("Started", state.StartedAt.LocalDateTime.ToString("G", CultureInfo.InvariantCulture)),
-                Field("Device", state.DeviceId)
+                Field("Device", DeviceLabel(shell, state))
             }
         };
 
@@ -150,6 +195,16 @@ internal sealed class WarningsPage : UserControl
         if (WireViewWarningLinks.IsWireView(state))
         {
             metadata.Children.Add(WireViewWarningLinks.Link(state.DeviceId, openDevice));
+        }
+        else if (shell.Dashboard.ReportingPanels.Any(panel => panel.Id == state.PluginId && panel.DeviceIds.Contains(state.DeviceId)))
+        {
+            metadata.Children.Add(ActionButton("Open device", "settings-action", () =>
+            {
+                if (TopLevel.GetTopLevel(metadata) is Shell.ShellWindow window)
+                {
+                    window.ShowWarningDevice(state.PluginId, state.DeviceId, state.ConnectorId);
+                }
+            }));
         }
 
         if (WireViewWarningLinks.IsWireView(state) || state.PluginId == Plugins.Msi.Contracts.MsiIdentity.Id)

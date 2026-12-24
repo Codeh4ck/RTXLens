@@ -34,7 +34,7 @@ internal sealed partial class ShellWindow : LensWindow
     public ShellWindow(ShellViewModel model, bool startMinimized = false, bool currentWarnings = false, string? warningDevice = null)
     {
         _model = model;
-        _preferredPanelId = model.Preferences.StartupTabId;
+        _preferredPanelId = model.Preferences.RememberLastTab ? model.Preferences.LastTab ?? model.Preferences.StartupTabId : model.Preferences.StartupTabId;
 
         InitializeComponent();
 
@@ -263,10 +263,12 @@ internal sealed partial class ShellWindow : LensWindow
         }
     }
 
-    private void ShowWireView(string deviceId)
+    private void ShowWireView(string deviceId) => ShowWarningDevice(Plugins.WireView.Contracts.WireViewIdentity.Id, deviceId, null);
+
+    internal void ShowWarningDevice(string plugin, string deviceId, string? connector)
     {
         var dashboard = _model.Dashboard;
-        var panel = dashboard.ReportingPanels.FirstOrDefault(item => item.IsWireView);
+        var panel = dashboard.ReportingPanels.FirstOrDefault(item => item.Id == plugin);
         var target = panel?.DeviceIds.FirstOrDefault(id => id.Equals(deviceId, StringComparison.OrdinalIgnoreCase));
 
         if (panel is null || target is null)
@@ -277,7 +279,7 @@ internal sealed partial class ShellWindow : LensWindow
 
         _preferredPanelId = panel.Id;
 
-        dashboard.SelectDevice(panel, target);
+        dashboard.SelectDevice(panel, target, connector);
         Navigate(Page.Hardware, panel);
     }
 
@@ -395,10 +397,18 @@ internal sealed partial class ShellWindow : LensWindow
         _pendingWireView = null;
         _page = page;
 
+        _model.RememberTab(page switch
+        {
+            Page.Warnings => "warnings", Page.Performance => "performance", Page.EventLog => "event-log",
+            Page.Hardware when panel?.Id == _preferredPanelId => panel?.Id,
+            _ => null
+        });
+
         _model.ShowHardware = page == Page.Hardware;
         _model.ShowConfiguration = page == Page.Configuration;
         _model.ShowPerformanceChart = page == Page.Performance;
         _model.Dashboard.SelectedPanel = panel;
+
         WarningsTab.IsChecked = page == Page.Warnings;
         PerformanceTab.IsChecked = page == Page.Performance;
         EventLogTab.IsChecked = page == Page.EventLog;

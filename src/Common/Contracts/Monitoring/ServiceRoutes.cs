@@ -5,6 +5,7 @@ public static class ServiceRoutes
     public const string Version = "version";
     public const string Health = "health";
     public const string GpuTelemetry = "hardware/gpus";
+    public const string WidgetDevices = "hardware/widget-devices";
     public const string Associations = "hardware/associations";
     public const string IdentificationSession = "hardware/identification/session";
     public const string IdentifyDisplay = "hardware/identification/display";

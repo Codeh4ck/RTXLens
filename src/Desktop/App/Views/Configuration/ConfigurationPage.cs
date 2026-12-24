@@ -348,7 +348,7 @@ internal sealed class ConfigurationPage : UserControl
             var additional = new ItemsControl
             {
                 ItemsSource = nvidia.AdditionalGpus,
-                ItemTemplate = new FuncDataTemplate<GenericNvidiaSettingsEditorViewModel.AdditionalGpu>((item, _) =>
+                ItemTemplate = new FuncDataTemplate<GenericNvidiaSettingsEditorViewModel.AdditionalGpu?>((item, _) =>
                 {
                     if (item is null)
                     {
@@ -416,6 +416,12 @@ internal sealed class ConfigurationPage : UserControl
             }
 
             section.HeaderActions = actions;
+
+            if (msi.Devices.Count > 1)
+            {
+                fields.Children.Add(Caption("Fan settings apply to the PSU selected here. Switching the dashboard changes only the displayed readings."));
+            }
+
             fields.Children.Add(FanModeRow(msi));
 
             var hideInactive = Switch("Hide inactive connector", msi, nameof(msi.HideInactiveConnector));
@@ -520,6 +526,7 @@ internal sealed class ConfigurationPage : UserControl
             {
                 var window = new FanCurveWindow(msi, _shell);
                 _shell.TrackToolWindow(window, "msi-fan-curve", owner);
+
                 await window.ShowDialog(owner);
             }
         });
@@ -544,51 +551,97 @@ internal sealed class ConfigurationPage : UserControl
 
     private Control CreatePsuComparison()
     {
-        var caption = Caption("Show MSI PSU amperage below the corresponding pins. Select the PSU connector feeding each device.");
-        var options = Columns(Comparison(wireView: true), Comparison(wireView: false));
+        var review = ActionButton("Review connections", "settings-action", () =>
+        {
+            if (TopLevel.GetTopLevel(this) is Shell.ShellWindow window)
+            {
+                window.ShowAssociations();
+            }
+        });
 
-        StackAtNarrowWidth(options, 750);
+        var options = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var body = WarningsConfigurationView.Stack(Caption("Show MSI current below each pin. Automatic follows the PSU connector assigned to the GPU."), options);
+        var section = Section("PSU pin comparison", body);
 
-        return Section("PSU pin comparison", new StackPanel { Spacing = 10, Children = { caption, options } });
+        section.HeaderActions = review;
+
+        Watch(options, _shell, Refresh, nameof(_shell.Associations));
+
+        foreach (var panel in _shell.Dashboard.Panels)
+        {
+            Watch(options, panel, Refresh, nameof(panel.DeviceIds));
+        }
+
+        return section;
+
+        void Refresh()
+        {
+            var columns = Columns(Comparison(true), Comparison(false));
+            StackAtNarrowWidth(columns, 750);
+
+            options.Content = columns;
+            review.IsVisible = _shell.Associations is not null;
+        }
 
         StackPanel Comparison(bool wireView)
         {
-            var preferences = _shell.Preferences;
             var name = wireView ? "WireView Pro II" : "ROG Astral";
             var show = Switch($"Show MSI current under {name} pins");
 
-            show.IsChecked = wireView ? preferences.ShowWireViewPsuCurrent : preferences.ShowAsusPsuCurrent;
+            show.IsChecked = wireView ? _shell.Preferences.ShowWireViewPsuCurrent : _shell.Preferences.ShowAsusPsuCurrent;
 
-            var connector = new ComboBox
+            show.IsCheckedChanged += async (_, _) => await _shell.ChangePreferencesAsync(current => wireView
+                ? current with { ShowWireViewPsuCurrent = show.IsChecked == true }
+                : current with { ShowAsusPsuCurrent = show.IsChecked == true });
+
+            var stack = WarningsConfigurationView.Stack(show);
+            var panel = _shell.Dashboard.Panels.FirstOrDefault(item => wireView ? item.IsWireView : item.IsAsus);
+            var psu = _shell.Dashboard.Panels.FirstOrDefault(item => item.IsMsi);
+
+            if (panel is null || psu is null)
             {
-                ItemsSource = new[] { "Connector 1", "Connector 2" },
-                SelectedIndex = (wireView ? preferences.WireViewPsuConnector : preferences.AsusPsuConnector) - 1
-            };
+                return stack;
+            }
 
-            BindTo(connector, IsEnabledProperty, show, nameof(ToggleSwitch.IsChecked));
-
-            show.IsCheckedChanged += async (_, _) => await Save();
-            connector.SelectionChanged += async (_, _) => await Save();
-
-            return new StackPanel { Spacing = 7, Children = { show, Field($"{name} PSU connector", connector) } };
-
-            async Task Save()
+            foreach (var id in panel.DeviceIds)
             {
-                if (connector.SelectedIndex < 0)
+                var source = _shell.DeviceKey(panel.Id, id);
+                var choices = new List<(PinComparison? Value, string Label)> { (null, "Automatic · Hardware associations") };
+
+                foreach (var address in psu.DeviceIds)
                 {
-                    return;
+                    choices.AddRange(new[] { "1", "2" }.Select(port => ((PinComparison? Value, string Label))(
+                        new(panel.Id, source, _shell.DeviceKey(psu.Id, address), port), $"{_shell.DeviceName(psu.Id, address)} · Connector {port}")));
                 }
 
-                var current = _shell.Preferences;
-                var visible = show.IsChecked == true;
-                var selectedConnector = connector.SelectedIndex + 1;
+                var selected = _shell.PinComparisons.FirstOrDefault(item => item is not null && item.Plugin == panel.Id && item.Source == source);
+                if (selected is not null && choices.All(choice => choice.Value != selected))
+                {
+                    choices.Add((selected, $"Unavailable PSU · Connector {selected.Connector}"));
+                }
 
-                _shell.SetPreferences(wireView
-                    ? current with { ShowWireViewPsuCurrent = visible, WireViewPsuConnector = selectedConnector }
-                    : current with { ShowAsusPsuCurrent = visible, AsusPsuConnector = selectedConnector });
+                var picker = new ComboBox
+                {
+                    ItemsSource = choices.Select(choice => choice.Label).ToArray(),
+                    SelectedIndex = choices.FindIndex(choice => choice.Value == selected)
+                };
 
-                await _shell.SavePreferencesAsync();
+                BindTo(picker, IsEnabledProperty, show, nameof(ToggleSwitch.IsChecked));
+
+                picker.SelectionChanged += async (_, _) =>
+                {
+                    if (picker.SelectedIndex < 0)
+                    {
+                        return;
+                    }
+
+                    await _shell.SetComparisonAsync(panel.Id, source, choices[picker.SelectedIndex].Value);
+                };
+
+                stack.Children.Add(Field(panel.DeviceIds.Length > 1 ? _shell.DeviceName(panel.Id, id) : $"{name} PSU connector", picker));
             }
+
+            return stack;
         }
     }
 
@@ -668,7 +721,7 @@ internal sealed class ConfigurationPage : UserControl
         var profileContent = new ContentControl
         {
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            ContentTemplate = new FuncDataTemplate<ConnectorProfileEditorViewModel>((profile, _) => profile is null
+            ContentTemplate = new FuncDataTemplate<ConnectorProfileEditorViewModel?>((profile, _) => profile is null
                 ? null
                 : AdaptiveCards(width => width >= 1100 ? 3 : 1, [.. profile.Metrics.Select(CreatePriorityEditor)]))
         };
@@ -693,7 +746,7 @@ internal sealed class ConfigurationPage : UserControl
         {
             Height = 132,
             ItemsSource = metric.Sources,
-            ItemTemplate = new FuncDataTemplate<ConnectorPluginChoice>((source, _) => new TextBlock { Text = source?.Label }),
+            ItemTemplate = new FuncDataTemplate<ConnectorPluginChoice?>((source, _) => new TextBlock { Text = source?.Label }),
             ShowAddButton = false,
             RemoveCommand = remove,
             MoveUpCommand = moveUp,
@@ -918,7 +971,7 @@ internal sealed class ConfigurationPage : UserControl
         var input = new ComboBox
         {
             ItemsSource = values,
-            ItemTemplate = new FuncDataTemplate<T>((value, _) => new TextBlock
+            ItemTemplate = new FuncDataTemplate<T?>((value, _) => new TextBlock
             {
                 Text = value is null ? null : label(value),
                 TextTrimming = TextTrimming.CharacterEllipsis

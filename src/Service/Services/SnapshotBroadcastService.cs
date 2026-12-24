@@ -31,7 +31,8 @@ internal sealed class SnapshotBroadcastService(
     MonitoringActivity activity,
     MobileAccessService? mobileAccess = null,
     WarningPowerService? power = null,
-    DebugPowerSimulation? simulation = null) : BackgroundService
+    DebugPowerSimulation? simulation = null,
+    HardwareAssociationService? associations = null) : BackgroundService
 {
     private readonly DeviceWarningEvaluator _profileWarnings = new(hardware.Find);
     private readonly AsyncSignal _wakeSignal = new();
@@ -44,8 +45,10 @@ internal sealed class SnapshotBroadcastService(
         try
         {
             DateTimeOffset? lastPublication = null;
+
             long publishedWarnings = -1;
             long publishedConfiguration = -1;
+
             ActiveSettingsProfile? publishedProfile = null;
 
             while (!stoppingToken.IsCancellationRequested)
@@ -68,6 +71,7 @@ internal sealed class SnapshotBroadcastService(
                         profiles.AstralDefaultsByDevice);
 
                     var observations = simulation?.Include(snapshot, current.Configuration, activeProfiles, profiles.Automatic, evaluated.Warnings) ?? evaluated.Warnings;
+
                     var warnings = _warnings.Evaluate(evaluated.Snapshot, current.Configuration, now, observations,
                         observation => hardware.UsePluginWarning(observation.PluginId, observation.TypeId));
 
@@ -95,7 +99,9 @@ internal sealed class SnapshotBroadcastService(
                 )
                 {
                     snapshot = snapshot with { SafeguardExecutions = safeguard.Notices };
-                    hub.Publish(JsonSerializer.SerializeToUtf8Bytes(snapshot, AppJsonContext.Default.SensorSnapshot));
+
+                    var published = associations?.WidgetSelection is { } devices ? snapshot with { WidgetDevices = devices } : snapshot;
+                    hub.Publish(JsonSerializer.SerializeToUtf8Bytes(published, AppJsonContext.Default.SensorSnapshot));
 
                     lastPublication = now;
                     publishedWarnings = _warnings.Revision;
@@ -108,7 +114,6 @@ internal sealed class SnapshotBroadcastService(
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
-            // Normal host shutdown.
         }
         finally
         {

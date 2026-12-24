@@ -37,7 +37,8 @@ export function resolvePanel(slot: number, settings: Settings, store: TelemetryS
         kind: content === 'off' ? 'off' : /Status$/.test(content) ? 'status' : 'pins',
         pluginId,
         deviceId: store.device(pluginId, '', now),
-        connectorId: pluginId === MsiId ? (content === 'msiConnector2' ? '2' : '1') : null,
+        connectorId: pluginId === MsiId ? (automatic ? store.snapshot?.widgetDevices?.connector ?? '1'
+            : content === 'msiConnector2' ? '2' : '1') : null,
         automatic
     };
 }

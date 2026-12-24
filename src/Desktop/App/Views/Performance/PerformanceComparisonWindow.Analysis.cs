@@ -26,8 +26,10 @@ internal sealed partial class PerformanceComparisonWindow
     private readonly ComboBox _dipChoice = new() { PlaceholderText = "Choose an FPS drop", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly StackPanel _dipDetails = new() { Spacing = 6 };
     private readonly TextBlock _dipsStatus = Caption();
+
     private CancellationTokenSource? _analysisRequest;
     private AnalysisFrame? _lastAnalysis;
+
     private bool _initializingAnalysis;
     private double? _appliedThreshold;
     private bool _thresholdAbove;
@@ -84,7 +86,18 @@ internal sealed partial class PerformanceComparisonWindow
 
     private Control CreatePins()
     {
-        _baselinePins.SelectionChanged += (_, _) => QueueAnalysis();
+        _baselinePins.SelectionChanged += (_, _) =>
+        {
+            if (!_initializingAnalysis && _baselinePins.SelectedItem is RecordingComparison.PinConnector first &&
+                _comparisonPins.Items.OfType<RecordingComparison.PinConnector>()
+                    .Where(other => RecordingComparison.SameSource(first.Pins[0].Trace, other.Pins[0].Trace)).ToArray() is [var matched])
+            {
+                _comparisonPins.SelectedItem = matched;
+            }
+
+            QueueAnalysis();
+        };
+
         _comparisonPins.SelectionChanged += (_, _) => QueueAnalysis();
 
         var body = new StackPanel
@@ -146,6 +159,18 @@ internal sealed partial class PerformanceComparisonWindow
             _comparisonPins.ItemsSource = comparisonPins;
             _baselinePins.SelectedIndex = baselinePins.Length == 1 ? 0 : -1;
             _comparisonPins.SelectedIndex = comparisonPins.Length == 1 ? 0 : -1;
+
+            var pairs = (from left in baselinePins
+                         from right in comparisonPins
+                         where RecordingComparison.SameSource(left.Pins[0].Trace, right.Pins[0].Trace)
+                         select (left, right)).Take(2).ToArray();
+
+            if (pairs is [var pair])
+            {
+                _baselinePins.SelectedItem = pair.left;
+                _comparisonPins.SelectedItem = pair.right;
+            }
+
             _lastAnalysis = null;
             _dipChoice.ItemsSource = Array.Empty<DipChoice>();
         }

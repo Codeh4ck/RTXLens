@@ -64,7 +64,9 @@ internal sealed class SettingsPage : UserControl
             ItemsPanel = new FuncTemplate<Panel?>(() => new StackPanel { Spacing = 4 }),
             Theme = (ControlTheme)Application.Current!.FindResource("VerticalConfigurationTabStripTheme")!
         };
+
         AutomationProperties.SetName(_tabs, "Settings sections");
+
         _tabs.SelectionChanged += (_, args) =>
         {
             if (ReferenceEquals(args.Source, _tabs) && _tabs.SelectedItem is TabItem { Tag: Func<Control> create } selected)
@@ -77,6 +79,7 @@ internal sealed class SettingsPage : UserControl
                 });
             }
         };
+
         _tabs.ItemsSource = new[]
         {
             CreateTab("Appearance", Appearance),
@@ -84,6 +87,7 @@ internal sealed class SettingsPage : UserControl
             CreateTab("Software updates", SoftwareUpdates),
             CreateTab("Service connection", ServiceConnection)
         };
+
         _tabs.SelectedIndex = 0;
 
         var heading = new Grid
@@ -97,6 +101,7 @@ internal sealed class SettingsPage : UserControl
                 _apply
             }
         };
+
         Grid.SetColumn(_apply, 1);
 
         var layout = new Grid
@@ -106,8 +111,10 @@ internal sealed class SettingsPage : UserControl
             RowSpacing = 10,
             Children = { heading, _feedback, _tabs }
         };
+
         Grid.SetRow(_feedback, 1);
         Grid.SetRow(_tabs, 2);
+
         Content = layout;
     }
 
@@ -128,9 +135,11 @@ internal sealed class SettingsPage : UserControl
             AppTheme.Light => 2,
             _ => 0
         });
+
         TrackPreference(current => current.Theme,
             () => theme.SelectedIndex switch { 1 => AppTheme.Dark, 2 => AppTheme.Light, _ => AppTheme.System },
             (current, value) => current with { Theme = value });
+
         theme.SelectionChanged += (_, _) =>
         {
             RefreshPaletteFields();
@@ -146,9 +155,12 @@ internal sealed class SettingsPage : UserControl
             ClipValueToMinMax = true,
             Value = (decimal)preferences.TextScale
         };
+
         AutomationProperties.SetName(scale, "Text scale");
+
         TrackPreference(current => current.TextScale, () => (double)(scale.Value ?? (decimal)_baseline.TextScale),
             (current, value) => current with { TextScale = value });
+
         scale.ValueChanged += (_, _) => UpdateApplyState();
 
         var body = Stack(Setting("Color mode", theme), Setting("Text scale", scale),
@@ -167,7 +179,9 @@ internal sealed class SettingsPage : UserControl
         var presets = ThemePreset.All;
         var choices = new[] { "RTX Lens (default)" }.Concat(presets.Select(preset => preset.Name)).Append("Custom").ToArray();
         var paletteTheme = Select("Theme", choices, SelectedThemeIndex());
+
         _paletteFields.Add(_ => paletteTheme.SelectedIndex = SelectedThemeIndex());
+
         paletteTheme.SelectionChanged += (_, _) =>
         {
             var index = paletteTheme.SelectedIndex;
@@ -182,9 +196,11 @@ internal sealed class SettingsPage : UserControl
                 _ when index == choices.Length - 1 => new PaletteSelection(CustomColors: DraftColors()),
                 _ => new PaletteSelection(presets[index - 1])
             };
+
             RefreshPaletteFields();
             UpdateApplyState();
         };
+
         body.Children.Add(Setting("Theme", paletteTheme));
 
         AddColor("Primary accent", palette => palette.Primary, (palette, color) => palette with { Primary = color });
@@ -195,11 +211,14 @@ internal sealed class SettingsPage : UserControl
         var reset = ActionButton("Reset colors", "refresh", () =>
         {
             _draftPalette = default;
+
             RefreshPaletteFields();
             UpdateApplyState();
         });
+
         reset.HorizontalAlignment = HorizontalAlignment.Left;
         body.Children.Add(reset);
+
         RefreshPaletteFields();
 
         return Section("Appearance", body);
@@ -218,17 +237,21 @@ internal sealed class SettingsPage : UserControl
         {
             var picker = new ColorPicker { IsAlphaEnabled = false, HorizontalAlignment = HorizontalAlignment.Right };
             AutomationProperties.SetName(picker, title);
+
             _paletteFields.Add(palette => picker.Color = read(palette));
+
             picker.PropertyChanged += (_, args) =>
             {
-                if (!_refreshingPalette && args.Property == ColorPicker.ColorProperty)
+                if (!_refreshingPalette && args.Property == ColorView.ColorProperty)
                 {
                     var colors = update(DraftColors(), picker.Color);
                     _draftPalette = new PaletteSelection(CustomColors: colors);
+
                     RefreshPaletteFields();
                     UpdateApplyState();
                 }
             };
+
             body.Children.Add(Setting(title, picker));
         }
     }
@@ -236,19 +259,29 @@ internal sealed class SettingsPage : UserControl
     private Control DesktopBehavior()
     {
         var preferences = _baseline;
+
         var startupTab = Select("Startup tab", [.. StartupTabs.Select(tab => tab.Label)],
             Math.Max(0, Array.FindIndex(StartupTabs, tab => tab.Id == preferences.StartupTabId)));
+
         TrackPreference(current => current.StartupTabId,
             () => startupTab.SelectedIndex >= 0 ? StartupTabs[startupTab.SelectedIndex].Id : _baseline.StartupTabId,
             (current, value) => current with { StartupTabId = value });
+
         startupTab.SelectionChanged += (_, _) => UpdateApplyState();
 
         var startWithWindows = Toggle("Start with Windows", current => current.StartWithWindows,
             (current, value) => current with { StartWithWindows = value });
+
         startWithWindows.IsEnabled = ShellViewModel.CanRegisterStartup;
 
         var items = Stack(Setting("Startup tab", startupTab),
-            Caption("If the selected plugin is unavailable, RTX Lens opens the first reporting plugin."),
+            Caption("The last opened tab takes priority when enabled. If a device is unavailable, RTX Lens shows the first reporting device."),
+            Toggle("Remember last opened tab", current => current.RememberLastTab,
+                (current, value) => current with { RememberLastTab = value, LastTab = value ? current.LastTab : null }),
+            Toggle("Remember last selected devices", current => current.RememberDevices,
+                (current, value) => current with { RememberDevices = value, DisplayDevices = value ? _shell.CurrentDisplays() : null }),
+            Toggle("Synchronize associated device selections", current => current.SynchronizeDevices,
+                (current, value) => current with { SynchronizeDevices = value }),
             Toggle("Remember window size", current => current.RememberWindowSize,
                 (current, value) => current with { RememberWindowSize = value }),
             Toggle("Remember window position", current => current.RememberWindowPosition,
@@ -262,26 +295,34 @@ internal sealed class SettingsPage : UserControl
             Caption(startWithWindows.IsEnabled ? "Keep the installation in the same location when using startup registration."
                 : "Startup registration is available in the administrator-run release app."),
             Toggle("Start minimized", current => current.StartMinimized, (current, value) => current with { StartMinimized = value }));
+
         return Section("Desktop behavior", items);
     }
 
     private Control SoftwareUpdates()
     {
         var updates = _shell.Updates;
+
         var automatic = Toggle("Automatically check for updates", current => current.AutomaticallyCheckForUpdates,
             (current, value) => current with { AutomaticallyCheckForUpdates = value });
+
         var frequency = Select("Check frequency", ["Daily", "Weekly", "Monthly"], (int)_baseline.UpdateFrequency);
+
         TrackPreference(current => current.UpdateFrequency,
             () => frequency.SelectedIndex >= 0 ? (UpdateFrequency)frequency.SelectedIndex : _baseline.UpdateFrequency,
             (current, value) => current with { UpdateFrequency = value });
+
         frequency.SelectionChanged += (_, _) => UpdateApplyState();
 
         var installed = new TextBlock();
         BindTo(installed, TextBlock.TextProperty, updates, nameof(updates.ServiceVersion));
+
         var status = Caption();
         BindTo(status, TextBlock.TextProperty, updates, nameof(updates.Status));
+
         var checkedAt = new TextBlock();
         BindTo(checkedAt, TextBlock.TextProperty, updates, nameof(updates.LastChecked));
+
         var check = ActionButton("Check now", "refresh", () => updates.CheckAsync(true, _shell.StopToken));
         BindTo(check, IsEnabledProperty, updates, "!Checking");
 
@@ -289,8 +330,9 @@ internal sealed class SettingsPage : UserControl
         {
             ItemsSource = updates.Available,
             ItemsPanel = new FuncTemplate<Panel?>(() => new StackPanel { Spacing = 8 }),
-            ItemTemplate = new FuncDataTemplate<UpdateNotice>((notice, _) => notice is null ? null : UpdateCard(notice))
+            ItemTemplate = new FuncDataTemplate<UpdateNotice?>((notice, _) => notice is null ? null : UpdateCard(notice))
         };
+
         return Section("Software updates", Stack(automatic, Setting("Check frequency", frequency),
             Caption("Automatic checks run on startup and at the selected interval. Remind me later postpones the notice for 24 hours."),
             Setting("Desktop app", new TextBlock { Text = updates.DesktopVersion }), Setting("Backend service", installed),
@@ -307,6 +349,7 @@ internal sealed class SettingsPage : UserControl
                     throw new IOException("The release page could not be opened.");
                 }
             }));
+
         var notes = ActionButton("View release notes", DesktopIcons.Info, async () =>
         {
             if (TopLevel.GetTopLevel(this) is Window owner)
@@ -328,6 +371,7 @@ internal sealed class SettingsPage : UserControl
                     () => _shell.RunAsync(() => _shell.Updates.DismissAsync(notice, true, _shell.StopToken)))
             }
         };
+
         return Section(notice.Description, actions);
     }
 
@@ -335,15 +379,19 @@ internal sealed class SettingsPage : UserControl
     {
         var address = _serviceAddress = new TextBox { Text = _baseline.ServiceAddress };
         AutomationProperties.SetName(address, "Service address");
+
         var reconnect = ActionButton("Reconnect", "refresh", _shell.Reconnect);
         reconnect.HorizontalAlignment = HorizontalAlignment.Left;
+
         TrackPreference(current => current.ServiceAddress, () => address.Text?.Trim() ?? string.Empty,
             (current, value) => current with { ServiceAddress = value });
+
         address.TextChanged += (_, _) =>
         {
             reconnect.IsEnabled = string.Equals(address.Text?.Trim(), _baseline.ServiceAddress, StringComparison.Ordinal);
             UpdateApplyState();
         };
+
         return Section("Service connection", Stack(Setting("Service address", address),
             Caption("Apply to connect to a new address."), reconnect));
     }
@@ -357,9 +405,12 @@ internal sealed class SettingsPage : UserControl
             OffContent = null,
             HorizontalAlignment = HorizontalAlignment.Right
         };
+
         AutomationProperties.SetName(toggle, title);
         TrackPreference(read, () => toggle.IsChecked == true, update);
+
         toggle.IsCheckedChanged += (_, _) => UpdateApplyState();
+
         return Setting(title, toggle);
     }
 
@@ -370,15 +421,8 @@ internal sealed class SettingsPage : UserControl
             return EqualityComparer<T>.Default.Equals(read(_baseline), value) ? current : update(current, value);
         });
 
-    private AppPreferences BuildPreferences(AppPreferences current)
-    {
-        foreach (var edit in _preferenceEdits)
-        {
-            current = edit(current);
-        }
-
-        return current;
-    }
+    private AppPreferences BuildPreferences(AppPreferences current) =>
+        _preferenceEdits.Aggregate(current, (current1, edit) => edit(current1));
 
     private ThemePalette DraftColors() => _shell.Appearance.GetPalette(_draftPalette, BuildPreferences(_baseline).Theme);
 
@@ -386,6 +430,7 @@ internal sealed class SettingsPage : UserControl
     {
         var colors = DraftColors();
         _refreshingPalette = true;
+
         foreach (var refresh in _paletteFields)
         {
             refresh(colors);
@@ -405,6 +450,7 @@ internal sealed class SettingsPage : UserControl
 
         _applying = true;
         _tabs.IsEnabled = false;
+
         UpdateApplyState();
         DismissFeedback();
 
@@ -420,6 +466,7 @@ internal sealed class SettingsPage : UserControl
 
                 var addressChanged = _baseline.ServiceAddress != draft.ServiceAddress;
                 _baseline = draft;
+
                 if (addressChanged && _serviceAddress is { } address)
                 {
                     _baseline = _baseline with { ServiceAddress = _shell.Preferences.ServiceAddress };
@@ -434,6 +481,7 @@ internal sealed class SettingsPage : UserControl
             }
 
             SetAlert(_feedback, "Your settings have been applied.", "success");
+
             if (this.IsAttachedToVisualTree())
             {
                 _feedbackTimer.Start();
@@ -449,6 +497,7 @@ internal sealed class SettingsPage : UserControl
         {
             _applying = false;
             _tabs.IsEnabled = true;
+
             UpdateApplyState();
         }
     }
@@ -463,6 +512,7 @@ internal sealed class SettingsPage : UserControl
     {
         var selector = new ComboBox { ItemsSource = items, SelectedIndex = selected, HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetName(selector, name);
+
         return selector;
     }
 
@@ -470,6 +520,7 @@ internal sealed class SettingsPage : UserControl
     {
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.AddRange(items);
+
         return panel;
     }
 }

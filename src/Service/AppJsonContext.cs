@@ -19,6 +19,7 @@ namespace RTXLens.Service;
 [JsonSerializable(typeof(IdentificationRequest))]
 [JsonSerializable(typeof(IdentificationFrame))]
 [JsonSerializable(typeof(AssociationOverview))]
+[JsonSerializable(typeof(WidgetDevices))]
 [JsonSerializable(typeof(HardwareAssociations))]
 [JsonSerializable(typeof(DisplayRequest))]
 [JsonSerializable(typeof(DisplayIdentification[]))]

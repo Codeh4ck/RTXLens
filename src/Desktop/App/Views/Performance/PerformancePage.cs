@@ -423,7 +423,25 @@ internal sealed class PerformancePage : UserControl
             _sources.Children.Clear();
 
             var quick = new StackPanel { Spacing = 4 };
-            foreach (var plugin in series.GroupBy(item => item.Trace.Source))
+
+            var cards = series
+                .Where(item => item.Trace.GpuId is not null)
+                .GroupBy(item => item.Trace.GpuId)
+                .ToArray();
+
+            if (cards.Length > 1)
+            {
+                for (var index = 0; index < cards.Length; index++)
+                {
+                    var card = cards[index];
+                    quick.Children.Add(BulkSelection(card.First().Trace.GpuName ?? $"GPU {index + 1} · {card.First().Trace.Source}",
+                        [.. card.Select(item => item.Trace.Key)]));
+                }
+            }
+
+            foreach (var plugin in series
+                         .OrderBy(item => item.Trace.GpuId, StringComparer.OrdinalIgnoreCase)
+                         .GroupBy(item => item.Trace.Source))
             {
                 var names = plugin.Select(item => item.Trace.Key).ToArray();
                 quick.Children.Add(BulkSelection(plugin.Key, names));
@@ -433,6 +451,7 @@ internal sealed class PerformancePage : UserControl
             {
                 var quickSelection = DashboardSection("Select by source", null, quick);
                 quickSelection.Padding = new Thickness(10);
+
                 _sources.Children.Add(quickSelection);
             }
 

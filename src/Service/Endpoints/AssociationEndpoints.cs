@@ -26,6 +26,17 @@ internal static class AssociationEndpoints
 
         local.AddEndpointFilter<ApiExceptionFilter>();
 
+        local.MapPut("/" + ServiceRoutes.WidgetDevices, (WidgetDevices devices, HardwareAssociationService service) =>
+        {
+            if (!devices.IsValid())
+            {
+                return Results.BadRequest();
+            }
+
+            service.WidgetSelection = devices == new WidgetDevices(null, null, null, null, null) ? null : devices;
+            return Results.NoContent();
+        });
+
         local.MapGet("/" + ServiceRoutes.Associations,
             (HardwareAssociationService service, WireViewIdentificationService display, CancellationToken token) =>
                 Results.Json(service.Read(token) with { Displays = display.Status }, AppJsonContext.Default.AssociationOverview));

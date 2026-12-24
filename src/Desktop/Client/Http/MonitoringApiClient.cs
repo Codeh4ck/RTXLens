@@ -154,6 +154,12 @@ public sealed class MonitoringApiClient(HttpClient http) : IMonitoringApi
             ?? throw new InvalidDataException("No identification session returned.");
     }
 
+    public async Task SetWidgetDevicesAsync(WidgetDevices devices, CancellationToken token)
+    {
+        using var response = await http.PutAsJsonAsync(ServiceRoutes.WidgetDevices, devices, ClientJsonContext.Default.WidgetDevices, token);
+        await EnsureSuccessAsync(response, token);
+    }
+
     public Task<AssociationOverview> GetAssociationsAsync(CancellationToken token) =>
         GetAsync(ServiceRoutes.Associations, ClientJsonContext.Default.AssociationOverview, token);
 

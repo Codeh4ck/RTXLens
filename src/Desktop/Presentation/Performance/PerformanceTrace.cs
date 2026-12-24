@@ -8,6 +8,10 @@ namespace RTXLens.Presentation.Performance;
 
 public sealed record PerformanceTrace(string Key, string Group, string Label, string Source, string DeviceId, string Unit, string Color, SensorIdentity Identity)
 {
+    public string? HardwareId { get; init; }
+    public string? GpuId { get; init; }
+    public string? GpuName { get; init; }
+
     public const string FrameRateCategory = "Frame rate";
     public const string FrameTimeGroup = "Frame time";
     internal const string FpsLabel = "FPS";

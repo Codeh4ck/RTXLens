@@ -15,23 +15,24 @@ namespace RTXLens.Presentation.Telemetry;
 
 public sealed class HardwarePanelViewModel : ObservableObject
 {
-    private string? _deviceId;
     private string? _selectedDevice;
 
     public string[] DeviceIds { get; private set; } = [];
-    public string? DisplayedDeviceId => _deviceId;
+    public string? DisplayedDeviceId { get; private set; }
+
     internal bool HasUnambiguousDevice => DeviceIds.Length == 1 || _selectedDevice is not null;
 
-    internal void SelectDevice(string id) => _selectedDevice = id;
+    private readonly GpuAssociation _association;
+
     private DateTimeOffset? _lastSuccess;
+    private DateTimeOffset _retryDeviceReadAt;
+    private PluginCapability[] _capabilities;
     private int _staleAfterMs = 5000;
     private double? _pinLimit;
     private object? _pendingDeviceRead;
-    private DateTimeOffset _retryDeviceReadAt;
-    private int _psuConnector = 1;
     private string[] _genericKeys = [];
-    private PluginCapability[] _capabilities;
-    private readonly GpuAssociation _association;
+
+    internal void SelectDevice(string? id) => _selectedDevice = id;
 
     public string Id { get; }
     public string Name { get; }
@@ -122,7 +123,8 @@ public sealed class HardwarePanelViewModel : ObservableObject
         private set => Set(ref field, value);
     }
 
-    public string PsuComparisonLabel => $"MSI PSU · CONNECTOR {_psuConnector} · A";
+    public string PsuComparisonLabel { get; private set => Set(ref field, value); } = "";
+    public bool ShowPsuComparisonLabel { get; private set => Set(ref field, value); }
 
     public bool HasCableStatus => IsAsus && State == "Ready" && Message is "Power path undetermined" or "Cable load not observed" or "16-pin cable active";
 
@@ -195,12 +197,15 @@ public sealed class HardwarePanelViewModel : ObservableObject
             }
         }
     } = string.Empty;
+
     public bool HasWarning => !string.IsNullOrEmpty(WarningText);
+
     public string DeviceText
     {
         get;
         set => Set(ref field, value);
     } = string.Empty;
+
     public DeviceConfig? DeviceConfiguration { get; private set; }
     public string DeviceConfigurationStatus { get; private set; } = "Read settings from the connected device.";
     public ObservableCollection<PinViewModel> Pins { get; } = [.. Enumerable.Range(1, 6).Select(channel => new PinViewModel(channel))];
@@ -228,14 +233,16 @@ public sealed class HardwarePanelViewModel : ObservableObject
         State = plugin.State.ToString();
         Message = plugin.Message ?? State;
 
-        if (IsWireView)
+        if (!IsWireView)
         {
-            Metrics.Add(CableRating);
-            Metrics.Add(BoardTemperatures);
-            Metrics.Add(ExternalTemperatures);
-            Metrics.Add(FaultStatus);
-            Metrics.Add(FaultLogStatus);
+            return;
         }
+
+        Metrics.Add(CableRating);
+        Metrics.Add(BoardTemperatures);
+        Metrics.Add(ExternalTemperatures);
+        Metrics.Add(FaultStatus);
+        Metrics.Add(FaultLogStatus);
     }
 
     public void UpdateDiscovery(PluginInfo plugin)
@@ -289,12 +296,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
         var devices = readings.Select(reading => reading.Identity.DeviceId).Distinct(StringComparer.Ordinal).ToArray();
         var primary = snapshot.Sensors.FirstOrDefault(reading => reading.Identity.PluginId == Id)?.Identity.DeviceId;
 
-        if (_selectedDevice is not null && !devices.Contains(_selectedDevice))
-        {
-            _selectedDevice = null;
-        }
-
-        var deviceId = _selectedDevice ?? primary ?? devices.FirstOrDefault();
+        var deviceId = _selectedDevice is not null && devices.Contains(_selectedDevice) ? _selectedDevice : primary ?? devices.FirstOrDefault();
         if (!devices.SequenceEqual(DeviceIds))
         {
             DeviceIds = devices;
@@ -324,7 +326,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
             return;
         }
 
-        if (deviceId != _deviceId)
+        if (deviceId != DisplayedDeviceId)
         {
             foreach (var pin in Pins)
             {
@@ -336,7 +338,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
                 ClearDeviceConfiguration("Read settings from the connected device.");
             }
 
-            _deviceId = deviceId;
+            DisplayedDeviceId = deviceId;
 
             Raise(nameof(DisplayedDeviceId));
             DeviceText = IsMsi ? "MSI MPG TS · PSU-side measurements" : deviceId ?? "Connected device";
@@ -410,9 +412,11 @@ public sealed class HardwarePanelViewModel : ObservableObject
             var log = (ushort)(logValue ?? 0);
 
             CableRating.Value = Format(Value(SensorComponent.GpuConnector, SensorMetric.PowerCapability, 1), "W", 0);
+
             BoardTemperatures.Value = Pair(
                 Temperature(Value(SensorComponent.MonitorBoard, SensorMetric.Temperature, 1), preferences),
                 Temperature(Value(SensorComponent.MonitorBoard, SensorMetric.Temperature, 2), preferences));
+
             ExternalTemperatures.Value = Pair(
                 Temperature(Value(SensorComponent.ExternalProbe, SensorMetric.Temperature, 1), preferences),
                 Temperature(Value(SensorComponent.ExternalProbe, SensorMetric.Temperature, 2), preferences));
@@ -477,6 +481,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
         {
             var reading = readings.FirstOrDefault(item => item.Identity.Component == component && item.Identity.Metric == metric
                                                                                                && (channel is null || item.Identity.Channel == channel));
+
             return reading is { Quality: ReadingQuality.Valid, Value: { } value } && double.IsFinite(value)
                                                                                   && now - reading.ObservedAt <= TimeSpan.FromMilliseconds(_staleAfterMs) ? value : null;
         }
@@ -489,19 +494,16 @@ public sealed class HardwarePanelViewModel : ObservableObject
         ClearReadings(preferences);
     }
 
-    public void UpdatePsuComparison(SensorReading[] readings, AppPreferences preferences)
+    public void UpdatePsuComparison(SensorReading[] readings, AppPreferences preferences, int? assignedConnector = null, string psuName = "MSI PSU")
     {
         var enabled = IsWireView ? preferences.ShowWireViewPsuCurrent : IsAsus && preferences.ShowAsusPsuCurrent;
-        var connector = IsWireView ? preferences.WireViewPsuConnector : preferences.AsusPsuConnector;
+        var connector = assignedConnector ?? (IsWireView ? preferences.WireViewPsuConnector : preferences.AsusPsuConnector);
         var matching = readings.Where(reading => reading.Identity.ConnectorId == connector.ToString(CultureInfo.InvariantCulture)).ToArray();
 
         ShowPsuComparison = enabled && Enabled && IsReporting && HasPins && matching.Length > 0;
 
-        if (_psuConnector != connector)
-        {
-            _psuConnector = connector;
-            Raise(nameof(PsuComparisonLabel));
-        }
+        ShowPsuComparisonLabel = enabled && Enabled && IsReporting && HasPins;
+        PsuComparisonLabel = ShowPsuComparison ? $"{psuName} · CONNECTOR {connector} · A" : "PSU comparison unavailable · Review connections";
 
         foreach (var pin in Pins)
         {
@@ -575,7 +577,6 @@ public sealed class HardwarePanelViewModel : ObservableObject
 
     public void SetDeviceConfiguration(DeviceConfig config, string? status = null)
     {
-        // A refresh or apply in Device settings supersedes an outstanding automatic read.
         _pendingDeviceRead = null;
         DeviceConfiguration = config;
         _pinLimit = config.WireOcpFaultThresholdA;
@@ -637,7 +638,7 @@ public sealed class HardwarePanelViewModel : ObservableObject
             ClearDeviceConfiguration("Device unavailable. Refresh after reconnecting.");
         }
 
-        ShowPsuComparison = false;
+        ShowPsuComparison = ShowPsuComparisonLabel = false;
         PowerText = CurrentText = VoltageText = BoardPowerText = GpuUsageText = "—";
         CurrentSpreadText = HighestCurrentText = LowestCurrentText = "—";
         ShowPeakHold = preferences.ShowPeakHold;

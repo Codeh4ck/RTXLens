@@ -113,7 +113,7 @@ public static class PerformanceRecordingFile
 
     public static void Validate(PerformanceChartFrame? session)
     {
-        if (session is not { DisplayOnly: false, Recording: false, StartedAt: not null, Series: { Length: > 0 and <= 256 }, SampleCount: > 0 and <= 2_000_000 }
+        if (session is not { DisplayOnly: false, Recording: false, StartedAt: not null, Series: { Length: > 0 and <= PerformanceRecorder.MaximumTraces }, SampleCount: > 0 and <= 2_000_000 }
             || !double.IsFinite(session.DurationSeconds) || session.DurationSeconds < 0
             || session.DurationSeconds >= TimeSpan.MaxValue.TotalSeconds)
         {
@@ -142,6 +142,7 @@ public static class PerformanceRecordingFile
                 || string.IsNullOrWhiteSpace(identity.PluginId) || identity.PluginId.Length > 256
                 || string.IsNullOrWhiteSpace(identity.DeviceId) || identity.DeviceId.Length > 512
                 || identity.ConnectorId?.Length > 128 || trace.DeviceId != identity.DeviceId
+                || trace.HardwareId?.Length > 512 || trace.GpuId?.Length > 512 || trace.GpuName?.Length > 256
                 || trace.Key != identity.Key || !keys.Add(trace.Key)
                 || trace.Color is not ['#', _, _, _, _, _, _] color || !color.Skip(1).All(char.IsAsciiHexDigit))
             {

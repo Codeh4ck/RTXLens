@@ -15,6 +15,7 @@ public interface IMonitoringApi
     Uri Address { get; }
 
     Task<IdentificationFrame> IdentificationAsync(IdentificationRequest request, CancellationToken token) => throw new NotSupportedException();
+    Task SetWidgetDevicesAsync(WidgetDevices devices, CancellationToken token) => Task.CompletedTask;
     Task<AssociationOverview> GetAssociationsAsync(CancellationToken token) => throw new NotSupportedException();
     Task<AssociationOverview> SaveAssociationsAsync(HardwareAssociations changes, CancellationToken token) => throw new NotSupportedException();
     Task<DisplayIdentification[]> IdentifyDisplayAsync(DisplayRequest request, bool restore, CancellationToken token) => throw new NotSupportedException();

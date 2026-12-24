@@ -15,6 +15,7 @@ public sealed class MsiPanelViewModel : ObservableObject
     public MetricViewModel FanMode { get; } = new("Fan mode");
     public MetricViewModel FanDuty { get; } = new("Requested fan duty");
     public bool HideInactiveConnector { get; set; }
+    public string? SelectedConnector { get; set => Set(ref field, value); }
     public string? SingleActiveConnector { get; private set => Set(ref field, value); }
 
     public bool ShowPeakHold
@@ -62,10 +63,10 @@ public sealed class MsiPanelViewModel : ObservableObject
             return;
         }
 
-        SingleActiveConnector = HideInactiveConnector
+        SingleActiveConnector = SelectedConnector ?? (HideInactiveConnector
             && Connectors.Count(connector => connector.AllPinsAtZero) == 1
             ? Connectors.FirstOrDefault(connector => connector.HasCurrent)?.Id
-            : null;
+            : null);
 
         var temperature = Value(SensorMetric.Temperature);
         if (temperature is not null && preferences.Fahrenheit)
@@ -77,6 +78,7 @@ public sealed class MsiPanelViewModel : ObservableObject
         FanSpeed.Value = Format(Value(SensorMetric.FanSpeed), "RPM");
         FanDuty.Value = Format(Value(SensorMetric.FanDuty), "%");
         FanMode.Value = Value(SensorMetric.FanAutomatic) switch { 1 => "Automatic", 0 => "Manual", _ => "Unavailable" };
+
         return;
 
         double? Value(SensorMetric metric) => valid.FirstOrDefault(reading => reading.Identity.Component == SensorComponent.Psu && reading.Identity.Metric == metric)?.Value;

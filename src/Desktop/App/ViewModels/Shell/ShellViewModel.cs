@@ -134,6 +134,21 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         Appearance = appearance;
         Preferences = store.Load();
 
+        Dashboard.DeviceSelected = SelectDisplay;
+        Dashboard.DeviceName = DeviceName;
+        Dashboard.ComparisonSource = ComparisonFor;
+
+        if (Preferences.RememberDevices)
+        {
+            foreach (var choice in Preferences.DisplayDevices ?? [])
+            {
+                if (choice is not null)
+                {
+                    _liveDisplays[choice.Plugin] = choice;
+                }
+            }
+        }
+
         if (store.LastError is { } error)
         {
             OperationStatus = error;
@@ -176,6 +191,13 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
             var newlyConnected = status.Connected && !_connected;
 
             _connected = status.Connected;
+
+            if (newlyConnected)
+            {
+                _sentDevices = null;
+                _retryDevices = default;
+            }
+
             _liveConnection = status.Message;
 
             if (IsSimulation)
@@ -617,7 +639,10 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         var detailPanelId = ShowFanCurve ? MsiIdentity.Id : Dashboard.SelectedPanel?.Id;
         var updateDetails = ShowFanCurve || (ShowHardware && detailPanelId is not null);
 
+        RestoreDisplays();
         Dashboard.Apply(snapshot, Preferences, now, updateDetails, detailPanelId);
+
+        _ = PublishDisplaysAsync(now);
 
         if (Dashboard.Panels.FirstOrDefault(panel => panel.IsWireView) is { IsReporting: true, CanReadDevice: true, DeviceConfiguration: null, DisplayedDeviceId: { } deviceId } wireView
             && CanOpenWireViewSettings && _connectionStop is { } connection)

@@ -66,6 +66,9 @@ internal sealed partial class ShellViewModel
         if (!ReferenceEquals(_associationApi, api))
         {
             _associationApi = api;
+            _virtualDisplays.Clear();
+
+            _virtualComparisons = IsSimulation ? Preferences.PinComparisons : null;
             _currentSince.Clear();
 
             if (!IsSimulation)
@@ -74,7 +77,10 @@ internal sealed partial class ShellViewModel
             }
 
             _topology = null;
+
             AutomaticSources.Clear();
+            Recorder.SetDevices(null, AutomaticSources);
+
             Associations = null;
             Dashboard.FindMsiGpu = null;
             _dismissedTopology = null;
@@ -95,6 +101,8 @@ internal sealed partial class ShellViewModel
             if (!AutomaticSources.SetEquals(automatic))
             {
                 AutomaticSources = automatic;
+                Recorder.SetDevices(overview, automatic);
+
                 OnPropertyChanged(nameof(Associations));
             }
         }
@@ -134,7 +142,7 @@ internal sealed partial class ShellViewModel
         }
 
         _topology = key;
-        if (devices.Any(item => item.PluginId is WireViewIdentity.Id or MsiIdentity.Id) || Associations is not null)
+        if (devices.Length > 0 || Associations is not null)
         {
             _ = LoadAssociationsAsync(api, ++_associationRequest);
         }
@@ -158,6 +166,11 @@ internal sealed partial class ShellViewModel
         catch (Exception error) when (error is HttpRequestException or MonitoringApiException or IOException or JsonException
                                       or NotSupportedException or OperationCanceledException or ArgumentException)
         {
+            if (request == _associationRequest && ReferenceEquals(api, Api) && !StopToken.IsCancellationRequested)
+            {
+                _topology = null;
+                _nextInventoryCheck = DateTimeOffset.UtcNow.AddSeconds(15);
+            }
         }
     }
 
@@ -172,6 +185,8 @@ internal sealed partial class ShellViewModel
 
         AutomaticSources = ConnectionMatcher.AutomaticSources(overview, IdentificationSnapshot, DateTimeOffset.UtcNow);
         Associations = overview;
+
+        Recorder.SetDevices(overview, AutomaticSources);
 
         var devices = overview.Inventory.Devices;
         var gpus = devices.Where(item => item.PluginId == NvidiaIdentity.Id).ToArray();

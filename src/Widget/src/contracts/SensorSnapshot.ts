@@ -13,6 +13,18 @@ export interface SensorSnapshot {
     sequence: number;
     timestamp: string;
     sensors: SensorReading[];
+    additionalSensors?: SensorReading[];
+    widgetDevices?: {
+        nvidia?: string | null;
+        astral?: string | null;
+        wireView?: string | null;
+        msi?: string | null;
+        connector?: string | null;
+        astralPsu?: string | null;
+        astralConnector?: string | null;
+        wireViewPsu?: string | null;
+        wireViewConnector?: string | null;
+    } | null;
     plugins: PluginHealth[];
     selections: ResolvedSelection[];
     configurationRevision: number;
