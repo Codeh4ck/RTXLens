@@ -17,7 +17,7 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
     private const int MaxRecords = 2_000;
     private const long MaxDiskBytes = 64L * 1024 * 1024;
 
-    private readonly Lock _lock = new();
+    private readonly Lock _warningHistoryLock = new();
     private readonly Dictionary<Guid, string> _active = [];
 
     private Dictionary<Guid, StoredIncident>? _records;
@@ -33,7 +33,7 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
             return;
         }
 
-        lock (_lock)
+        using (_warningHistoryLock.EnterScope())
         {
             var now = snapshot.Timestamp;
             if (now < _nextWrite)
@@ -116,7 +116,7 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
 
     public void ClearCompleted()
     {
-        lock (_lock)
+        using (_warningHistoryLock.EnterScope())
         {
             var records = Load();
             foreach (var (id, record) in records.Where(item => !_active.ContainsKey(item.Key)).ToArray())
@@ -128,7 +128,7 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
 
     public WarningIncident[] Summaries(DateTimeOffset cutoff)
     {
-        lock (_lock)
+        using (_warningHistoryLock.EnterScope())
         {
             return
             [
@@ -140,7 +140,7 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
 
     public WarningIncident? Find(Guid id, DateTimeOffset cutoff)
     {
-        lock (_lock)
+        using (_warningHistoryLock.EnterScope())
         {
             var record = _records?.GetValueOrDefault(id)?.Summary;
             if (record is null || (record.StartedAt < cutoff && !_active.ContainsKey(id)))

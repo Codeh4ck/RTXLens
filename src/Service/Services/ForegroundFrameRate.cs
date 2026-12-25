@@ -10,7 +10,7 @@ internal sealed partial class ForegroundFrameRate(string traceSession, TimeProvi
 {
     private static readonly TimeSpan ForegroundLifetime = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan RequestLifetime = TimeSpan.FromSeconds(4);
-    private readonly Lock _sync = new();
+    private readonly Lock _frameRateLock = new();
     private readonly Dictionary<int, Focus> _focus = [];
     private int _session;
     private DateTimeOffset _lastRequest;
@@ -24,7 +24,7 @@ internal sealed partial class ForegroundFrameRate(string traceSession, TimeProvi
 
     public void Report(int session, int processId, int? displayHz = null)
     {
-        lock (_sync)
+        using (_frameRateLock.EnterScope())
         {
             var now = time.GetUtcNow();
             if (_session == session && (!_focus.TryGetValue(session, out var old) || old.ProcessId != processId))
@@ -38,7 +38,7 @@ internal sealed partial class ForegroundFrameRate(string traceSession, TimeProvi
 
     public Reading? Read(int session, bool includeDisplay = false)
     {
-        lock (_sync)
+        using (_frameRateLock.EnterScope())
         {
             _lastDesktopRequest = time.GetUtcNow();
             return ReadSession(session, includeDisplay, _lastDesktopRequest);
@@ -49,7 +49,7 @@ internal sealed partial class ForegroundFrameRate(string traceSession, TimeProvi
     {
         var console = consoleSession ?? (OperatingSystem.IsWindows() ? unchecked((int)WTSGetActiveConsoleSessionId()) : 0);
 
-        lock (_sync)
+        using (_frameRateLock.EnterScope())
         {
             var now = time.GetUtcNow();
             if (now - _lastDesktopRequest < RequestLifetime && TryGetFreshFocus(_session, now, out _))
@@ -114,7 +114,7 @@ internal sealed partial class ForegroundFrameRate(string traceSession, TimeProvi
                 Target? next;
                 var now = time.GetUtcNow();
 
-                lock (_sync)
+                using (_frameRateLock.EnterScope())
                 {
                     foreach (var session in _focus.Where(pair => now - pair.Value.ReportedAt > TimeSpan.FromSeconds(15)).Select(pair => pair.Key).ToArray())
                     {
@@ -221,7 +221,7 @@ internal sealed partial class ForegroundFrameRate(string traceSession, TimeProvi
             var drainErrors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
 
             var samples = new PresentMonFrameSamples(time, target.ProcessId, family.Contains);
-            lock (_sync)
+            using (_frameRateLock.EnterScope())
             {
                 _activePacing = (target, samples);
             }
@@ -230,7 +230,7 @@ internal sealed partial class ForegroundFrameRate(string traceSession, TimeProvi
             {
                 while (await process.StandardOutput.ReadLineAsync(token) is { } line)
                 {
-                    lock (_sync)
+                    using (_frameRateLock.EnterScope())
                     {
                         var now = time.GetUtcNow();
                         var capturePacing = target.Session == _pacingSession && now < _pacingUntil;
@@ -255,7 +255,7 @@ internal sealed partial class ForegroundFrameRate(string traceSession, TimeProvi
             }
             finally
             {
-                lock (_sync)
+                using (_frameRateLock.EnterScope())
                 {
                     var now = time.GetUtcNow();
                     if (target.Session == _pacingSession && now < _pacingUntil)

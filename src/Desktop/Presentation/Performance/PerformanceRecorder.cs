@@ -18,7 +18,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void SetDevices(AssociationOverview? overview, HashSet<MonitorSource> automatic)
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             _devices.Clear();
 
@@ -73,7 +73,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
     public const string ImportedStatus = "Imported recording.";
 
     private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
-    private readonly Lock _lock = new();
+    private readonly Lock _recordingLock = new();
     private readonly Dictionary<string, TraceState> _traces = new(StringComparer.Ordinal);
 
     private readonly Dictionary<string, string> _sourceNames = new(StringComparer.Ordinal)
@@ -100,7 +100,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
     {
         get
         {
-            lock (_lock)
+            using (_recordingLock.EnterScope())
             {
                 return _recording && _traces.GetValueOrDefault(PerformanceTrace.ForegroundFrameRateIdentity.Key)?.Selected == true;
             }
@@ -109,7 +109,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void AcceptForegroundFrameRate(double? value, bool available, bool isDisplayRefreshRate = false)
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             if (_mode != "live")
             {
@@ -175,7 +175,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void SetConfiguration(ServiceConfiguration configuration)
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             _settings = new(configuration.Plugins, StringComparer.Ordinal);
 
@@ -191,7 +191,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void SetCatalog(PluginCatalog catalog)
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             foreach (var plugin in catalog.Plugins)
             {
@@ -202,7 +202,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void SwitchMode(string mode)
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             if (_mode == mode)
             {
@@ -243,7 +243,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void Accept(SensorSnapshot snapshot)
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             var now = _clock.GetUtcNow();
 
@@ -377,7 +377,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void MarkDisconnected()
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             MarkUnavailable();
         }
@@ -387,7 +387,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void Select(string key, bool selected)
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             if (!SetSelection(key, selected))
             {
@@ -400,7 +400,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void Start()
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             if (_recording)
             {
@@ -445,7 +445,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void Stop()
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             if (_recording)
             {
@@ -458,7 +458,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public void Clear()
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             if (_recording)
             {
@@ -497,7 +497,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public PerformanceChartFrame ReadFrame(string? previousSessionId, IDictionary<string, int> cursors, bool includeSamples = true, bool includeDisabled = false)
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             RefreshAvailability();
             UpdateDuration();
@@ -541,7 +541,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
 
     public PerformanceChartFrame CompletedSession()
     {
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             if (_recording || _sampleCount == 0)
             {
@@ -564,7 +564,7 @@ public sealed partial class PerformanceRecorder(TimeProvider? timeProvider = nul
     {
         PerformanceRecordingFile.Validate(session);
 
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             if (_recording)
             {

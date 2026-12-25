@@ -16,7 +16,7 @@ public sealed class SafeguardStorage : ISafeguardJournalStorage
 
     private readonly string _root;
     private readonly HashSet<string> _verifiedAreas = [];
-    private readonly Lock _gate = new();
+    private readonly Lock _verifiedAreasLock = new();
 
     public SafeguardStorage(string? root = null)
     {
@@ -147,7 +147,7 @@ public sealed class SafeguardStorage : ISafeguardJournalStorage
 
         var path = Path.Combine(_root, area);
 
-        lock (_gate)
+        using (_verifiedAreasLock.EnterScope())
         {
             if (_verifiedAreas.Contains(area))
             {

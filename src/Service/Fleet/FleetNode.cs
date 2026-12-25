@@ -9,7 +9,7 @@ namespace RTXLens.Service.Fleet;
 
 internal sealed partial class FleetNode : IAsyncDisposable
 {
-    private readonly Lock _lock = new();
+    private readonly Lock _fleetStateLock = new();
     private FleetManagementOptions _options;
     private readonly FleetIdentity _identity;
     private readonly CancellationTokenSource _stop = new();
@@ -17,7 +17,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
     private readonly Guid _id;
     private readonly Task _server;
     private readonly Task _agent;
-    private readonly SemaphoreSlim _wake = new(0, 1);
+    private readonly SemaphoreSlim _agentWakeSemaphoreSlim = new(0, 1);
     private readonly Dictionary<Guid, TcpClient> _sessions = [];
     private readonly TcpListener? _listener;
     private readonly Dictionary<Guid, DateTimeOffset> _lastSeen = [];
@@ -62,7 +62,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
     // Only the outbound session depends on the agent role. Keep the listener, invitation and peers intact.
     public void SetAgentEnabled(bool enabled)
     {
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             _options = _options with { AgentEnabled = enabled };
             if (!enabled)
@@ -79,7 +79,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
     public FleetStatus Status()
     {
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             ExpireRequests();
 
@@ -125,7 +125,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
         await CancelEnrollmentInvitationAsync();
 
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             _secret = RandomNumberGenerator.GetBytes(32);
             _expiry = DateTimeOffset.UtcNow.AddMinutes(10);
@@ -145,7 +145,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
     public async Task CancelEnrollmentInvitationAsync()
     {
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             _secret = null;
             _pairingWindow = Guid.Empty;
@@ -172,7 +172,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
     public void RevokeWorkstation(Guid linkId)
     {
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             RemoveWorkstation(Workstation(linkId));
         }
@@ -191,7 +191,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
     public void ApproveWorkstation(Guid linkId)
     {
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             ExpireRequests();
 
@@ -205,7 +205,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
     public void ConfirmManager(Guid linkId)
     {
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             var manager = EnrolledManager(linkId);
             if (manager.ComparisonCode is null || manager.ApprovalExpires <= DateTimeOffset.UtcNow)
@@ -231,7 +231,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
             throw new ArgumentException("Unknown fleet permission.");
         }
 
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             var manager = EnrolledManager(linkId);
             if (manager.Connection == FleetConnection.Pending)
@@ -250,7 +250,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
     {
         FleetPeer manager;
 
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             manager = EnrolledManager(linkId);
 
@@ -288,7 +288,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
             await advertising.CancelAsync();
             await _advertisement;
 
-            lock (_lock)
+            using (_fleetStateLock.EnterScope())
             {
                 _advertising = null;
             }
@@ -312,7 +312,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
         _listener?.Stop();
 
         _stop.Dispose();
-        _wake.Dispose();
+        _agentWakeSemaphoreSlim.Dispose();
         _identity.Dispose();
     }
 }

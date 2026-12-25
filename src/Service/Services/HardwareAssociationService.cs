@@ -19,13 +19,13 @@ internal sealed class HardwareAssociationService(RuntimeConfigurationFile file, 
     public AssociationOverview? Latest => _latest;
 
     private readonly string _path = Path.Combine(Path.GetDirectoryName(file.Path)!, "hardware-associations.json");
-    private readonly Lock _lock = new();
+    private readonly Lock _associationsLock = new();
 
     public AssociationOverview Read(CancellationToken token) => Read(token, null);
 
     public AssociationOverview Read(CancellationToken token, HardwareAssociations? changes)
     {
-        lock (_lock)
+        using (_associationsLock.EnterScope())
         {
             var devices = inventory.Discover(token);
             var json = AppJsonContext.Default.HardwareAssociations;

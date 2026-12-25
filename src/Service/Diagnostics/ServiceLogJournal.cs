@@ -14,8 +14,8 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
 {
     private const int PageSize = 250;
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
-    private readonly Lock _gate = new();
-    private readonly Lock _writeGate = new();
+    private readonly Lock _journalStateLock = new();
+    private readonly Lock _journalWriteLock = new();
     private readonly LinkedList<StoredEntry> _entries = new();
     private readonly string _instanceId = Guid.NewGuid().ToString("N");
     private readonly string _path = Path.Combine(Path.GetDirectoryName(configurationFile.Path)!, "Logs", "events.jsonl");
@@ -38,7 +38,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
 
     public ServiceLogPage ReadHistory(long before, int limit)
     {
-        lock (_gate)
+        using (_journalStateLock.EnterScope())
         {
             var entries = new List<ServiceLogEntry>();
             for (var node = _entries.Last; node is not null && entries.Count < limit; node = node.Previous)
@@ -55,7 +55,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
 
     public (ServiceLogPage Page, Task Changed) ReadAfter(long sequence)
     {
-        lock (_gate)
+        using (_journalStateLock.EnterScope())
         {
             var node = _entries.Last;
             while (node is not null && node.Value.Entry.Sequence > sequence)
@@ -75,12 +75,12 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
 
     public ServiceLogPage Clear()
     {
-        lock (_writeGate)
+        using (_journalWriteLock.EnterScope())
         {
             ServiceLogPage page;
             var windowsEvents = new List<ActivityRecord>();
 
-            lock (_gate)
+            using (_journalStateLock.EnterScope())
             {
                 try
                 {
@@ -192,7 +192,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
 
     internal void PublishPending(bool flush = false)
     {
-        lock (_writeGate)
+        using (_journalWriteLock.EnterScope())
         {
             PublishPendingCore(flush);
         }
@@ -225,7 +225,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
         var settings = current.Configuration.Monitoring;
         var removed = false;
 
-        lock (_gate)
+        using (_journalStateLock.EnterScope())
         {
             _sequence = sequence;
             foreach (var entry in additions)

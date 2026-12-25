@@ -5,7 +5,7 @@ namespace RTXLens.Core.Streaming;
 
 public sealed class SensorStreamHub : IDisposable
 {
-    private readonly Lock _lock = new();
+    private readonly Lock _streamStateLock = new();
 
     private readonly HashSet<Channel<byte[]>> _clients = [];
 
@@ -14,7 +14,7 @@ public sealed class SensorStreamHub : IDisposable
 
     public void Publish(byte[] frame)
     {
-        lock (_lock)
+        using (_streamStateLock.EnterScope())
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             _latest = frame;
@@ -32,7 +32,7 @@ public sealed class SensorStreamHub : IDisposable
             FullMode = BoundedChannelFullMode.DropOldest, SingleReader = true, SingleWriter = false, AllowSynchronousContinuations = false
         }, static _ => TelemetryMetrics.FramesReplaced.Add(1));
 
-        lock (_lock)
+        using (_streamStateLock.EnterScope())
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -49,7 +49,7 @@ public sealed class SensorStreamHub : IDisposable
 
     public void Remove(Channel<byte[]> channel)
     {
-        lock (_lock)
+        using (_streamStateLock.EnterScope())
         {
             _clients.Remove(channel);
             channel.Writer.TryComplete();
@@ -58,7 +58,7 @@ public sealed class SensorStreamHub : IDisposable
 
     public void Reset()
     {
-        lock (_lock)
+        using (_streamStateLock.EnterScope())
         {
             foreach (var client in _clients)
             {
@@ -72,7 +72,7 @@ public sealed class SensorStreamHub : IDisposable
 
     public void Dispose()
     {
-        lock (_lock)
+        using (_streamStateLock.EnterScope())
         {
             _disposed = true;
             foreach (var client in _clients)

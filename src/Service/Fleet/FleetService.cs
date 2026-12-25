@@ -10,7 +10,7 @@ namespace RTXLens.Service.Fleet;
 internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeConfigurationFile file,
     HardwareInventoryService inventory, ILogger<FleetService> logger) : BackgroundService
 {
-    private readonly SemaphoreSlim _control = new(1, 1);
+    private readonly SemaphoreSlim _fleetControlSemaphoreSlim = new(1, 1);
     private readonly Channel<bool> _changes = Channel.CreateBounded<bool>(1);
 
     private FleetManagementOptions? _active;
@@ -78,7 +78,7 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
 
     private async Task<T> WithControlAsync<T>(Func<Task<T>> operation, CancellationToken token)
     {
-        await _control.WaitAsync(token);
+        await _fleetControlSemaphoreSlim.WaitAsync(token);
         try
         {
             await ApplyAsync(false);
@@ -86,7 +86,7 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
         }
         finally
         {
-            _control.Release();
+            _fleetControlSemaphoreSlim.Release();
         }
     }
 
@@ -143,7 +143,7 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
             while (!stoppingToken.IsCancellationRequested)
             {
                 using var wake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-                await _control.WaitAsync(stoppingToken);
+                await _fleetControlSemaphoreSlim.WaitAsync(stoppingToken);
 
                 try
                 {
@@ -156,7 +156,7 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
                 }
                 finally
                 {
-                    _control.Release();
+                    _fleetControlSemaphoreSlim.Release();
                 }
 
                 try
@@ -172,7 +172,7 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
         {
             configuration.Changed -= Changed;
 
-            await _control.WaitAsync(CancellationToken.None);
+            await _fleetControlSemaphoreSlim.WaitAsync(CancellationToken.None);
             try
             {
                 if (_node is not null)
@@ -183,7 +183,7 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
             }
             finally
             {
-                _control.Release();
+                _fleetControlSemaphoreSlim.Release();
             }
         }
     }

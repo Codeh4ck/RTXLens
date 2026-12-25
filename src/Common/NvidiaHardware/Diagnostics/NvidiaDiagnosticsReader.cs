@@ -14,7 +14,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
     private const uint HardwareThermalCounter = 270;
     private const uint HardwarePowerBrakeCounter = 271;
 
-    private readonly Lock _lock = new();
+    private readonly Lock _diagnosticsLock = new();
     private NvidiaQuerySupport<(nint Device, string Query, int Argument)> _support = new();
     private NvmlApi? _api;
     private long? _lastInitializationAttempt;
@@ -29,7 +29,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             return null;
         }
 
-        lock (_lock)
+        using (_diagnosticsLock.EnterScope())
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -49,7 +49,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             return null;
         }
 
-        lock (_lock)
+        using (_diagnosticsLock.EnterScope())
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -94,7 +94,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
             return [];
         }
 
-        lock (_lock)
+        using (_diagnosticsLock.EnterScope())
         {
             if (Open() is not { } api || ResolveTelemetryDevice(api, identity, out selectedPci) is not { } handle)
             {
@@ -137,7 +137,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
 
     internal void Reset()
     {
-        lock (_lock)
+        using (_diagnosticsLock.EnterScope())
         {
             _api?.Dispose();
 
@@ -268,7 +268,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
 
     internal void RefreshDevices()
     {
-        lock (_lock)
+        using (_diagnosticsLock.EnterScope())
         {
             _devices.Clear();
         }
@@ -347,7 +347,7 @@ public sealed class NvidiaDiagnosticsReader(TimeProvider clock) : INvidiaDiagnos
 
     public void Dispose()
     {
-        lock (_lock)
+        using (_diagnosticsLock.EnterScope())
         {
             _api?.Dispose();
 

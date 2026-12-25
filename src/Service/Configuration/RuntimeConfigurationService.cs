@@ -14,8 +14,8 @@ public sealed class RuntimeConfigurationService(
     IConfiguration bootstrap,
     ILogger<RuntimeConfigurationService> logger) : BackgroundService, IRuntimeConfiguration
 {
-    private readonly SemaphoreSlim _semaphoreSlim = new(1);
-    private readonly AsyncSignal _reload = new();
+    private readonly SemaphoreSlim _configurationSemaphoreSlim = new(1);
+    private readonly AsyncSignal _reloadAsyncSignal = new();
     private ConfigurationSnapshot _current = new(0, new ServiceConfiguration());
     private FileSystemWatcher? _watcher;
     private string? _observedContents;
@@ -91,7 +91,7 @@ public sealed class RuntimeConfigurationService(
         _watcher.Created += OnFileChanged;
         _watcher.Deleted += OnFileChanged;
         _watcher.Renamed += OnFileChanged;
-        _watcher.Error += (_, _) => _reload.Set();
+        _watcher.Error += (_, _) => _reloadAsyncSignal.Set();
 
         _watcher.EnableRaisingEvents = true;
 
@@ -148,7 +148,7 @@ public sealed class RuntimeConfigurationService(
     public async Task<ConfigurationSnapshot> UpdateAsync(Func<ServiceConfiguration, ServiceConfiguration> update,
         CancellationToken cancellationToken, string? expectedVersion = null)
     {
-        await _semaphoreSlim.WaitAsync(cancellationToken);
+        await _configurationSemaphoreSlim.WaitAsync(cancellationToken);
 
         try
         {
@@ -176,7 +176,7 @@ public sealed class RuntimeConfigurationService(
         }
         finally
         {
-            _semaphoreSlim.Release();
+            _configurationSemaphoreSlim.Release();
         }
     }
 
@@ -186,7 +186,7 @@ public sealed class RuntimeConfigurationService(
         {
             while (!stoppingToken.IsCancellationRequested)
             {
-                await _reload.WaitAsync(1000, stoppingToken);
+                await _reloadAsyncSignal.WaitAsync(1000, stoppingToken);
                 await ReloadAsync(stoppingToken);
             }
         }
@@ -197,7 +197,7 @@ public sealed class RuntimeConfigurationService(
 
     private async Task ReloadAsync(CancellationToken cancellationToken)
     {
-        await _semaphoreSlim.WaitAsync(cancellationToken);
+        await _configurationSemaphoreSlim.WaitAsync(cancellationToken);
 
         var previous = Current;
         string? contents = null;
@@ -235,7 +235,7 @@ public sealed class RuntimeConfigurationService(
         }
         finally
         {
-            _semaphoreSlim.Release();
+            _configurationSemaphoreSlim.Release();
         }
     }
 
@@ -434,7 +434,7 @@ public sealed class RuntimeConfigurationService(
         return await reader.ReadToEndAsync(cancellationToken);
     }
 
-    private void OnFileChanged(object sender, FileSystemEventArgs args) => _reload.Set();
+    private void OnFileChanged(object sender, FileSystemEventArgs args) => _reloadAsyncSignal.Set();
     private string CreateVersion(long revision) => $"{_epoch}:{revision}";
 
     public override async Task StopAsync(CancellationToken cancellationToken)
@@ -453,6 +453,6 @@ public sealed class RuntimeConfigurationService(
     {
         _watcher?.Dispose();
         base.Dispose();
-        _semaphoreSlim.Dispose();
+        _configurationSemaphoreSlim.Dispose();
     }
 }

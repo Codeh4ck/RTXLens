@@ -6,7 +6,7 @@ namespace RTXLens.WarningUI;
 
 public sealed partial class WarningPopup : Window
 {
-    private Mutex? _positionMarker;
+    private Mutex? _positionMutex;
     private int _slot;
     private WarningState[]? _states;
     private bool _simulation;
@@ -27,20 +27,20 @@ public sealed partial class WarningPopup : Window
 
             for (_slot = 0; ; _slot++)
             {
-                var marker = new Mutex(false, @"Local\RTXLens.WarningPopup." + _slot, out var created);
+                var slotMutex = new Mutex(false, @"Local\RTXLens.WarningPopup." + _slot, out var created);
 
                 if (created)
                 {
-                    _positionMarker = marker; break;
+                    _positionMutex = slotMutex; break;
                 }
 
-                marker.Dispose();
+                slotMutex.Dispose();
             }
 
             Place();
         };
 
-        Closed += (_, _) => { _positionMarker?.Dispose(); _positionMarker = null; };
+        Closed += (_, _) => { _positionMutex?.Dispose(); _positionMutex = null; };
         SizeChanged += (_, _) => Place();
     }
 
@@ -74,7 +74,7 @@ public sealed partial class WarningPopup : Window
 
     private void Place()
     {
-        if (_positionMarker is null || Screens.Primary is not { } screen)
+        if (_positionMutex is null || Screens.Primary is not { } screen)
         {
             return;
         }

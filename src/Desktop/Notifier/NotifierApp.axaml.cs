@@ -25,7 +25,7 @@ internal sealed partial class NotifierApp : Application
     private readonly WarningTransitionTracker _tracker = new();
     private readonly HashSet<string> _visibleEpisodes = [];
     private readonly string _directory;
-    private readonly EventWaitHandle _previewEvent;
+    private readonly EventWaitHandle _previewEventWaitHandle;
     private readonly HashSet<string> _soundingEpisodes = [];
     private readonly DispatcherTimer _reload = new() { Interval = TimeSpan.FromMilliseconds(200) };
 
@@ -36,18 +36,18 @@ internal sealed partial class NotifierApp : Application
     private WarningPopup? _popup;
     private WarningPopup? _preview;
     private CancellationTokenSource? _connection;
-    private RegisteredWaitHandle? _previewSignal;
+    private RegisteredWaitHandle? _previewRegisteredWaitHandle;
     private AppearanceViewModel _appearance = null!;
     private PreferencesStore _preferences = null!;
     private FileSystemWatcher? _watcher;
 
     public NotifierApp() : this(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        DesktopBuild.DataDirectoryName, "Avalonia"), Program.PreviewSignal) { }
+        DesktopBuild.DataDirectoryName, "Avalonia"), Program.PreviewEventWaitHandle) { }
 
-    internal NotifierApp(string directory, EventWaitHandle previewEvent)
+    internal NotifierApp(string directory, EventWaitHandle previewEventWaitHandle)
     {
         _directory = directory;
-        _previewEvent = previewEvent;
+        _previewEventWaitHandle = previewEventWaitHandle;
     }
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
@@ -70,7 +70,7 @@ internal sealed partial class NotifierApp : Application
 
             _reload.Stop();
             _previewTimeout?.Dispose();
-            _previewSignal?.Unregister(null);
+            _previewRegisteredWaitHandle?.Unregister(null);
 
             WarningSoundPlayer.Stop();
         };
@@ -92,7 +92,7 @@ internal sealed partial class NotifierApp : Application
         {
             await LoadSettingsAsync();
 
-            _previewSignal = ThreadPool.RegisterWaitForSingleObject(_previewEvent,
+            _previewRegisteredWaitHandle = ThreadPool.RegisterWaitForSingleObject(_previewEventWaitHandle,
                 (_, _) => Dispatcher.UIThread.Post(async void () => { await LoadSettingsAsync(); Preview(); }), null, -1, false);
 
             if (foreground is not null)

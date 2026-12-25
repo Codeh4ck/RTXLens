@@ -86,7 +86,7 @@ internal sealed partial class FleetNode
                 }
 
                 SessionMessageKind outcome;
-                lock (_lock)
+                using (_fleetStateLock.EnterScope())
                 {
                     outcome = Authorize(message, pin, address.ToString(), client);
                     if (outcome == SessionMessageKind.Connected)
@@ -109,7 +109,7 @@ internal sealed partial class FleetNode
         }
         finally
         {
-            lock (_lock)
+            using (_fleetStateLock.EnterScope())
             {
                 if (_sessions.GetValueOrDefault(link) == client)
                 {

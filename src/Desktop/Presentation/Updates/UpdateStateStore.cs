@@ -4,7 +4,7 @@ namespace RTXLens.Presentation.Updates;
 
 public sealed class UpdateStateStore(string path)
 {
-    private readonly SemaphoreSlim _gate = new(1);
+    private readonly SemaphoreSlim _updateStateFileSemaphoreSlim = new(1);
 
     public UpdateCheckState Load()
     {
@@ -31,7 +31,7 @@ public sealed class UpdateStateStore(string path)
 
     public async Task SaveAsync(UpdateCheckState state, CancellationToken token)
     {
-        await _gate.WaitAsync(token);
+        await _updateStateFileSemaphoreSlim.WaitAsync(token);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
 
         try
@@ -51,7 +51,7 @@ public sealed class UpdateStateStore(string path)
             }
             finally
             {
-                _gate.Release();
+                _updateStateFileSemaphoreSlim.Release();
             }
         }
     }

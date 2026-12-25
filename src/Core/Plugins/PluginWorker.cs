@@ -16,8 +16,8 @@ internal sealed class PluginWorker
     private readonly SensorStateStore _store;
     private readonly TimeProvider _clock;
     private readonly ILogger _logger;
-    private readonly SemaphoreSlim _gate = new(1);
-    private readonly AsyncSignal _wake = new();
+    private readonly SemaphoreSlim _pluginAccessSemaphoreSlim = new(1);
+    private readonly AsyncSignal _pollAsyncSignal = new();
     private readonly CancellationTokenSource _stop = new();
     private readonly Lock _cancellationLock = new();
     private CancellationTokenSource? _pollCancellation;
@@ -109,7 +109,7 @@ internal sealed class PluginWorker
             CancelCurrentPoll();
         }
 
-        await _gate.WaitAsync(cancellationToken);
+        await _pluginAccessSemaphoreSlim.WaitAsync(cancellationToken);
 
         try
         {
@@ -159,14 +159,14 @@ internal sealed class PluginWorker
         }
         finally
         {
-            _gate.Release();
-            _wake.Set();
+            _pluginAccessSemaphoreSlim.Release();
+            _pollAsyncSignal.Set();
         }
     }
 
     public async Task<T> ExecuteAsync<T>(Func<ISensorPlugin, T> action, CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(cancellationToken);
+        await _pluginAccessSemaphoreSlim.WaitAsync(cancellationToken);
         try
         {
             return !_settings.Enabled
@@ -175,7 +175,7 @@ internal sealed class PluginWorker
         }
         finally
         {
-            _gate.Release();
+            _pluginAccessSemaphoreSlim.Release();
         }
     }
 
@@ -183,7 +183,7 @@ internal sealed class PluginWorker
     {
         CancelCurrentPoll();
 
-        await _gate.WaitAsync(cancellationToken);
+        await _pluginAccessSemaphoreSlim.WaitAsync(cancellationToken);
 
         try
         {
@@ -218,8 +218,8 @@ internal sealed class PluginWorker
         }
         finally
         {
-            _gate.Release();
-            _wake.Set();
+            _pluginAccessSemaphoreSlim.Release();
+            _pollAsyncSignal.Set();
         }
     }
 
@@ -227,12 +227,12 @@ internal sealed class PluginWorker
     {
         await _stop.CancelAsync();
 
-        _wake.Set();
+        _pollAsyncSignal.Set();
 
         await _loop.WaitAsync(cancellationToken);
 
         _stop.Dispose();
-        _gate.Dispose();
+        _pluginAccessSemaphoreSlim.Dispose();
     }
 
     private async Task RunAsync()
@@ -244,7 +244,7 @@ internal sealed class PluginWorker
                 await PollAsync();
 
                 var interval = _settings.Enabled ? _settings.PollIntervalMs : 30000;
-                await _wake.WaitAsync(interval, _stop.Token);
+                await _pollAsyncSignal.WaitAsync(interval, _stop.Token);
             }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested)
@@ -252,7 +252,7 @@ internal sealed class PluginWorker
         }
         finally
         {
-            await _gate.WaitAsync();
+            await _pluginAccessSemaphoreSlim.WaitAsync();
             try
             {
                 _plugin?.Dispose();
@@ -260,14 +260,14 @@ internal sealed class PluginWorker
             }
             finally
             {
-                _gate.Release();
+                _pluginAccessSemaphoreSlim.Release();
             }
         }
     }
 
     private async Task PollAsync()
     {
-        await _gate.WaitAsync(_stop.Token);
+        await _pluginAccessSemaphoreSlim.WaitAsync(_stop.Token);
 
         try
         {
@@ -278,7 +278,7 @@ internal sealed class PluginWorker
 
             using var poll = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
 
-            lock (_cancellationLock)
+            using (_cancellationLock.EnterScope())
             {
                 _pollCancellation = poll;
             }
@@ -328,7 +328,7 @@ internal sealed class PluginWorker
                 {
                     _consecutiveOverruns = 0;
                 }
-                lock (_cancellationLock)
+                using (_cancellationLock.EnterScope())
                 {
                     _pollCancellation = null;
                 }
@@ -336,7 +336,7 @@ internal sealed class PluginWorker
         }
         finally
         {
-            _gate.Release();
+            _pluginAccessSemaphoreSlim.Release();
         }
     }
 
@@ -411,7 +411,7 @@ internal sealed class PluginWorker
 
     private void CancelCurrentPoll()
     {
-        lock (_cancellationLock)
+        using (_cancellationLock.EnterScope())
         {
             _pollCancellation?.Cancel();
         }

@@ -20,7 +20,7 @@ internal sealed class SafeguardJournalService(TimeProvider clock, ILogger<Safegu
     MobilePushDelivery? mobilePush = null, IEnumerable<ISensorPluginFactory>? plugins = null) : BackgroundService
 {
     private readonly SafeguardTelemetryBuffer _telemetry = new(plugins?.ToDictionary(plugin => plugin.Id, plugin => new PluginHardwareMetadata(plugin.Hardware.DisplayName, plugin.Hardware.Association)));
-    private readonly Lock _telemetryFiles = new();
+    private readonly Lock _telemetryFilesLock = new();
     private SafeguardExecutionNotice[]? _notices;
     private readonly DateTimeOffset _startedAt = clock.GetUtcNow();
     private readonly Dictionary<Guid, string> _loggedStatus = new();
@@ -317,7 +317,7 @@ internal sealed class SafeguardJournalService(TimeProvider clock, ILogger<Safegu
         SafeguardTelemetry? frame = null;
         try
         {
-            lock (_telemetryFiles)
+            using (_telemetryFilesLock.EnterScope())
             {
                 var saved = storage.Read<SafeguardTelemetry>(SafeguardArea.Telemetry, id);
                 if (saved is not null)
@@ -567,7 +567,7 @@ internal sealed class SafeguardJournalService(TimeProvider clock, ILogger<Safegu
     {
         try
         {
-            lock (_telemetryFiles)
+            using (_telemetryFilesLock.EnterScope())
             {
                 storage.Delete(SafeguardArea.Outbox, id);
                 if (!File.Exists(storage.Location(SafeguardArea.History, id)))

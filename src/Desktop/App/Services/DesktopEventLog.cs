@@ -16,7 +16,7 @@ internal sealed partial class DesktopEventLog
 
     private static readonly string[] PrivateNames = ["password", "secret", "credential", "token", "smtp", "apikey", "privatekey"];
     private readonly string _path;
-    private readonly SemaphoreSlim _writeGate = new(1);
+    private readonly SemaphoreSlim _logWriteSemaphoreSlim = new(1);
     private ServiceLogEntry[] _entries;
 
     [System.Text.RegularExpressions.GeneratedRegex("([a-z0-9])([A-Z])")]
@@ -44,7 +44,7 @@ internal sealed partial class DesktopEventLog
 
     public async Task ClearAsync(CancellationToken token)
     {
-        await _writeGate.WaitAsync(token);
+        await _logWriteSemaphoreSlim.WaitAsync(token);
 
         try
         {
@@ -63,7 +63,7 @@ internal sealed partial class DesktopEventLog
         }
         finally
         {
-            _writeGate.Release();
+            _logWriteSemaphoreSlim.Release();
         }
     }
 
@@ -85,7 +85,7 @@ internal sealed partial class DesktopEventLog
             return;
         }
 
-        await _writeGate.WaitAsync();
+        await _logWriteSemaphoreSlim.WaitAsync();
 
         try
         {
@@ -116,7 +116,7 @@ internal sealed partial class DesktopEventLog
         }
         finally
         {
-            _writeGate.Release();
+            _logWriteSemaphoreSlim.Release();
         }
     }
 

@@ -15,7 +15,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 {
     internal const int DeviceLimit = 16;
     private static readonly TimeSpan InviteLifetime = TimeSpan.FromMinutes(5);
-    private readonly Lock _gate = new();
+    private readonly Lock _pairingLock = new();
     private readonly Dictionary<Guid, PairedDevice> _devices = [];
     private MobileAccessData _data = MobileAccessData.Empty;
     private PendingInvite? _invite;
@@ -25,7 +25,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
     {
         get
         {
-            lock (_gate)
+            using (_pairingLock.EnterScope())
             {
                 return _data;
             }
@@ -34,7 +34,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public void Load()
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             _data = store.Load();
 
@@ -47,7 +47,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public void SaveSettings(MobileAccessSettings settings, byte[]? privateKey, MobileNetworkRules? rules)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             Save(_data with { Settings = settings, PrivateKey = privateKey, NetworkRules = rules });
         }
@@ -55,7 +55,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public void SetListening(bool listening)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             _listening = listening;
             if (!listening)
@@ -67,7 +67,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public MobilePairingInvite? CreateInvite(string fingerprint)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             if (!_listening || _devices.Count >= DeviceLimit)
             {
@@ -91,7 +91,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
             return null;
         }
 
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             var invite = CurrentInvite();
             if (invite is null || invite.Claim is not null || !Matches(request.Invite, invite.SecretHash))
@@ -111,7 +111,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public MobilePairingApproval? GetPendingApproval()
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             var invite = CurrentInvite();
             return invite?.Claim is { Approved: false } claim ? new MobilePairingApproval(claim.Id, claim.Name, invite.ExpiresAt) : null;
@@ -120,7 +120,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public bool Approve(Guid id)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             if (CurrentInvite()?.Claim is not { Approved: false } claim || claim.Id != id)
             {
@@ -134,7 +134,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public bool Reject(Guid id)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             if (CurrentInvite()?.Claim?.Id != id)
             {
@@ -148,7 +148,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public (bool Valid, MobilePairingCredential? Credential) Complete(MobilePairingCompletion request)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             var claim = CurrentInvite()?.Claim;
             if (claim is null || request.Id != claim.Id || !Matches(request.Secret, claim.SecretHash))
@@ -190,7 +190,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
             return false;
         }
 
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             if (!_listening || !_devices.TryGetValue(id, out var device) || !Matches(token[33..], device.Credential.TokenHash))
             {
@@ -204,7 +204,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public void RecordConnection(Guid id, IPAddress? remoteAddress)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             if (!_devices.TryGetValue(id, out var device))
             {
@@ -225,7 +225,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
     {
         PairedDevice device;
 
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             if (!_devices.TryGetValue(id, out var existing))
             {
@@ -251,7 +251,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public MobileDevice[] GetDevices()
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             return
             [
@@ -263,7 +263,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public MobileWarningActionSettings? GetWarningActions(Guid id, bool requireListening = true)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             return (!requireListening || _listening) && _devices.TryGetValue(id, out var device)
                 ? device.Credential.DesktopWarningActions ?? new()
@@ -273,7 +273,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public bool SetWarningActions(Guid id, MobileWarningActionSettings settings)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             if (!_devices.TryGetValue(id, out var device))
             {
@@ -293,7 +293,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public bool SetPushToken(Guid id, string? token, string? expected = null, MobileNotificationPreferences? preferences = null)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             if (!_devices.TryGetValue(id, out var device) || (expected is not null && device.Credential.PushToken != expected))
             {
@@ -320,7 +320,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public MobilePushTarget[] GetPushTargets(Guid? recipient = null)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             return !_listening || !_data.Settings.Enabled ? [] : [.. _devices.Values
                 .Where(device => device.Credential.PushToken is not null && (recipient is null || device.Credential.Id == recipient))
@@ -330,7 +330,7 @@ internal sealed class MobilePairing(IMobileAccessStore store, TimeProvider clock
 
     public MobileNotificationPreferences? GetPushPreferences(MobilePushTarget target)
     {
-        lock (_gate)
+        using (_pairingLock.EnterScope())
         {
             return _listening && _data.Settings.Enabled && _devices.TryGetValue(target.Id, out var device)
                 && device.Credential.PushToken == target.Token

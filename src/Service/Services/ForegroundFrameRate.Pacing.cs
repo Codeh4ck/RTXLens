@@ -14,7 +14,7 @@ internal sealed partial class ForegroundFrameRate
 
     public FramePacingPage ReadPacing(int session, Guid capture, Guid? instance, long after, bool flush = false)
     {
-        lock (_sync)
+        using (_frameRateLock.EnterScope())
         {
             var now = time.GetUtcNow();
             var interrupted = instance.HasValue && instance != _pacingInstance;

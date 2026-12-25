@@ -107,11 +107,11 @@ internal static class AfterburnerElevatedOperation
             }
 
             var store = new AfterburnerFileStore(installation.Directory, AfterburnerFileStore.DefaultBackupRoot, AfterburnerFileStore.LegacyBackupDirectoryFor(installation.Directory));
-            var lockPath = Path.Combine(AfterburnerFileStore.DefaultBackupRoot, ".operation.lock");
+            var operationLockFilePath = Path.Combine(AfterburnerFileStore.DefaultBackupRoot, ".operation.lock");
 
-            AfterburnerFileStore.EnsureNoLinks(lockPath);
+            AfterburnerFileStore.EnsureNoLinks(operationLockFilePath);
 
-            await using var operationLock = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            await using var operationFileLock = new FileStream(operationLockFilePath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             store.ImportLegacyBackups();
 
             switch (operation.Action)

@@ -17,7 +17,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
         PropertyNameCaseInsensitive = true
     });
 
-    private readonly Lock _lock = new();
+    private readonly Lock _warningProfilesLock = new();
 
     private DeviceWarningProfile[]? _profiles;
     private WarningProfileTarget[] _targets = [];
@@ -26,7 +26,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
 
     public DeviceWarningProfileCatalog Catalog(SettingsProfile? automatic, ServiceConfiguration configuration)
     {
-        lock (_lock)
+        using (_warningProfilesLock.EnterScope())
         {
             var defaults = automatic?.GpuModel == "5080" ? SettingsProfile.Rtx5080 : SettingsProfile.Rtx5090;
 
@@ -51,7 +51,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
 
     public DeviceWarningProfile[] PowerReactionProfiles()
     {
-        lock (_lock)
+        using (_warningProfilesLock.EnterScope())
         {
             return [.. Load().Where(profile => profile is { Enabled: true, PowerReduction: not null })];
         }
@@ -59,7 +59,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
 
     public void Evaluate(SensorSnapshot snapshot, [InstantHandle] Action<DeviceWarningProfile[]> evaluate)
     {
-        lock (_lock)
+        using (_warningProfilesLock.EnterScope())
         {
             var reporting = snapshot.Plugins
                 .Where(plugin => plugin.State == PluginState.Ready)
@@ -87,7 +87,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
             throw new ArgumentException("Check the source, thresholds, notification policy, and shutdown delay.");
         }
 
-        lock (_lock)
+        using (_warningProfilesLock.EnterScope())
         {
             var profiles = Load().ToList();
             var index = profiles.FindIndex(existing => existing.Id == profile.Id);
@@ -113,7 +113,7 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
 
     public void Delete(string id)
     {
-        lock (_lock)
+        using (_warningProfilesLock.EnterScope())
         {
             var profiles = Load();
             var removed = profiles.FirstOrDefault(profile => profile.Id == id);

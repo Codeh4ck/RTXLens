@@ -8,12 +8,12 @@ internal sealed class MobileSimulationWarnings(TimeProvider clock)
 {
     private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(30);
     private const int Capacity = 8;
-    private readonly Lock _lock = new();
+    private readonly Lock _simulationWarningsLock = new();
     private readonly Queue<Warning> _recent = new();
 
     public void Add(MobileSimulationWarning warning)
     {
-        lock (_lock)
+        using (_simulationWarningsLock.EnterScope())
         {
             var now = clock.GetUtcNow();
             Expire(now);
@@ -31,7 +31,7 @@ internal sealed class MobileSimulationWarnings(TimeProvider clock)
     {
         Warning[] warnings;
 
-        lock (_lock)
+        using (_simulationWarningsLock.EnterScope())
         {
             Expire(clock.GetUtcNow());
 
@@ -76,7 +76,7 @@ internal sealed class MobileSimulationWarnings(TimeProvider clock)
 
     public void Clear()
     {
-        lock (_lock)
+        using (_simulationWarningsLock.EnterScope())
         {
             _recent.Clear();
         }

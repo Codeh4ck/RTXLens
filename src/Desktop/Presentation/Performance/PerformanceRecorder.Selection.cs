@@ -52,7 +52,7 @@ public sealed partial class PerformanceRecorder
     public void SelectMany(IEnumerable<string> keys, bool selected)
     {
         var changed = false;
-        lock (_lock)
+        using (_recordingLock.EnterScope())
         {
             changed = keys
                 .Distinct(StringComparer.Ordinal)

@@ -23,7 +23,7 @@ internal sealed partial class ShellViewModel
 {
     private readonly HttpClient _updateHttp = new() { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 131072 };
     private readonly DispatcherTimer _updateTimer = new() { Interval = TimeSpan.FromMinutes(1) };
-    private readonly SemaphoreSlim _preferencesGate = new(1);
+    private readonly SemaphoreSlim _preferencesSemaphoreSlim = new(1);
     private readonly HashSet<(IMonitoringApi Api, string Plugin)> _discoveryRequests = [];
     private AppPreferences _savedPreferences = null!;
     private bool _readingShutdown;
@@ -68,7 +68,7 @@ internal sealed partial class ShellViewModel
     {
         try
         {
-            await _preferencesGate.WaitAsync(StopToken);
+            await _preferencesSemaphoreSlim.WaitAsync(StopToken);
             try
             {
                 var previous = Preferences;
@@ -121,7 +121,7 @@ internal sealed partial class ShellViewModel
             }
             finally
             {
-                _preferencesGate.Release();
+                _preferencesSemaphoreSlim.Release();
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException
@@ -134,7 +134,7 @@ internal sealed partial class ShellViewModel
 
     private async Task PersistPreferencesAsync(AppPreferences preferences)
     {
-        await _preferencesGate.WaitAsync(StopToken);
+        await _preferencesSemaphoreSlim.WaitAsync(StopToken);
         try
         {
             if (preferences != Preferences)
@@ -147,7 +147,7 @@ internal sealed partial class ShellViewModel
         }
         finally
         {
-            _preferencesGate.Release();
+            _preferencesSemaphoreSlim.Release();
         }
     }
 

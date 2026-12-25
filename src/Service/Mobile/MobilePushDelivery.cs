@@ -16,7 +16,7 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
     private readonly Channel<RecipientQueue> _newRecipients = Bounded<RecipientQueue>(MobilePairing.DeviceLimit);
     private readonly Dictionary<Guid, RecipientQueue> _recipients = new();
     private readonly Channel<PendingReceipt> _receipts = Bounded<PendingReceipt>(256);
-    private readonly Lock _lock = new();
+    private readonly Lock _pushDeliveryLock = new();
 
     private string? _instanceId;
     private long _sequence;
@@ -25,7 +25,7 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
 
     public void Observe(WarningSnapshot snapshot)
     {
-        lock (_lock)
+        using (_pushDeliveryLock.EnterScope())
         {
             if (_instanceId != snapshot.InstanceId)
             {
@@ -63,7 +63,7 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
 
     public bool SendTest(Guid id)
     {
-        lock (_lock)
+        using (_pushDeliveryLock.EnterScope())
         {
             var now = clock.GetUtcNow();
             if (now < _nextTest || !Enqueue(new MobilePushAlert("RTX Lens test notification"), pairing.GetPushTargets(id)))
@@ -99,7 +99,7 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
         var queued = 0;
         var missed = 0;
 
-        lock (_lock)
+        using (_pushDeliveryLock.EnterScope())
         {
             foreach (var target in targets)
             {
@@ -153,7 +153,7 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
         }
         finally
         {
-            lock (_lock)
+            using (_pushDeliveryLock.EnterScope())
             {
                 _recipients.Remove(recipient.Id);
                 recipient.Alerts.Writer.TryComplete();
@@ -198,7 +198,7 @@ internal sealed class MobilePushDelivery(MobilePairing pairing, ExpoMobilePushPr
 
     private void QueueReceipt(PendingReceipt receipt)
     {
-        lock (_lock)
+        using (_pushDeliveryLock.EnterScope())
         {
             if (!_receipts.Writer.TryWrite(receipt))
             {

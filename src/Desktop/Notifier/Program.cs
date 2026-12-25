@@ -10,25 +10,25 @@ internal static class Program
     {
         var preview = args is ["--preview"];
 
-        using var instance = new Mutex(false, @"Local\" + DesktopBuild.InstanceName + ".Notifier", out var first);
-        using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + DesktopBuild.InstanceName + ".Notifier.Preview");
+        using var notifierInstanceMutex = new Mutex(false, @"Local\" + DesktopBuild.InstanceName + ".Notifier", out var first);
+        using var previewEventWaitHandle = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + DesktopBuild.InstanceName + ".Notifier.Preview");
 
         if (!first)
         {
             if (preview)
             {
-                signal.Set();
+                previewEventWaitHandle.Set();
             }
             return;
         }
         if (preview)
         {
-            signal.Set();
+            previewEventWaitHandle.Set();
         }
 
-        PreviewSignal = signal;
+        PreviewEventWaitHandle = previewEventWaitHandle;
         AppBuilder.Configure<NotifierApp>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
     }
 
-    internal static EventWaitHandle PreviewSignal { get; private set; } = null!;
+    internal static EventWaitHandle PreviewEventWaitHandle { get; private set; } = null!;
 }

@@ -46,7 +46,7 @@ foreach ($case in $cases) {
         throw 'Unexpected persistent email request state.'
     }
 
-    $guard = [IO.FileStream]::new((Join-Path $root 'connector-2.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    $journalFileLock = [IO.FileStream]::new((Join-Path $root 'connector-2.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     try {
         & $windowsPowerShell -NoLogo -NoProfile -NonInteractive -File $entry -BindingId $id -Simulate -TestRoot $root
         if ($LASTEXITCODE -ne 0 -or @(Get-ChildItem -LiteralPath $journal -Filter '*.json').Count -ne $records.Count) {
@@ -54,7 +54,7 @@ foreach ($case in $cases) {
         }
     }
     finally {
-        $guard.Dispose()
+        $journalFileLock.Dispose()
     }
 
     $config.delayMs = -1

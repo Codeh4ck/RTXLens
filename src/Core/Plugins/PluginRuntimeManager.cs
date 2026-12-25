@@ -108,7 +108,7 @@ public sealed class PluginRuntimeManager : IAsyncDisposable
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        lock (_shutdownLock)
+        using (_shutdownLock.EnterScope())
         {
             _shutdown ??= Task.WhenAll(_workers.Values.Select(worker => worker.StopAsync(CancellationToken.None)));
             return _shutdown.WaitAsync(cancellationToken);

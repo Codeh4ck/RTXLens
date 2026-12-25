@@ -20,7 +20,7 @@ public sealed class MonitoringSession(IMonitoringApi api)
 
     public void Reconnect()
     {
-        lock (_connectionLock)
+        using (_connectionLock.EnterScope())
         {
             _connection?.Cancel();
         }
@@ -37,7 +37,7 @@ public sealed class MonitoringSession(IMonitoringApi api)
 
             using var connection = CancellationTokenSource.CreateLinkedTokenSource(stop);
 
-            lock (_connectionLock)
+            using (_connectionLock.EnterScope())
             {
                 _connection = connection;
             }
@@ -101,7 +101,7 @@ public sealed class MonitoringSession(IMonitoringApi api)
             }
             finally
             {
-                lock (_connectionLock)
+                using (_connectionLock.EnterScope())
                 {
                     _connection = null;
                 }

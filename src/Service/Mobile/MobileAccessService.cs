@@ -24,7 +24,7 @@ internal sealed class MobileAccessService(
     MobilePushDelivery? push = null,
     MobileWarningActions? warningActions = null) : IHostedService, IDisposable
 {
-    private readonly SemaphoreSlim _semaphoreSlim = new(1);
+    private readonly SemaphoreSlim _mobileAccessSemaphoreSlim = new(1);
     private readonly MobileSimulationWarnings _simulationWarnings = new(clock);
 
     private MobileAccessCertificate? _certificate;
@@ -64,27 +64,27 @@ internal sealed class MobileAccessService(
 
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        await _semaphoreSlim.WaitAsync(cancellationToken);
+        await _mobileAccessSemaphoreSlim.WaitAsync(cancellationToken);
         try
         {
             await StopListenerAsync();
         }
         finally
         {
-            _semaphoreSlim.Release();
+            _mobileAccessSemaphoreSlim.Release();
         }
     }
 
     public async Task<MobileAccessStatus> GetStatusAsync(CancellationToken cancellationToken)
     {
-        await _semaphoreSlim.WaitAsync(cancellationToken);
+        await _mobileAccessSemaphoreSlim.WaitAsync(cancellationToken);
         try
         {
             return GetStatus();
         }
         finally
         {
-            _semaphoreSlim.Release();
+            _mobileAccessSemaphoreSlim.Release();
         }
     }
 
@@ -95,7 +95,7 @@ internal sealed class MobileAccessService(
             throw new ArgumentException("The mobile access settings are invalid.");
         }
 
-        await _semaphoreSlim.WaitAsync(cancellationToken);
+        await _mobileAccessSemaphoreSlim.WaitAsync(cancellationToken);
         try
         {
             if (!_stateLoaded)
@@ -136,26 +136,26 @@ internal sealed class MobileAccessService(
         }
         finally
         {
-            _semaphoreSlim.Release();
+            _mobileAccessSemaphoreSlim.Release();
         }
     }
 
     public async Task<MobilePairingInvite?> CreateInviteAsync(CancellationToken cancellationToken)
     {
-        await _semaphoreSlim.WaitAsync(cancellationToken);
+        await _mobileAccessSemaphoreSlim.WaitAsync(cancellationToken);
         try
         {
             return _certificate is { } certificate ? pairing.CreateInvite(certificate.Fingerprint) : null;
         }
         finally
         {
-            _semaphoreSlim.Release();
+            _mobileAccessSemaphoreSlim.Release();
         }
     }
 
     public async Task<MobileAccessResponse> PublishSimulationWarningAsync(MobileSimulationWarning warning, CancellationToken cancellationToken)
     {
-        await _semaphoreSlim.WaitAsync(cancellationToken);
+        await _mobileAccessSemaphoreSlim.WaitAsync(cancellationToken);
         try
         {
             if (_listener is null)
@@ -178,7 +178,7 @@ internal sealed class MobileAccessService(
         }
         finally
         {
-            _semaphoreSlim.Release();
+            _mobileAccessSemaphoreSlim.Release();
         }
     }
 
@@ -186,7 +186,7 @@ internal sealed class MobileAccessService(
 
     internal Uri? ListenerAddress => _listener is { } listener ? MobileAccessListener.GetAddress(listener) : null;
 
-    public void Dispose() => _semaphoreSlim.Dispose();
+    public void Dispose() => _mobileAccessSemaphoreSlim.Dispose();
 
     private async Task ReconcileAsync(CancellationToken cancellationToken)
     {

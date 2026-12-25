@@ -8,7 +8,7 @@ namespace RTXLens.Hardware.Nvidia;
 
 public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProvider clock) : IDisposable
 {
-    private readonly Lock _lock = new();
+    private readonly Lock _telemetryLock = new();
     private readonly Dictionary<string, DeviceState> _states = [];
     private readonly HashSet<string> _monitored = [];
     private readonly Selection _gpuSelection = new();
@@ -95,7 +95,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
     public void ClearGpu(bool forgetSelection = false)
     {
-        lock (_lock)
+        using (_telemetryLock.EnterScope())
         {
             _monitored.Clear();
             _multiple = false;
@@ -110,7 +110,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
     public void ClearPinSelection()
     {
-        lock (_lock)
+        using (_telemetryLock.EnterScope())
         {
             _pinSelection.Forget();
             _monitorAstrals = false;
@@ -131,7 +131,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
         CancellationToken token, out SensorReading[] status, NvidiaPollTimings? timings = null,
         List<SensorReading>? additional = null)
     {
-        lock (_lock)
+        using (_telemetryLock.EnterScope())
         {
             token.ThrowIfCancellationRequested();
 
@@ -302,7 +302,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
     public NvidiaSample? ReadAstralPins(string? deviceId, CancellationToken token, out NvidiaSample? cachedGpu, NvidiaPollTimings? timings = null, TimeSpan? staleAfter = null,
         List<NvidiaSample>? additional = null)
     {
-        lock (_lock)
+        using (_telemetryLock.EnterScope())
         {
             token.ThrowIfCancellationRequested();
 
@@ -385,7 +385,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
     public IdentificationFrame Identification(IdentificationRequest request)
     {
-        lock (_lock)
+        using (_telemetryLock.EnterScope())
         {
             var now = clock.GetUtcNow();
             if (request.Session is null && !request.Stop)
@@ -436,7 +436,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
     public GpuTelemetry[] GetTelemetry()
     {
-        lock (_lock)
+        using (_telemetryLock.EnterScope())
         {
             var now = clock.GetUtcNow();
 
@@ -510,7 +510,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
     public (NvidiaDevice Device, string? Uuid)[] GetInventory(CancellationToken token)
     {
-        lock (_lock)
+        using (_telemetryLock.EnterScope())
         {
             var devices = GetDevices();
             var inventory = new List<(NvidiaDevice, string?)>(devices.Length);
@@ -552,7 +552,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
     public NvidiaDevice[] GetDevices(bool refresh = false)
     {
-        lock (_lock)
+        using (_telemetryLock.EnterScope())
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -615,7 +615,7 @@ public sealed class NvidiaTelemetryReader(INvidiaHardwareSource source, TimeProv
 
     public void Dispose()
     {
-        lock (_lock)
+        using (_telemetryLock.EnterScope())
         {
             if (_disposed)
             {

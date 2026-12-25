@@ -63,7 +63,7 @@ internal sealed partial class FleetNode
                 throw new ArgumentException("Invitation rejected. Check existing registrations and request a new invitation.");
             }
 
-            lock (_lock)
+            using (_fleetStateLock.EnterScope())
             {
                 var manager = new FleetPeer(link, reply.MachineId, reply.Name, host, port, pin, FleetPermissions.Monitor, FleetConnection.Pending)
                 {
@@ -105,9 +105,9 @@ internal sealed partial class FleetNode
 
     private void WakeAgent()
     {
-        if (_wake.CurrentCount == 0)
+        if (_agentWakeSemaphoreSlim.CurrentCount == 0)
         {
-            _wake.Release();
+            _agentWakeSemaphoreSlim.Release();
         }
     }
 
@@ -119,21 +119,21 @@ internal sealed partial class FleetNode
             while (!token.IsCancellationRequested)
             {
                 FleetPeer? manager;
-                lock (_lock)
+                using (_fleetStateLock.EnterScope())
                 {
                     manager = _options.AgentEnabled ? State.Manager : null;
                 }
 
                 if (manager is null || manager.ComparisonCode is not null)
                 {
-                    await _wake.WaitAsync(token);
+                    await _agentWakeSemaphoreSlim.WaitAsync(token);
                     continue;
                 }
 
                 using var client = new TcpClient();
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
 
-                lock (_lock)
+                using (_fleetStateLock.EnterScope())
                 {
                     if (!_options.AgentEnabled || State.Manager != manager)
                     {
@@ -178,7 +178,7 @@ internal sealed partial class FleetNode
                             break;
                         }
 
-                        lock (_lock)
+                        using (_fleetStateLock.EnterScope())
                         {
                             if (!_options.AgentEnabled || manager != State.Manager)
                             {
@@ -208,7 +208,7 @@ internal sealed partial class FleetNode
                 }
                 finally
                 {
-                    lock (_lock)
+                    using (_fleetStateLock.EnterScope())
                     {
                         _outbound = null;
                         if (_options.AgentEnabled && manager == State.Manager)
@@ -220,7 +220,7 @@ internal sealed partial class FleetNode
 
                 if (result == FleetConnection.Rejected)
                 {
-                    await _wake.WaitAsync(token);
+                    await _agentWakeSemaphoreSlim.WaitAsync(token);
                 }
                 else
                 {
@@ -229,7 +229,7 @@ internal sealed partial class FleetNode
                         delay = 2;
                     }
 
-                    var changed = await _wake.WaitAsync(TimeSpan.FromSeconds(delay), token);
+                    var changed = await _agentWakeSemaphoreSlim.WaitAsync(TimeSpan.FromSeconds(delay), token);
                     delay = changed ? 1 : Math.Min(delay * 2, 60);
                 }
             }

@@ -28,7 +28,7 @@ internal static class NotifierIntegration
     public static int Run(string? screenshotPath)
     {
         var root = Directory.CreateTempSubdirectory("rtxlens-notifier-");
-        using var preview = new EventWaitHandle(false, EventResetMode.AutoReset);
+        using var previewEventWaitHandle = new EventWaitHandle(false, EventResetMode.AutoReset);
         var frames = Channel.CreateUnbounded<WarningSnapshot>();
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseKestrel(o => o.Listen(IPAddress.Loopback, 0));
@@ -50,7 +50,7 @@ internal static class NotifierIntegration
             var prefs = new AppPreferences { ServiceAddress = server.Urls.Single(), WarningSoundEnabled = false, Theme = AppTheme.Light };
             settings.SaveAsync(prefs).GetAwaiter().GetResult();
             var result = 1;
-            var app = AppBuilder.Configure(() => new Notifier::RTXLens.Notifier.NotifierApp(root.FullName, preview))
+            var app = AppBuilder.Configure(() => new Notifier::RTXLens.Notifier.NotifierApp(root.FullName, previewEventWaitHandle))
                 .UseSkia().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
             app.AfterSetup(_ => Dispatcher.UIThread.Post(async () =>
             {
@@ -89,7 +89,7 @@ internal static class NotifierIntegration
                         image.Save(screenshotPath, PngBitmapEncoderOptions.Default);
                     }
 
-                    preview.Set();
+                    previewEventWaitHandle.Set();
                     await Until(() => lifetime.Windows.OfType<WarningPopup>().Any(w => Shows(w, "Test warning")));
                     var example = lifetime.Windows.OfType<WarningPopup>().Single(w => w != popup);
                     TestAssert.True(example.Position != popup.Position, "A preview must not cover the live popup.");

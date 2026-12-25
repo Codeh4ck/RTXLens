@@ -20,7 +20,7 @@ internal sealed class WireViewIdentificationService : BackgroundService, IWireVi
 
     private readonly TimeProvider _clock;
     private readonly string _path;
-    private readonly Lock _lock = new();
+    private readonly Lock _identificationLock = new();
     private readonly bool _unreadable;
 
     private readonly Dictionary<string, DisplayRestore> _pending = [];
@@ -68,7 +68,7 @@ internal sealed class WireViewIdentificationService : BackgroundService, IWireVi
     {
         get
         {
-            lock (_lock)
+            using (_identificationLock.EnterScope())
             {
                 return [.. _pending.Values.Select(item => item.Status)];
             }
@@ -77,7 +77,7 @@ internal sealed class WireViewIdentificationService : BackgroundService, IWireVi
 
     public void CheckSettingsAccess(IWireViewDeviceReader reader)
     {
-        lock (_lock)
+        using (_identificationLock.EnterScope())
         {
             if (_pending.Count > 0 && (reader.ReadIdentifiedConfig() is not { } identity || _pending.ContainsKey(identity.HardwareId)))
             {
@@ -112,7 +112,7 @@ internal sealed class WireViewIdentificationService : BackgroundService, IWireVi
 
     internal DisplayIdentification[] Change(IWireViewDeviceReader reader, DisplayRequest request, bool restore)
     {
-        lock (_lock)
+        using (_identificationLock.EnterScope())
         {
             var id = request.HardwareId;
             var identity = reader.ReadIdentifiedConfig();
@@ -233,7 +233,7 @@ internal sealed class WireViewIdentificationService : BackgroundService, IWireVi
             foreach (var status in Status)
             {
                 var now = _clock.GetUtcNow();
-                lock (_lock)
+                using (_identificationLock.EnterScope())
                 {
                     if (status.ExpiresAt > now || _retry.GetValueOrDefault(status.HardwareId) > now)
                     {
@@ -247,7 +247,7 @@ internal sealed class WireViewIdentificationService : BackgroundService, IWireVi
                 }
                 catch (Exception error) when (!stoppingToken.IsCancellationRequested)
                 {
-                    lock (_lock)
+                    using (_identificationLock.EnterScope())
                     {
                         if (_pending.TryGetValue(status.HardwareId, out var pending) && pending.Status == status)
                         {

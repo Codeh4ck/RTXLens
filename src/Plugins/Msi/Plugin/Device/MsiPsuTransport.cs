@@ -12,11 +12,11 @@ internal interface IMsiPsuTransport : IDisposable
 internal sealed class MsiPsuTransport : IMsiPsuTransport
 {
     private readonly HidStream _stream;
-    private readonly MsiPsuMutex _mutex;
+    private readonly MsiPsuMutex _msiPsuMutex;
 
     public MsiPsuTransport(HidDevice device)
     {
-        _mutex = new MsiPsuMutex();
+        _msiPsuMutex = new MsiPsuMutex();
         try
         {
             if (device.GetMaxInputReportLength() != 65 || device.GetMaxOutputReportLength() != 65)
@@ -29,7 +29,7 @@ internal sealed class MsiPsuTransport : IMsiPsuTransport
         }
         catch
         {
-            _mutex.Dispose();
+            _msiPsuMutex.Dispose();
             throw;
         }
     }
@@ -37,7 +37,7 @@ internal sealed class MsiPsuTransport : IMsiPsuTransport
     public byte[] Exchange(byte[] packet, int minimumPayload, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        _mutex.Acquire();
+        _msiPsuMutex.Acquire();
 
         try
         {
@@ -93,13 +93,13 @@ internal sealed class MsiPsuTransport : IMsiPsuTransport
         }
         finally
         {
-            _mutex.Release();
+            _msiPsuMutex.Release();
         }
     }
 
     public void Dispose()
     {
         _stream.Dispose();
-        _mutex.Dispose();
+        _msiPsuMutex.Dispose();
     }
 }

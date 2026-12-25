@@ -921,20 +921,20 @@ internal static class AvaloniaDashboardTests
         using var second = new SingleInstance(diagnostic: true);
         TestAssert.True(first.IsFirst && !second.IsFirst, "Only the first process may open the main window.");
 
-        using var activated = new ManualResetEventSlim();
-        using var warning = new ManualResetEventSlim();
+        using var activationManualResetEventSlim = new ManualResetEventSlim();
+        using var warningManualResetEventSlim = new ManualResetEventSlim();
         second.RequestWarnings(SingleInstance.WarningDevice(["--warnings", "COM12"]));
         first.ListenForWarnings(id =>
         {
             if (id == "com12")
             {
-                warning.Set();
+                warningManualResetEventSlim.Set();
             }
         });
-        TestAssert.True(warning.Wait(TimeSpan.FromSeconds(3)), "The running desktop should receive the notifier's selected port.");
+        TestAssert.True(warningManualResetEventSlim.Wait(TimeSpan.FromSeconds(3)), "The running desktop should receive the notifier's selected port.");
         second.RequestActivation();
-        first.ListenForActivation(activated.Set);
-        TestAssert.True(activated.Wait(TimeSpan.FromSeconds(3)), "Activation should survive until the main window is ready.");
+        first.ListenForActivation(activationManualResetEventSlim.Set);
+        TestAssert.True(activationManualResetEventSlim.Wait(TimeSpan.FromSeconds(3)), "Activation should survive until the main window is ready.");
     }
 
     public static void SafeguardReportDisplaysPinCharts()

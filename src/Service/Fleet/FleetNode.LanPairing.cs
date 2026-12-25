@@ -50,7 +50,7 @@ internal sealed partial class FleetNode
             return;
         }
 
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             ExpireRequests();
 
@@ -77,7 +77,7 @@ internal sealed partial class FleetNode
             return;
         }
 
-        lock (_lock)
+        using (_fleetStateLock.EnterScope())
         {
             if (_pairingWindow != request.PairingWindow || _expiry <= DateTimeOffset.UtcNow || AlreadyRegistered(request, pin))
             {

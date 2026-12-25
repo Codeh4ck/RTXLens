@@ -6,7 +6,7 @@ namespace RTXLens.Service.Configuration;
 internal sealed class SettingsProfileStore
 {
     private readonly string _directory;
-    private readonly Lock _gate = new();
+    private readonly Lock _settingsProfilesLock = new();
     private readonly Dictionary<string, SettingsProfile> _profiles = new(StringComparer.Ordinal)
     {
         [SettingsProfile.Rtx5090Id] = SettingsProfile.Rtx5090,
@@ -62,7 +62,7 @@ internal sealed class SettingsProfileStore
 
     public (string Id, SettingsProfile? Profile) Selection()
     {
-        lock (_gate)
+        using (_settingsProfilesLock.EnterScope())
         {
             return (_selectedId, _session ?? _profiles.GetValueOrDefault(_selectedId));
         }
@@ -70,7 +70,7 @@ internal sealed class SettingsProfileStore
 
     public SettingsProfileCatalog Catalog(SettingsProfile? effective)
     {
-        lock (_gate)
+        using (_settingsProfilesLock.EnterScope())
         {
             return new(_selectedId, _session ?? _profiles.GetValueOrDefault(_selectedId) ?? effective, [.. _profiles.Values], effective);
         }
@@ -78,7 +78,7 @@ internal sealed class SettingsProfileStore
 
     public void Apply(SettingsProfileRequest request)
     {
-        lock (_gate)
+        using (_settingsProfilesLock.EnterScope())
         {
             if (request.ProfileId != SettingsProfile.AutomaticId && !_profiles.ContainsKey(request.ProfileId))
             {
@@ -131,7 +131,7 @@ internal sealed class SettingsProfileStore
 
     public void Update(string id, SettingsProfile settings)
     {
-        lock (_gate)
+        using (_settingsProfilesLock.EnterScope())
         {
             RequireCustomProfile(id);
 
@@ -154,7 +154,7 @@ internal sealed class SettingsProfileStore
 
     public void Delete(string id)
     {
-        lock (_gate)
+        using (_settingsProfilesLock.EnterScope())
         {
             RequireCustomProfile(id);
             File.Delete(Path.Combine(_directory, id + ".profile.json"));

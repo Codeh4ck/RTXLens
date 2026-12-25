@@ -181,7 +181,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         Logs = new ServiceLogClient(_http);
         var session = new MonitoringSession(_liveApi);
 
-        lock (_recordingModeLock)
+        using (_recordingModeLock.EnterScope())
         {
             _session = session;
         }
@@ -271,7 +271,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         {
             if (ReferenceEquals(Volatile.Read(ref _session), session))
             {
-                lock (_recordingModeLock)
+                using (_recordingModeLock.EnterScope())
                 {
                     if (ReferenceEquals(_session, session) && !IsSimulation)
                     {
@@ -291,7 +291,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     private void UpdateLiveRecorder(MonitoringSession session, Action update)
     {
-        lock (_recordingModeLock)
+        using (_recordingModeLock.EnterScope())
         {
             if (ReferenceEquals(_session, session) && !IsSimulation)
             {

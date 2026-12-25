@@ -109,7 +109,7 @@ internal sealed partial class ShellViewModel
 
             var api = Simulation.Enabled ? new DebugMonitoringApi(Simulation, TimeProvider.System, Associations, _session.Latest) : null;
 
-            lock (_recordingModeLock)
+            using (_recordingModeLock.EnterScope())
             {
                 _simulationApi?.RestoreExpiredDisplays(all: true);
 
@@ -166,7 +166,7 @@ internal sealed partial class ShellViewModel
                 }
                 else
                 {
-                    lock (_recordingModeLock)
+                    using (_recordingModeLock.EnterScope())
                     {
                         if (_session.Latest is { } snapshot)
                         {

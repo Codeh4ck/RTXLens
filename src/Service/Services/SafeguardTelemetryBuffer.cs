@@ -8,15 +8,17 @@ internal sealed class SafeguardTelemetryBuffer(Dictionary<string, PluginHardware
 {
     private static readonly TimeSpan SampleInterval = TimeSpan.FromMilliseconds(100);
     internal static readonly TimeSpan MaximumCaptureAge = TimeSpan.FromSeconds(30);
-    private readonly Lock _gate = new();
+
+    private readonly Lock _telemetryBufferLock = new();
     private readonly LinkedList<SafeguardTelemetry> _frames = new();
+
     private SafeguardTelemetry? _latest;
 
     public SafeguardTelemetry WithSources(SafeguardTelemetry frame) => frame.Sources is null ? frame with { Sources = sources } : frame;
 
     public void Observe(SensorSnapshot snapshot)
     {
-        lock (_gate)
+        using (_telemetryBufferLock.EnterScope())
         {
             var now = snapshot.Timestamp;
             if (_latest is not null && now < _latest.CapturedAt)
@@ -30,7 +32,6 @@ internal sealed class SafeguardTelemetryBuffer(Dictionary<string, PluginHardware
                 _frames.AddLast(_latest);
             }
 
-            // Keep one predecessor for a trigger between samples at the start of the window.
             while (_frames.First?.Next is { } next && now - next.Value.CapturedAt >= MaximumCaptureAge)
             {
                 _frames.RemoveFirst();
@@ -40,7 +41,7 @@ internal sealed class SafeguardTelemetryBuffer(Dictionary<string, PluginHardware
 
     public SafeguardTelemetry? CaptureAt(DateTimeOffset trigger)
     {
-        lock (_gate)
+        using (_telemetryBufferLock.EnterScope())
         {
             var frame = _latest is not null && _latest.CapturedAt <= trigger ? _latest
                 : _frames.LastOrDefault(candidate => candidate.CapturedAt <= trigger);

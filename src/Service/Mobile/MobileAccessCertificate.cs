@@ -5,7 +5,7 @@ namespace RTXLens.Service.Mobile;
 
 internal sealed class MobileAccessCertificate : IDisposable
 {
-    private readonly Lock _gate = new();
+    private readonly Lock _certificateLock = new();
     private readonly ECDsa _key;
     private readonly TimeProvider _timeProvider;
     private readonly List<X509Certificate2> _certificates = [];
@@ -32,7 +32,7 @@ internal sealed class MobileAccessCertificate : IDisposable
 
     public X509Certificate2 GetCertificate()
     {
-        lock (_gate)
+        using (_certificateLock.EnterScope())
         {
             var now = _timeProvider.GetUtcNow();
             if (_certificates.Count != 0 && now < _renewAfter)
@@ -80,7 +80,7 @@ internal sealed class MobileAccessCertificate : IDisposable
 
     public void Dispose()
     {
-        lock (_gate)
+        using (_certificateLock.EnterScope())
         {
             foreach (var certificate in _certificates)
             {

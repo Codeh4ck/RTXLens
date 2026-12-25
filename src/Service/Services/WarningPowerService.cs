@@ -81,7 +81,7 @@ internal sealed partial class WarningPowerService(
     private readonly HashSet<string> _alreadyBelow = [];
     private readonly Dictionary<string, HashSet<string>> _overridden = [];
     private readonly ConcurrentDictionary<string, byte> _restore = new();
-    private readonly Lock _frames = new();
+    private readonly Lock _warningFramesLock = new();
     private readonly Dictionary<string, MobileDemand> _mobile = [];
     private volatile Frame? _latest;
     private volatile HeldGpuLimit[] _held = [];
@@ -137,7 +137,7 @@ internal sealed partial class WarningPowerService(
                 select new Demand(observation.Id, reaction, phase, new(observation.PluginId, observation.DeviceId, observation.ConnectorId), state?.EpisodeId));
         }
 
-        lock (_frames)
+        using (_warningFramesLock.EnterScope())
         {
             var active = warnings.States.Select(warning => warning.EpisodeId).ToHashSet(StringComparer.Ordinal);
 
@@ -170,7 +170,7 @@ internal sealed partial class WarningPowerService(
     public MobileWarningActionResult RequestMobilePower(Guid phone, string instance, string episode, string gpu, uint milliwatts,
         bool statusOnly = false)
     {
-        lock (_frames)
+        using (_warningFramesLock.EnterScope())
         {
             if (_journalFailed)
             {

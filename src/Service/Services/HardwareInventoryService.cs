@@ -11,13 +11,13 @@ internal sealed record MachineIdentity(Guid MachineId, Dictionary<string, string
 internal sealed class HardwareInventoryService(ILogger<HardwareInventoryService> logger, RuntimeConfigurationFile file, IEnumerable<ISensorPluginFactory> factories)
 {
     private readonly string _path = Path.Combine(Path.GetDirectoryName(file.Path)!, "machine-identity.json");
-    private readonly Lock _lock = new();
+    private readonly Lock _machineIdentityLock = new();
 
     public Guid MachineId
     {
         get
         {
-            lock (_lock)
+            using (_machineIdentityLock.EnterScope())
             {
                 return Identify([], []).MachineId;
             }
@@ -28,7 +28,7 @@ internal sealed class HardwareInventoryService(ILogger<HardwareInventoryService>
     {
         var unavailable = new List<string>();
 
-        lock (_lock)
+        using (_machineIdentityLock.EnterScope())
         {
             token.ThrowIfCancellationRequested();
 

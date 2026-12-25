@@ -9,7 +9,7 @@ namespace RTXLens.Core;
 
 public sealed class SensorStateStore
 {
-    private readonly Lock _lock = new();
+    private readonly Lock _sensorStateLock = new();
     private readonly SortedList<string, PluginStoreEntry> _entries = new(StringComparer.Ordinal);
 
     private long _sequence;
@@ -30,7 +30,7 @@ public sealed class SensorStateStore
 
     public void Register(PluginDescriptor descriptor)
     {
-        lock (_lock)
+        using (_sensorStateLock.EnterScope())
         {
             if (_entries.TryGetValue(descriptor.Id, out var previous))
             {
@@ -45,7 +45,7 @@ public sealed class SensorStateStore
 
     public void SetLifecycle(string pluginId, PluginState state)
     {
-        lock (_lock)
+        using (_sensorStateLock.EnterScope())
         {
             var previous = _entries[pluginId];
             _entries[pluginId] = previous with { Sample = new PluginSample(state, []), LastSuccessAt = null };
@@ -93,7 +93,7 @@ public sealed class SensorStateStore
             }
         }
 
-        lock (_lock)
+        using (_sensorStateLock.EnterScope())
         {
             var previous = _entries[pluginId];
 
@@ -113,7 +113,7 @@ public sealed class SensorStateStore
 
     public void ReportError(string pluginId, string message)
     {
-        lock (_lock)
+        using (_sensorStateLock.EnterScope())
         {
             var previous = _entries[pluginId];
             _entries[pluginId] = previous with { Sample = previous.Sample with { State = PluginState.Error, Message = message } };
@@ -122,7 +122,7 @@ public sealed class SensorStateStore
 
     public PluginHealth[] GetPluginHealth(DateTimeOffset now)
     {
-        lock (_lock)
+        using (_sensorStateLock.EnterScope())
         {
             return [.. _entries.Values.Select(entry => ProjectHealth(entry, now))];
         }
@@ -142,7 +142,7 @@ public sealed class SensorStateStore
 
     public SensorSnapshot Snapshot(DateTimeOffset now, IReadOnlyList<SensorSelection> selections)
     {
-        lock (_lock)
+        using (_sensorStateLock.EnterScope())
         {
             var readings = new SensorReading[_entries.Values.Sum(entry => entry.Sample.Sensors.Length)];
             var additional = new SensorReading[_entries.Values.Sum(entry => entry.Sample.AdditionalSensors.Length)];

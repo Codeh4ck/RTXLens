@@ -4,7 +4,7 @@ namespace RTXLens.Presentation.Settings;
 
 public sealed class PreferencesStore(string path)
 {
-    private readonly SemaphoreSlim _gate = new(1);
+    private readonly SemaphoreSlim _preferencesFileSemaphoreSlim = new(1);
     public string DirectoryPath { get; } = Path.GetDirectoryName(Path.GetFullPath(path))!;
     public string? LastError { get; private set; }
 
@@ -45,7 +45,7 @@ public sealed class PreferencesStore(string path)
     public async Task SaveAsync(AppPreferences preferences, CancellationToken token = default)
     {
         preferences.Validate();
-        await _gate.WaitAsync(token);
+        await _preferencesFileSemaphoreSlim.WaitAsync(token);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
@@ -65,7 +65,7 @@ public sealed class PreferencesStore(string path)
             }
             finally
             {
-                _gate.Release();
+                _preferencesFileSemaphoreSlim.Release();
             }
         }
     }

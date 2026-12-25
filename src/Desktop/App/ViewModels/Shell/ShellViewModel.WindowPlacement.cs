@@ -89,7 +89,7 @@ internal sealed partial class ShellViewModel
 
     private async Task SaveWindowPlacementsAsync(IReadOnlyList<(string Key, WindowPlacement Placement)> updates)
     {
-        await _preferencesGate.WaitAsync();
+        await _preferencesSemaphoreSlim.WaitAsync();
         try
         {
             var preferences = Preferences;
@@ -149,7 +149,7 @@ internal sealed partial class ShellViewModel
         }
         finally
         {
-            _preferencesGate.Release();
+            _preferencesSemaphoreSlim.Release();
         }
     }
 }

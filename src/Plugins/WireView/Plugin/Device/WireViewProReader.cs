@@ -53,7 +53,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         Phanteks = 0x08
     }
 
-    private readonly object _portLock = new();
+    private readonly object _portMonitor = new();
     private readonly ILogger<WireViewPlugin> _logger;
     private readonly Func<List<string>> _discover;
     private readonly Func<string, IWireViewPort> _createPort;
@@ -146,7 +146,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
     private void DisposePort()
     {
-        lock (_portLock)
+        lock (_portMonitor)
         {
             try
             {
@@ -167,7 +167,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
     private WireViewSensorData? ReadAvailableSensors(CancellationToken token)
     {
-        lock (_portLock)
+        lock (_portMonitor)
         {
             if (token.IsCancellationRequested)
             {
@@ -292,7 +292,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             return false;
         }
 
-        if (!Monitor.TryEnter(_portLock, LockTimeoutMs))
+        if (!Monitor.TryEnter(_portMonitor, LockTimeoutMs))
         {
             _logger.LogWarning("Could not acquire port lock on {Port}, skipping fault clear", PortName);
             return false;
@@ -331,7 +331,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         finally
         {
             _port?.Close();
-            Monitor.Exit(_portLock);
+            Monitor.Exit(_portMonitor);
         }
     }
 
@@ -395,7 +395,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
 
     private T? WithConfigPort<T>(Func<IWireViewPort, byte[], T> operation) where T : class
     {
-        if (!Monitor.TryEnter(_portLock, LockTimeoutMs))
+        if (!Monitor.TryEnter(_portMonitor, LockTimeoutMs))
         {
             return null;
         }
@@ -418,7 +418,7 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         finally
         {
             _port?.Close();
-            Monitor.Exit(_portLock);
+            Monitor.Exit(_portMonitor);
         }
     }
 

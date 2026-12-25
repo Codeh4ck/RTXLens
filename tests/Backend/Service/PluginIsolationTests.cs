@@ -24,7 +24,7 @@ internal static class PluginIsolationTests
 
     private static async Task StreamsWhileDeviceIsBlockedAsync(bool blockFirstRead)
     {
-        using var release = new ManualResetEventSlim();
+        using var releaseManualResetEventSlim = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var slow = blockFirstRead ? new Factory("slow", beforePoll: WaitForDevice) : new Factory("slow", initialize: WaitForDevice);
         await using var host = await MonitoringTestHost.StartWithFactoriesAsync(slow, new Factory("healthy"));
@@ -46,7 +46,7 @@ internal static class PluginIsolationTests
         }
         finally
         {
-            release.Set();
+            releaseManualResetEventSlim.Set();
         }
 
         await WebSocketMessageReader.ReadUntilAsync(socket, frame => HasState(frame, "slow", "Ready"), timeout.Token);
@@ -55,7 +55,7 @@ internal static class PluginIsolationTests
         void WaitForDevice()
         {
             entered.TrySetResult();
-            if (!release.Wait(TimeSpan.FromSeconds(15)))
+            if (!releaseManualResetEventSlim.Wait(TimeSpan.FromSeconds(15)))
             {
                 throw new TimeoutException("Device remained blocked.");
             }
@@ -64,7 +64,7 @@ internal static class PluginIsolationTests
 
     private static async Task StreamsWireViewWhileGpuProfileDiscoveryIsBlockedAsync()
     {
-        using var release = new ManualResetEventSlim();
+        using var releaseManualResetEventSlim = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gpu = new TestNvidiaHardwareSource
         {
@@ -72,7 +72,7 @@ internal static class PluginIsolationTests
             BeforeDiscovery = () =>
             {
                 entered.TrySetResult();
-                if (!release.Wait(TimeSpan.FromSeconds(15)))
+                if (!releaseManualResetEventSlim.Wait(TimeSpan.FromSeconds(15)))
                 {
                     throw new TimeoutException("GPU discovery remained blocked.");
                 }
@@ -91,7 +91,7 @@ internal static class PluginIsolationTests
         }
         finally
         {
-            release.Set();
+            releaseManualResetEventSlim.Set();
         }
 
         await WebSocketMessageReader.ReadUntilAsync(socket, frame => frame.TryGetProperty("settingsProfile", out var profile)
@@ -171,12 +171,12 @@ internal static class PluginIsolationTests
 
     private static async Task DiscoversReturningHardwareWhileAnotherProbeIsBlockedAsync()
     {
-        using var release = new ManualResetEventSlim();
+        using var releaseManualResetEventSlim = new ManualResetEventSlim();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stalled = new Factory("stalled", probe: () =>
         {
             entered.TrySetResult();
-            if (!release.Wait(TimeSpan.FromSeconds(15)))
+            if (!releaseManualResetEventSlim.Wait(TimeSpan.FromSeconds(15)))
             {
                 throw new TimeoutException("Probe remained blocked.");
             }
@@ -195,7 +195,7 @@ internal static class PluginIsolationTests
         }
         finally
         {
-            release.Set();
+            releaseManualResetEventSlim.Set();
         }
     }
 

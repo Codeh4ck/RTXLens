@@ -4,14 +4,15 @@ namespace RTXLens.App.Platform.Startup;
 
 internal sealed class SingleInstance : IDisposable
 {
-    private readonly Mutex _mutex;
-    private readonly EventWaitHandle _activation;
-    private readonly EventWaitHandle _warnings;
+    private readonly Mutex _singleInstanceMutex;
+    private readonly EventWaitHandle _activationEventWaitHandle;
+    private readonly EventWaitHandle _warningsEventWaitHandle;
+    private readonly Lock _warningTargetLock = new();
     private readonly MemoryMappedFile? _warningTarget;
     private readonly MemoryMappedViewAccessor? _port;
 
-    private RegisteredWaitHandle? _activationListener;
-    private RegisteredWaitHandle? _warningListener;
+    private RegisteredWaitHandle? _activationRegisteredWaitHandle;
+    private RegisteredWaitHandle? _warningRegisteredWaitHandle;
 
     public bool IsFirst { get; }
 
@@ -23,7 +24,7 @@ internal sealed class SingleInstance : IDisposable
             name += ".SmokeTest";
         }
 
-        _mutex = new Mutex(false, name, out var created);
+        _singleInstanceMutex = new Mutex(false, name, out var created);
 
         IsFirst = created;
 
@@ -34,8 +35,8 @@ internal sealed class SingleInstance : IDisposable
             _port = _warningTarget.CreateViewAccessor(0, sizeof(int));
         }
 
-        _warnings = new EventWaitHandle(false, EventResetMode.AutoReset, name + ".Warnings");
-        _activation = new EventWaitHandle(false, EventResetMode.AutoReset, name + ".Activate");
+        _warningsEventWaitHandle = new EventWaitHandle(false, EventResetMode.AutoReset, name + ".Warnings");
+        _activationEventWaitHandle = new EventWaitHandle(false, EventResetMode.AutoReset, name + ".Activate");
     }
 
     public static string? WarningDevice(string[]? args) =>
@@ -49,14 +50,14 @@ internal sealed class SingleInstance : IDisposable
     {
         // ReSharper disable once InconsistentlySynchronizedField
         _port?.Write(0, PortNumber(device));
-        _warnings.Set();
+        _warningsEventWaitHandle.Set();
     }
 
     public void ListenForWarnings(Action<string?> show) =>
-        _warningListener = ThreadPool.RegisterWaitForSingleObject(_warnings, (_, _) =>
+        _warningRegisteredWaitHandle = ThreadPool.RegisterWaitForSingleObject(_warningsEventWaitHandle, (_, _) =>
         {
             int port;
-            lock (_warnings)
+            using (_warningTargetLock.EnterScope())
             {
                 if (_port is not { CanRead: true })
                 {
@@ -69,26 +70,26 @@ internal sealed class SingleInstance : IDisposable
             show(port > 0 ? $"com{port}" : null);
         }, null, Timeout.Infinite, false);
 
-    public void RequestActivation() => _activation.Set();
+    public void RequestActivation() => _activationEventWaitHandle.Set();
 
     public void ListenForActivation(Action activate) =>
-        _activationListener = ThreadPool.RegisterWaitForSingleObject(_activation, (_, _) => activate(), null,
+        _activationRegisteredWaitHandle = ThreadPool.RegisterWaitForSingleObject(_activationEventWaitHandle, (_, _) => activate(), null,
             Timeout.Infinite, executeOnlyOnce: false);
 
     public void Dispose()
     {
-        _activationListener?.Unregister(null);
-        _warningListener?.Unregister(null);
+        _activationRegisteredWaitHandle?.Unregister(null);
+        _warningRegisteredWaitHandle?.Unregister(null);
 
-        _warnings.Dispose();
+        _warningsEventWaitHandle.Dispose();
 
-        lock (_warnings)
+        using (_warningTargetLock.EnterScope())
         {
             _port?.Dispose();
             _warningTarget?.Dispose();
         }
 
-        _activation.Dispose();
-        _mutex.Dispose();
+        _activationEventWaitHandle.Dispose();
+        _singleInstanceMutex.Dispose();
     }
 }

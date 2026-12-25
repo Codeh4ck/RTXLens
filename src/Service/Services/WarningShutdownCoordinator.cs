@@ -51,7 +51,7 @@ internal sealed class WindowsWarningShutdown : IWarningShutdown
 
 internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile configurationFile, TimeProvider clock, IWarningShutdown shutdown, ILogger<WarningShutdownCoordinator> logger)
 {
-    private readonly Lock _lock = new();
+    private readonly Lock _shutdownLock = new();
     private readonly Dictionary<string, Countdown> _countdowns = new(StringComparer.Ordinal);
     private readonly DateTimeOffset _boot = clock.GetUtcNow() - TimeSpan.FromMilliseconds(Environment.TickCount64);
 
@@ -142,7 +142,7 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
 
     public WarningShutdownReason? ReadAfterBoot()
     {
-        lock (_lock)
+        using (_shutdownLock.EnterScope())
         {
             var reason = Read();
             return reason is not null && _boot > reason.BootTime.AddSeconds(5) ? reason : null;
@@ -151,7 +151,7 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
 
     public void Acknowledge(string id)
     {
-        lock (_lock)
+        using (_shutdownLock.EnterScope())
         {
             if (ReadAfterBoot()?.Id == id)
             {
@@ -194,7 +194,7 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
 
     private ShutdownOutcome? Request(WarningShutdownReason reason, Func<bool> isCurrent)
     {
-        lock (_lock)
+        using (_shutdownLock.EnterScope())
         {
             if (!isCurrent())
             {

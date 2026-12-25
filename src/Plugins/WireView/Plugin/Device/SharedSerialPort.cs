@@ -5,7 +5,7 @@ namespace RTXLens.Plugins.WireView.Device;
 internal sealed class SharedSerialPort(string portName, int baudRate, Parity parity, int dataBits, StopBits stopBits)
     : SerialPort(portName, baudRate, parity, dataBits, stopBits), IWireViewPort
 {
-    private readonly Mutex _mutex = new(false, "Global\\Access_USB_Sensors");
+    private readonly Mutex _usbSensorsMutex = new(false, "Global\\Access_USB_Sensors");
     private bool _hasMutex;
 
     public new bool Open()
@@ -20,7 +20,7 @@ internal sealed class SharedSerialPort(string portName, int baudRate, Parity par
         {
             try
             {
-                acquired = _mutex.WaitOne(2000);
+                acquired = _usbSensorsMutex.WaitOne(2000);
             }
             catch (AbandonedMutexException)
             {
@@ -41,7 +41,7 @@ internal sealed class SharedSerialPort(string portName, int baudRate, Parity par
         {
             if (acquired)
             {
-                _mutex.ReleaseMutex();
+                _usbSensorsMutex.ReleaseMutex();
             }
 
             throw;
@@ -63,7 +63,7 @@ internal sealed class SharedSerialPort(string portName, int baudRate, Parity par
         finally
         {
             _hasMutex = false;
-            _mutex.ReleaseMutex();
+            _usbSensorsMutex.ReleaseMutex();
         }
     }
 
@@ -82,7 +82,7 @@ internal sealed class SharedSerialPort(string portName, int baudRate, Parity par
             }
             finally
             {
-                _mutex.Dispose();
+                _usbSensorsMutex.Dispose();
             }
         }
         finally

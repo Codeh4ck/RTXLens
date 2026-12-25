@@ -35,12 +35,12 @@ internal sealed class SnapshotBroadcastService(
     HardwareAssociationService? associations = null) : BackgroundService
 {
     private readonly DeviceWarningEvaluator _profileWarnings = new(hardware.Find);
-    private readonly AsyncSignal _wakeSignal = new();
+    private readonly AsyncSignal _broadcastAsyncSignal = new();
     private readonly WarningEngine _warnings = new(runtime.WarningRegistry);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        configuration.Changed += _wakeSignal.Set;
+        configuration.Changed += _broadcastAsyncSignal.Set;
 
         try
         {
@@ -109,7 +109,7 @@ internal sealed class SnapshotBroadcastService(
                     publishedProfile = snapshot.SettingsProfile;
                 }
 
-                await _wakeSignal.WaitAsync(Math.Min(settings.StreamIntervalMs, 250), stoppingToken);
+                await _broadcastAsyncSignal.WaitAsync(Math.Min(settings.StreamIntervalMs, 250), stoppingToken);
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -117,7 +117,7 @@ internal sealed class SnapshotBroadcastService(
         }
         finally
         {
-            configuration.Changed -= _wakeSignal.Set;
+            configuration.Changed -= _broadcastAsyncSignal.Set;
         }
     }
 }
