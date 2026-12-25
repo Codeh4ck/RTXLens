@@ -1,0 +1,356 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
+using Avalonia.Media;
+using RTXLens.App.Controls;
+using RTXLens.Contracts.Fleet;
+using static RTXLens.App.Views.Configuration.ConfigurationPage;
+using static RTXLens.App.Views.Configuration.WarningsConfigurationView;
+using static RTXLens.App.Views.Shell.DesktopControls;
+
+namespace RTXLens.App.Views.Configuration;
+
+internal sealed partial class FleetView
+{
+    private static readonly (FleetPermissions Permission, string Name)[] Grants =
+    [
+        (FleetPermissions.Monitor, "View live readings"),
+        (FleetPermissions.History, "View warning history"),
+        (FleetPermissions.Notifications, "Receive notifications"),
+        (FleetPermissions.EditProfiles, "Edit warning profiles"),
+        (FleetPermissions.ApprovedActions, "Run approved actions"),
+        (FleetPermissions.LimitPower, "Limit GPU power"),
+        (FleetPermissions.RestorePower, "Restore GPU power"),
+        (FleetPermissions.ClearFaults, "Clear device faults"),
+        (FleetPermissions.Shutdown, "Shut down this PC")
+    ];
+
+    private readonly ContentControl _permissionsAlert = Alert();
+
+    private Guid? _editingLink;
+    private FleetPermissions _rights;
+    private FleetPermissions _savedRights;
+
+    private static Control Badge(FleetPeer peer) =>
+        Message(peer.Connection == FleetConnection.Pending ? "Awaiting approval" : peer.Connection.ToString(),
+            peer.Connection == FleetConnection.Connected ? "success" : "warning", true);
+
+    private static Button RemoveButton(string label, Func<Task> click)
+    {
+        var button = ActionButton(label, "cancel-action", click);
+        button.Classes.Add("error-action");
+
+        return button;
+    }
+
+    private SectionPanel Workstations(FleetStatus status)
+    {
+        var list = Stack(_workstationAlert);
+        var section = Section("Managed workstations", list);
+
+        if (status.InvitationExpires is not null)
+        {
+            section.HeaderActions = ActionButton("Cancel pairing", "cancel-action", () => RunAsync(_workstationAlert, async api =>
+            {
+                await api.CancelEnrollmentInvitationAsync(Shell.StopToken);
+                await RefreshPanelsAsync(api);
+            }));
+
+            list.Children.Add(PairingWindow(status));
+        }
+        else
+        {
+            section.HeaderActions = ActionButton("Add a PC", "display-action", StartPairingAsync);
+        }
+
+        if (status.Agents.Length == 0 && status.InvitationExpires is null)
+        {
+            list.Children.Add(Caption("Select Add a PC to start a 10-minute pairing window."));
+        }
+
+        foreach (var peer in status.Agents.OrderByDescending(p => p.Connection == FleetConnection.Pending))
+        {
+            var pending = peer.Connection == FleetConnection.Pending;
+            var expanded = _inspected == peer.LinkId;
+            var key = pending ? "Decline" : "Unpair";
+            var remove = RemoveButton(key, () => RemovePeerAsync(peer, key));
+            var name = Actions(Computer(true, 80), Stack(Title(peer.Name), Caption(peer.Host)));
+            var info = Stack(Badge(peer));
+
+            info.HorizontalAlignment = HorizontalAlignment.Left;
+            info.VerticalAlignment = VerticalAlignment.Center;
+
+            if (peer.Connection != FleetConnection.Connected && peer.LastSeen is { } seen)
+            {
+                info.Children.Add(Caption($"Last seen {seen.LocalDateTime:g}"));
+            }
+
+            var actions = Actions();
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+
+            var row = Columns(name, info, actions);
+            StackAtNarrowWidth(row, 690);
+
+            var contents = Stack(row);
+
+            if (pending)
+            {
+                actions.Children.Add(remove);
+                if (peer.ComparisonCode is { } code)
+                {
+                    contents.Children.Add(CompareCode(peer, code, true));
+                }
+                else
+                {
+                    contents.Children.Add(Caption($"Confirm the fingerprint shown on {peer.Name}  ·  {peer.Fingerprint[..16]}"));
+                    actions.Children.Add(CommitButton("Approve", () => ApproveAsync(peer)));
+                }
+            }
+            else
+            {
+                actions.Children.Add(ActionButton(expanded ? "Hide permissions" : "Permissions", "display-action", () =>
+                {
+                    _inspected = expanded ? null : peer.LinkId;
+                    Render(_status!);
+                }));
+
+                if (expanded)
+                {
+                    Control[] grants =
+                    [
+                        .. Grants.Select(item =>
+                        {
+                            var enabled = peer.Permissions.HasFlag(item.Permission);
+
+                            return new CheckBox
+                            {
+                                Content = Title(item.Name, enabled ? "TextBrush" : "MutedTextBrush", 14),
+                                IsChecked = enabled,
+                                IsEnabled = false,
+                                Opacity = enabled ? 1 : 0.7,
+                                Resources =
+                                {
+                                    ["CheckBoxCheckBackgroundFillCheckedDisabled"] = this.FindResource("HudAccentBrush")!,
+                                    ["CheckBoxCheckGlyphForegroundCheckedDisabled"] = this.FindResource("HudOnAccentBrush")!
+                                }
+                            };
+                        })
+                    ];
+
+                    contents.Children.Add(Actions(Title($"{peer.Name} permissions", size: 14),
+                        Caption("Read-only · Edit on the agent PC"), remove));
+
+                    contents.Children.Add(AdaptiveCards(w => w >= 750 ? 3 : w >= 475 ? 2 : 1, grants));
+                }
+            }
+
+            list.Children.Add(Inset(contents));
+        }
+
+        return section;
+    }
+
+    private Control CompareCode(FleetPeer peer, string code, bool manager) =>
+        Actions(Title(code.Insert(3, " "), "PrimaryBrush", 26), Caption($"Check that {peer.Name} shows the same number."),
+            CommitButton("Codes match · Pair", () => RunAsync(manager ? _workstationAlert : _managerAlert, async api =>
+            {
+                if (manager)
+                {
+                    await api.ApproveWorkstationAsync(peer.LinkId, Shell.StopToken);
+                }
+                else
+                {
+                    await api.ConfirmManagerAsync(peer.LinkId, Shell.StopToken);
+                }
+
+                await RefreshPanelsAsync(api);
+            })));
+
+    private async Task ApproveAsync(FleetPeer peer)
+    {
+        if (TopLevel.GetTopLevel(this) is Window window && await ConfirmAsync(window, "Approve workstation",
+            $"Does {peer.Name} show this fingerprint?  {peer.Fingerprint[..16]}", "Approve"))
+        {
+            await RunAsync(_workstationAlert, async api =>
+            {
+                await api.ApproveWorkstationAsync(peer.LinkId, Shell.StopToken);
+                await RefreshPanelsAsync(api);
+            });
+        }
+    }
+
+    private async Task RemovePeerAsync(FleetPeer peer, string action)
+    {
+        if (TopLevel.GetTopLevel(this) is Window window && await ConfirmAsync(window, $"{action} workstation",
+            $"Remove {peer.Name} from this manager? Rejoining requires a new pairing.", action))
+        {
+            await RunAsync(_workstationAlert, async api =>
+            {
+                await api.RevokeWorkstationAsync(peer.LinkId, Shell.StopToken);
+                _inspected = null;
+
+                await RefreshPanelsAsync(api);
+            });
+        }
+    }
+
+    private static Control ConnectionDiagram(string name, FleetPeer manager)
+    {
+        var online = manager.Connection == FleetConnection.Connected;
+
+        var line = new Border
+        {
+            Height = 1, [!Border.BackgroundProperty] = new DynamicResourceExtension(online ? "SuccessBrush" : "PanelBorderBrush")
+        };
+
+        var marker = Title(online ? "✓" : "···", online ? "SuccessBrush" : "MutedTextBrush", 20);
+        marker.HorizontalAlignment = HorizontalAlignment.Center;
+
+        var circle = new Border
+        {
+            Width = 38, Height = 38, CornerRadius = new CornerRadius(19), BorderThickness = new Thickness(1),
+            [!Border.BackgroundProperty] = new DynamicResourceExtension("PanelBrush"),
+            [!Border.BorderBrushProperty] = new DynamicResourceExtension(online ? "SuccessBrush" : "PanelBorderBrush"),
+            Child = marker
+        };
+
+        var bridge = new Grid { Children = { line, circle }, VerticalAlignment = VerticalAlignment.Center };
+        var map = Columns(Node(true, name, "Agent · This PC"), bridge, Node(false, manager.Name, "Manager"));
+
+        map.MaxWidth = 750;
+
+        return map;
+
+        static Control Node(bool agent, string name, string role)
+        {
+            var title = Title(name);
+            title.TextAlignment = TextAlignment.Center;
+
+            var label = Title(role, agent ? "TertiaryBrush" : "PrimaryBrush", 12);
+            label.TextAlignment = TextAlignment.Center;
+
+            return new StackPanel { Spacing = 6, Children = { Computer(agent, 155), label, title } };
+        }
+    }
+
+    private void ShowManager(FleetStatus status, FleetPeer peer)
+    {
+        var pending = peer.Connection == FleetConnection.Pending;
+        var body = Stack(ConnectionDiagram(status.Name, peer), _managerAlert);
+        var section = Section("Manager connection", body);
+
+        section.HeaderActions = Badge(peer);
+
+        if (peer.Connection == FleetConnection.Rejected && peer.ApprovalExpires <= DateTimeOffset.UtcNow)
+        {
+            body.Children.Add(Alert("Pairing expired. Unpair and start again.", "warning"));
+        }
+        else if (peer.ComparisonCode is { } code)
+        {
+            body.Children.Add(CompareCode(peer, code, false));
+        }
+        else if (pending)
+        {
+            body.Children.Add(Caption($"Waiting for approval on {peer.Name}. Local fingerprint  ·  {status.Fingerprint?[..16]}"));
+        }
+        else if (peer.Connection == FleetConnection.Rejected)
+        {
+            body.Children.Add(Alert("The manager rejected the connection. Unpair and try again.", "warning"));
+        }
+
+        var actions = Actions(Title(Endpoint(peer.Host, peer.Port), size: 14),
+            Caption(peer.Permissions == FleetPermissions.Monitor ? "Monitoring only" : $"{Grants.Count(g => peer.Permissions.HasFlag(g.Permission))} permissions"),
+            ActionButton(_showDetails ? "Hide details" : "Details", "display-action", () =>
+            {
+                _showDetails = !_showDetails;
+                Render(_status!);
+            }), RemoveButton(pending ? "Cancel request" : "Unpair", async () =>
+            {
+                if (TopLevel.GetTopLevel(this) is Window owner && await ConfirmAsync(owner, "Disconnect manager",
+                    $"Stop sharing with {peer.Name} and remove this pairing?", "Disconnect"))
+                {
+                    await RunAsync(_managerAlert, async api =>
+                    {
+                        await api.LeaveFleetAsync(peer.LinkId, Shell.StopToken);
+                        _joining = true;
+
+                        await RefreshPanelsAsync(api);
+                    });
+                }
+            }));
+
+        body.Children.Add(actions);
+
+        if (_showDetails)
+        {
+            body.Children.Add(Caption($"Manager fingerprint  ·  {peer.Fingerprint}"));
+        }
+
+        _content.Children.Add(section);
+
+        if (!pending && peer.Connection != FleetConnection.Rejected && peer.ComparisonCode is null)
+        {
+            _content.Children.Add(PermissionsEditor(peer));
+        }
+    }
+
+    private SectionPanel PermissionsEditor(FleetPeer peer)
+    {
+        if (_editingLink != peer.LinkId || peer.Permissions != _savedRights)
+        {
+            _editingLink = peer.LinkId;
+            _rights = _savedRights = peer.Permissions;
+        }
+
+        var save = CommitButton("Save permissions", () => SavePermissionsAsync(peer));
+        save.IsEnabled = _rights != _savedRights;
+
+        Control[] controls =
+        [
+            .. Grants.Select(item =>
+            {
+                var toggle = Switch(item.Name);
+
+                toggle.IsChecked = _rights.HasFlag(item.Permission);
+                toggle.IsCheckedChanged += (_, _) =>
+                {
+                    _rights = toggle.IsChecked == true ? _rights | item.Permission : _rights & ~item.Permission;
+                    save.IsEnabled = _rights != _savedRights;
+                };
+
+                return toggle;
+            })
+        ];
+
+        var panel = Section("Manager permissions", Stack(Caption($"Choose what {peer.Name} can access on this PC."),
+            AdaptiveCards(w => w >= 740 ? 3 : w >= 500 ? 2 : 1, controls), _permissionsAlert));
+
+        panel.HeaderActions = save;
+        return panel;
+    }
+
+    private async Task SavePermissionsAsync(FleetPeer peer)
+    {
+        var rights = _rights;
+
+        var added = Grants
+            .Where(g => rights.HasFlag(g.Permission) && !peer.Permissions.HasFlag(g.Permission))
+            .Select(g => g.Name)
+            .ToArray();
+
+        if (added.Length > 0 && (TopLevel.GetTopLevel(this) is not Window owner || !await ConfirmAsync(owner,
+            "Grant manager permissions", $"Allow {peer.Name} to use these permissions?\n\n{string.Join("\n", added)}", "Allow")))
+        {
+            return;
+        }
+
+        await RunAsync(_permissionsAlert, async api =>
+        {
+            await api.SetManagerPermissionsAsync(peer.LinkId, rights, Shell.StopToken);
+            await RefreshPanelsAsync(api);
+
+            SetAlert(_permissionsAlert, "Manager permissions saved.", "success");
+        });
+    }
+}

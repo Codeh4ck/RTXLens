@@ -1,0 +1,193 @@
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using RTXLens.Contracts.Fleet;
+
+namespace RTXLens.Service.Fleet;
+
+internal sealed partial class FleetNode
+{
+    private async Task ListenAsync(TcpListener listener, CancellationToken token)
+    {
+        var clients = new List<Task>();
+        try
+        {
+            while (!token.IsCancellationRequested)
+            {
+                var client = await listener.AcceptTcpClientAsync(token);
+                clients.RemoveAll(task => task.IsCompleted);
+
+                if (clients.Count >= 128)
+                {
+                    client.Dispose();
+                    continue;
+                }
+
+                clients.Add(ServeAsync(client, token));
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (SocketException)
+        {
+            _issue = "The fleet listener stopped. Check and save manager network settings.";
+        }
+        finally
+        {
+            listener.Stop();
+            await Task.WhenAll(clients);
+        }
+    }
+
+    private async Task ServeAsync(TcpClient client, CancellationToken token)
+    {
+        using var connection = client;
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(FleetProtocol.Timeout);
+
+        var link = Guid.Empty;
+        try
+        {
+            await using var stream = new SslStream(client.GetStream(), false, (_, remote, _, _) => FleetProtocol.ValidCertificate(remote));
+
+            await stream.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+            {
+                ServerCertificate = _identity.Certificate,
+                ClientCertificateRequired = true,
+                EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                AllowRenegotiation = false,
+                AllowTlsResume = false
+            }, timeout.Token);
+
+            if (stream.RemoteCertificate is not X509Certificate2 certificate || client.Client.RemoteEndPoint is not IPEndPoint endpoint)
+            {
+                return;
+            }
+
+            var pin = FleetIdentity.Pin(certificate);
+            while (!token.IsCancellationRequested)
+            {
+                var message = await stream.ReceiveAsync(timeout.Token);
+                if (link != Guid.Empty && (message.LinkId != link || message.Kind != SessionMessageKind.Heartbeat))
+                {
+                    return;
+                }
+
+                var address = endpoint.Address.IsIPv4MappedToIPv6 ? endpoint.Address.MapToIPv4() : endpoint.Address;
+                if (message.Kind == SessionMessageKind.BeginLanPairing)
+                {
+                    await AcceptLanPairingAsync(stream, message, pin, address, timeout.Token);
+                    return;
+                }
+
+                SessionMessageKind outcome;
+                lock (_lock)
+                {
+                    outcome = Authorize(message, pin, address.ToString(), client);
+                    if (outcome == SessionMessageKind.Connected)
+                    {
+                        link = message.LinkId;
+                    }
+                }
+
+                await stream.SendAsync(new FleetSessionMessage(outcome, _id, _name, message.LinkId), timeout.Token);
+                if (outcome != SessionMessageKind.Connected)
+                {
+                    return;
+                }
+
+                timeout.CancelAfter(FleetProtocol.Timeout);
+            }
+        }
+        catch (Exception error) when (ConnectionError(error) || error is UnauthorizedAccessException)
+        {
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                if (_sessions.GetValueOrDefault(link) == client)
+                {
+                    _sessions.Remove(link);
+                    _lastSeen[link] = DateTimeOffset.UtcNow;
+                }
+            }
+        }
+    }
+
+    private SessionMessageKind Authorize(FleetSessionMessage message, string pin, string host, TcpClient client)
+    {
+        if (!message.Compatible)
+        {
+            return SessionMessageKind.Incompatible;
+        }
+
+        if (message.MachineId == _id || message.LinkId == Guid.Empty || pin == _identity.Fingerprint)
+        {
+            return SessionMessageKind.Rejected;
+        }
+
+        if (message.Kind == SessionMessageKind.RequestEnrollment)
+        {
+            ExpireRequests();
+
+            Span<byte> presented = stackalloc byte[32];
+
+            if (!Inviting || message.Secret is not { Length: 64 } code
+                || Convert.FromHexString(code, presented, out _, out _) != System.Buffers.OperationStatus.Done
+                || !CryptographicOperations.FixedTimeEquals(presented, _secret)
+                || AlreadyRegistered(message, pin))
+            {
+                return SessionMessageKind.Rejected;
+            }
+
+            AddPending(message, pin, host, null);
+            return SessionMessageKind.PendingApproval;
+        }
+
+        var peer = State.Agents.SingleOrDefault(p => p.LinkId == message.LinkId);
+        if (peer is null || peer.MachineId != message.MachineId || peer.Fingerprint != pin)
+        {
+            return SessionMessageKind.Rejected;
+        }
+
+        switch (message.Kind)
+        {
+            case SessionMessageKind.Leave:
+                RemoveWorkstation(peer);
+                return SessionMessageKind.Left;
+            case SessionMessageKind.Heartbeat:
+                return _sessions.GetValueOrDefault(peer.LinkId) == client ? SessionMessageKind.Connected : SessionMessageKind.Rejected;
+        }
+
+        if (message.Kind != SessionMessageKind.OpenSession)
+        {
+            return SessionMessageKind.Rejected;
+        }
+
+        if (peer.Connection == FleetConnection.Pending)
+        {
+            return peer.ApprovalExpires <= DateTimeOffset.UtcNow ? SessionMessageKind.Rejected : SessionMessageKind.PendingApproval;
+        }
+
+        if (peer.Permissions != message.Permissions || peer.Host != host)
+        {
+            ReplaceAgent(peer with { Permissions = message.Permissions, Host = host });
+        }
+
+        _lastSeen[peer.LinkId] = DateTimeOffset.UtcNow;
+
+        if (_sessions.Remove(peer.LinkId, out var prior))
+        {
+            prior.Dispose();
+        }
+
+        _sessions.Add(peer.LinkId, client);
+        return SessionMessageKind.Connected;
+    }
+}

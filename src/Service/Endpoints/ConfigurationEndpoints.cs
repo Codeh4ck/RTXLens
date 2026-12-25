@@ -48,7 +48,16 @@ internal static class ConfigurationEndpoints
         endpoints.MapPut("/" + ServiceRoutes.Configuration,
             async (ServiceConfiguration settings, HttpContext context, IRuntimeConfiguration configuration, CancellationToken token) =>
             {
-                var updated = await configuration.UpdateAsync(_ => settings, token, ConfigurationPrecondition.Read(context.Request));
+                var updated = await configuration.UpdateAsync(current =>
+                {
+                    if (settings.SchemaVersion > 0 && current.FleetManagement != settings.FleetManagement && !MonitoringEndpoints.IsLocalDesktop(context))
+                    {
+                        throw new ArgumentException("Only a local desktop can configure fleet networking.");
+                    }
+
+                    return settings;
+                }, token, ConfigurationPrecondition.Read(context.Request));
+
                 return ConfigurationPrecondition.Respond(context, updated);
             }).AddEndpointFilter<ApiExceptionFilter>();
 
@@ -69,7 +78,6 @@ internal static class ConfigurationEndpoints
             }
 
             current.Plugins[pluginId] = settings;
-
             return current;
         }, cancellationToken, ConfigurationPrecondition.Read(context.Request));
 

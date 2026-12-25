@@ -109,9 +109,12 @@ internal static class MonitoringEndpoints
             return Results.Json(reader?.GetTelemetry() ?? [], AppJsonContext.Default.GpuTelemetryArray);
         }).WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
 
-        app.MapAssociationEndpoints();
-        app.MapVersionEndpoint();
+        var desktop = app.LocalDesktopEndpoints();
 
+        desktop.MapAssociationEndpoints();
+        desktop.MapFleetEndpoints();
+
+        app.MapVersionEndpoint();
         app.MapConfigurationEndpoints();
         app.MapWarningProfileEndpoints();
         app.MapPluginEndpoints();

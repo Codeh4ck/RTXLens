@@ -58,7 +58,6 @@ internal static class RuntimeJson
             throw new JsonException("Expected a service configuration object.");
         }
 
-        // Check before binding any fields whose shape could change in a newer release.
         foreach (var property in document.RootElement.EnumerateObject())
         {
             if (!property.Name.Equals("schemaVersion", StringComparison.OrdinalIgnoreCase))
@@ -83,14 +82,14 @@ internal static class RuntimeJson
             throw new ArgumentException("Unsupported service configuration schema version.");
         }
 
-        if (configuration.FleetManagement is null || configuration.Monitoring?.ConnectorProfiles is null
+        if (configuration.FleetManagement is null or { Port: < 1 or > 65535 } || configuration.Monitoring?.ConnectorProfiles is null
             || configuration.Monitoring.Selections is null || configuration.Warnings is null || configuration.Widget is null
-            || configuration.Plugins is null || configuration.Plugins.Values.Any(settings => settings is null))
+            || configuration.Plugins is null)
         {
             throw new ArgumentException("Invalid service configuration.");
         }
 
-        // Legacy files have no schema version. Keep their sensor and warning target IDs intact.
+        configuration.FleetManagement.ValidateNetwork();
         return configuration with { SchemaVersion = ServiceConfiguration.CurrentSchemaVersion };
     }
 

@@ -1,0 +1,51 @@
+using RTXLens.Contracts.Configuration;
+
+namespace RTXLens.Contracts.Fleet;
+
+[Flags]
+public enum FleetPermissions
+{
+    None = 0,
+    Monitor = 1,
+    History = 2,
+    Notifications = 4,
+    EditProfiles = 8,
+    LimitPower = 16,
+    RestorePower = 32,
+    ApprovedActions = 64,
+    ClearFaults = 128,
+    Shutdown = 256,
+    All = Monitor | History | Notifications | EditProfiles | LimitPower | RestorePower | ApprovedActions | ClearFaults | Shutdown
+}
+
+public sealed record EnrollmentRequest(string? Host, int Port, string? Invitation)
+{
+    public string? LanFingerprint { get; init; }
+    public Guid PairingWindow { get; init; }
+}
+
+public sealed record EnrollmentInvitation(string Code, DateTimeOffset Expires);
+
+public sealed record ManagerAccess(FleetPermissions Permissions);
+
+public enum FleetConnection { Pending, Connecting, Connected, Offline, Rejected, Incompatible, Paused }
+
+public sealed record FleetPeer(Guid LinkId, Guid MachineId, string Name, string Host, int Port,
+    string Fingerprint, FleetPermissions Permissions, FleetConnection Connection)
+{
+    public string? ComparisonCode { get; init; }
+    public DateTimeOffset? ApprovalExpires { get; init; }
+    public DateTimeOffset? LastSeen { get; init; }
+}
+
+public sealed record FleetEndpoint(string Name, string Host, int Port, string Fingerprint, Guid PairingWindow);
+
+public sealed record FleetStatus(FleetManagementOptions Options, string Name)
+{
+    public string? Issue { get; init; }
+    public bool Listening { get; init; }
+    public DateTimeOffset? InvitationExpires { get; init; }
+    public FleetPeer[] Agents { get; init; } = [];
+    public FleetPeer? Manager { get; init; }
+    public string? Fingerprint { get; init; }
+}

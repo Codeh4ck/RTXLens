@@ -3,6 +3,7 @@ using RTXLens.Plugins.Asus.Contracts.Common;
 using RTXLens.Plugins.Msi.Contracts.Devices;
 using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Discovery;
+using RTXLens.Contracts.Fleet;
 using RTXLens.Contracts.Health;
 using RTXLens.Contracts.Sensors;
 using RTXLens.Plugins.WireView.Contracts.Common;
@@ -13,6 +14,18 @@ namespace RTXLens.Client.Http;
 public interface IMonitoringApi
 {
     Uri Address { get; }
+
+    Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) => throw new NotSupportedException();
+    Task ConfigureFleetRolesAsync(FleetManagementOptions options, CancellationToken token) => throw new NotSupportedException();
+    Task<EnrollmentInvitation> CreateEnrollmentInvitationAsync(CancellationToken token) => throw new NotSupportedException();
+    Task CancelEnrollmentInvitationAsync(CancellationToken token) => throw new NotSupportedException();
+    Task<FleetEndpoint[]> DiscoverFleetManagersAsync(CancellationToken token) => throw new NotSupportedException();
+    Task RequestFleetEnrollmentAsync(EnrollmentRequest enrollment, CancellationToken token) => throw new NotSupportedException();
+    Task ConfirmManagerAsync(Guid linkId, CancellationToken token) => throw new NotSupportedException();
+    Task ApproveWorkstationAsync(Guid linkId, CancellationToken token) => throw new NotSupportedException();
+    Task RevokeWorkstationAsync(Guid linkId, CancellationToken token) => throw new NotSupportedException();
+    Task LeaveFleetAsync(Guid linkId, CancellationToken token) => throw new NotSupportedException();
+    Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token) => throw new NotSupportedException();
 
     Task<IdentificationFrame> IdentificationAsync(IdentificationRequest request, CancellationToken token) => throw new NotSupportedException();
     Task SetWidgetDevicesAsync(WidgetDevices devices, CancellationToken token) => Task.CompletedTask;

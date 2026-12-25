@@ -257,7 +257,7 @@ public sealed class DashboardViewModel : ObservableObject
                     var label = deviceId is not null && Panels.Any(item => item is { IsNvidia: true, DeviceIds.Length: > 1 })
                         ? DeviceName?.Invoke(NvidiaIdentity.Id, deviceId)
                         : null;
-                    
+
                     GpuStatus.Apply(snapshot, _configuration, preferences, now, deviceId, label);
                     break;
             }

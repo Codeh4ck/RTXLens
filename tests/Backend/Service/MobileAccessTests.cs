@@ -295,12 +295,16 @@ internal static class MobileAccessTests
             using var client = CreateClient(MobileAccessListener.GetAddress(server), cert.Fingerprint);
             var request = new MobileWarningActionRequest("test-instance", mobile.EpisodeId, "low-power");
             using (var anonymous = await client.PostAsJsonAsync(MobileProtocol.RunWarningAction, request, ct))
+            {
                 TestAssert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+            }
 
             var credential = await PairAsync(client, pairing, pairing.CreateInvite(cert.Fingerprint)!, ct);
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", credential.Token);
             using (var forbidden = await client.PostAsJsonAsync(MobileProtocol.RunWarningAction, request, ct))
+            {
                 TestAssert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+            }
 
             var options = actions.GetDesktopOptions(credential.DeviceId);
             TestAssert.True(options.WarningActions is { Settings: { EnableShutdown: false, EnableLowPower: false } },
@@ -324,7 +328,10 @@ internal static class MobileAccessTests
                 "Granting shutdown to the first phone does not grant power reduction or change the second phone.");
 
             using (var phoneEdit = await client.PostAsJsonAsync(MobileProtocol.WarningActions, new MobileWarningActionSettings(), ct))
+            {
                 TestAssert.Equal(HttpStatusCode.Forbidden, phoneEdit.StatusCode);
+            }
+
             TestAssert.False(actions.ConfigureDesktop(credential.DeviceId, new(true, true, "unavailable-gpu", 500000)).Success,
                 "The desktop cannot save a new power limit for an unavailable GPU.");
             TestAssert.True(pairing.SetWarningActions(credential.DeviceId, new(true, true, gpuId, 500000)), "Seed the fake GPU.");
@@ -342,9 +349,14 @@ internal static class MobileAccessTests
 
             Publish([], mobile);
             using (var noPower = await secondClient.PostAsJsonAsync(MobileProtocol.RunWarningAction, request, ct))
+            {
                 TestAssert.Equal(HttpStatusCode.Forbidden, noPower.StatusCode);
+            }
+
             using (var noShutdown = await secondClient.PostAsJsonAsync(MobileProtocol.RunWarningAction, request with { Action = "shutdown" }, ct))
+            {
                 TestAssert.Equal(HttpStatusCode.Forbidden, noShutdown.StatusCode);
+            }
 
             TestAssert.Equal("inactive", (await Run(request with { StatusOnly = true })).State);
             TestAssert.Equal("requested", (await Run(request)).State);
@@ -414,7 +426,9 @@ internal static class MobileAccessTests
             {
                 var directory = new DirectoryInfo(root);
                 if (directory.Parent?.FullName == Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath())))
+                {
                     directory.Delete(recursive: true);
+                }
             }
         }
     }

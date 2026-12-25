@@ -15,11 +15,18 @@ internal abstract class ProfileRequestView(ShellViewModel shell) : UserControl
 
     protected void Report(string? message, string tone = "info") => SetAlert(Status, message, tone);
 
-    protected async Task RunAsync(Func<IMonitoringApi, Task> operation)
+    protected Task RunAsync(Func<IMonitoringApi, Task> operation) => RunAsync(Status, operation);
+
+    protected async Task RunAsync(ContentControl feedback, Func<IMonitoringApi, Task> operation)
     {
         if (IsBusy)
         {
             return;
+        }
+
+        if (feedback != Status)
+        {
+            SetAlert(feedback, null);
         }
 
         IsBusy = true;
@@ -32,7 +39,7 @@ internal abstract class ProfileRequestView(ShellViewModel shell) : UserControl
         catch (Exception error) when (error is ArgumentException or MonitoringApiException or HttpRequestException
             or IOException or InvalidDataException or NotSupportedException or OperationCanceledException or JsonException)
         {
-            Report(error.Message, error is ArgumentException ? "warning" : "error");
+            SetAlert(feedback, error.Message, error is ArgumentException ? "warning" : "error");
         }
         finally
         {

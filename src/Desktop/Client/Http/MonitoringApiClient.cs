@@ -22,7 +22,7 @@ using RTXLens.Plugins.WireView.Contracts.Input;
 
 namespace RTXLens.Client.Http;
 
-public sealed class MonitoringApiClient(HttpClient http) : IMonitoringApi
+public sealed partial class MonitoringApiClient(HttpClient http) : IMonitoringApi
 {
     public Uri Address => http.BaseAddress ?? throw new InvalidOperationException("Service base address is required.");
 

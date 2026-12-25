@@ -1,0 +1,190 @@
+using System.Threading.Channels;
+using RTXLens.Contracts.Configuration;
+using RTXLens.Contracts.Fleet;
+using RTXLens.Core.Configuration;
+using RTXLens.Service.Configuration;
+using RTXLens.Service.Services;
+
+namespace RTXLens.Service.Fleet;
+
+internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeConfigurationFile file,
+    HardwareInventoryService inventory, ILogger<FleetService> logger) : BackgroundService
+{
+    private readonly SemaphoreSlim _control = new(1, 1);
+    private readonly Channel<bool> _changes = Channel.CreateBounded<bool>(1);
+
+    private FleetManagementOptions? _active;
+    private FleetNode? _node;
+    private DateTimeOffset _renew;
+    private string? _issue;
+
+    public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
+        WithControlAsync(() => Task.FromResult(_node?.Status() ??
+            new FleetStatus(configuration.Current.Configuration.FleetManagement, Environment.MachineName) { Issue = _issue }), token);
+
+    public Task ConfigureFleetRolesAsync(FleetManagementOptions options, CancellationToken token) =>
+        WithControlAsync(async () =>
+        {
+            options.ValidateNetwork();
+
+            if (options is { Enabled: true, ManagerEnabled: false, AgentEnabled: false })
+            {
+                throw new ArgumentException("Select a fleet role and a valid TCP port.");
+            }
+
+            await configuration.UpdateAsync(current => current with { FleetManagement = options }, token);
+            await ApplyAsync(_node is null || _node.Status().Issue is not null);
+        }, token);
+
+    private FleetNode Manager => _node is not null && _active is { ManagerEnabled: true }
+        ? _node : throw new ArgumentException(_issue ?? "Enable the manager role first.");
+
+    private FleetNode Agent => _node is not null && _active is { AgentEnabled: true }
+        ? _node : throw new ArgumentException(_issue ?? "Enable the agent role first.");
+
+    public Task<EnrollmentInvitation> CreateEnrollmentInvitationAsync(CancellationToken token) =>
+        WithControlAsync(() => Manager.CreateEnrollmentInvitationAsync(), token);
+
+    public Task CancelEnrollmentInvitationAsync(CancellationToken token) =>
+        WithControlAsync(() => Manager.CancelEnrollmentInvitationAsync(), token);
+
+    public Task<FleetEndpoint[]> DiscoverFleetManagersAsync(CancellationToken token) =>
+        WithControlAsync(() => Agent.DiscoverFleetManagersAsync(token), token);
+
+    public Task RequestEnrollmentAsync(EnrollmentRequest enrollment, CancellationToken token) =>
+        WithControlAsync(() => Agent.RequestEnrollmentAsync(enrollment, token), token);
+
+    public Task ConfirmManagerAsync(Guid linkId, CancellationToken token) =>
+        WithControlAsync(() => { Agent.ConfirmManager(linkId); return Task.CompletedTask; }, token);
+
+    public Task ApproveWorkstationAsync(Guid linkId, CancellationToken token) =>
+        WithControlAsync(() => { Manager.ApproveWorkstation(linkId); return Task.CompletedTask; }, token);
+
+    public Task RevokeWorkstationAsync(Guid linkId, CancellationToken token) =>
+        WithControlAsync(() => { Manager.RevokeWorkstation(linkId); return Task.CompletedTask; }, token);
+
+    public Task LeaveFleetAsync(Guid linkId, CancellationToken token) =>
+        WithControlAsync(() => Agent.LeaveFleetAsync(linkId, token), token);
+
+    public Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token) =>
+        WithControlAsync(() => { Agent.SetManagerPermissions(linkId, permissions); return Task.CompletedTask; }, token);
+
+    private Task WithControlAsync(Func<Task> operation, CancellationToken token) =>
+        WithControlAsync(async () =>
+        {
+            await operation();
+            return true;
+        }, token);
+
+    private async Task<T> WithControlAsync<T>(Func<Task<T>> operation, CancellationToken token)
+    {
+        await _control.WaitAsync(token);
+        try
+        {
+            await ApplyAsync(false);
+            return await operation();
+        }
+        finally
+        {
+            _control.Release();
+        }
+    }
+
+    private async Task ApplyAsync(bool force)
+    {
+        var options = configuration.Current.Configuration.FleetManagement;
+        if (!force && options == _active && (_node is null || DateTimeOffset.UtcNow < _renew))
+        {
+            return;
+        }
+
+        if (_node is not null && _active is { Enabled: true, ManagerEnabled: true } current
+            && current.AgentEnabled != options.AgentEnabled && (current with { AgentEnabled = options.AgentEnabled }) == options
+            && DateTimeOffset.UtcNow < _renew)
+        {
+            _node.SetAgentEnabled(options.AgentEnabled);
+            _active = options;
+            return;
+        }
+
+        _active = options;
+        _issue = null;
+
+        if (_node is not null)
+        {
+            await _node.DisposeAsync();
+            _node = null;
+        }
+
+        if (options.Enabled && (options.ManagerEnabled || options.AgentEnabled))
+        {
+            try
+            {
+                var path = Path.Combine(Path.GetDirectoryName(file.Path)!, "fleet.dat");
+
+                _node = new FleetNode(options, path, inventory.MachineId, Environment.MachineName);
+                _renew = DateTimeOffset.UtcNow.AddDays(60);
+            }
+            catch (Exception error)
+            {
+                logger.LogError(error, "Could not start fleet networking");
+                _issue = "Fleet networking could not start. Check the service log.";
+            }
+        }
+    }
+
+    private void Changed() => _changes.Writer.TryWrite(true);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        configuration.Changed += Changed;
+        try
+        {
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                using var wake = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+                await _control.WaitAsync(stoppingToken);
+
+                try
+                {
+                    await ApplyAsync(false);
+                    if (_node is not null)
+                    {
+                        var remaining = _renew - DateTimeOffset.UtcNow;
+                        wake.CancelAfter(TimeSpan.FromDays(Math.Clamp(remaining.TotalDays, 0, 30)));
+                    }
+                }
+                finally
+                {
+                    _control.Release();
+                }
+
+                try
+                {
+                    await _changes.Reader.ReadAsync(wake.Token);
+                }
+                catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
+                {
+                }
+            }
+        }
+        finally
+        {
+            configuration.Changed -= Changed;
+
+            await _control.WaitAsync(CancellationToken.None);
+            try
+            {
+                if (_node is not null)
+                {
+                    await _node.DisposeAsync();
+                    _node = null;
+                }
+            }
+            finally
+            {
+                _control.Release();
+            }
+        }
+    }
+}

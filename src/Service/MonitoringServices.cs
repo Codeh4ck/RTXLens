@@ -43,6 +43,8 @@ public static class MonitoringServices
         services.AddSingleton<IRuntimeConfiguration>(provider => provider.GetRequiredService<RuntimeConfigurationService>());
         services.AddHostedService<ServiceLogJournal>(provider => provider.GetRequiredService<ServiceLogJournal>());
         services.AddHostedService(provider => provider.GetRequiredService<RuntimeConfigurationService>());
+        services.AddSingleton<Fleet.FleetService>();
+        services.AddHostedService(provider => provider.GetRequiredService<Fleet.FleetService>());
         services.AddSingleton<ActiveSettingsProfileState>();
 
         var debugProfiles = debugInstance ? Path.Combine(Path.GetDirectoryName(configurationPath)!, "profiles") : null;

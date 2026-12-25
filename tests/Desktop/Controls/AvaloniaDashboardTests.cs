@@ -27,6 +27,7 @@ using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Diagnostics;
 using RTXLens.Contracts.Discovery;
 using RTXLens.Contracts.Enums;
+using RTXLens.Contracts.Fleet;
 using RTXLens.Contracts.Health;
 using RTXLens.Contracts.Monitoring;
 using RTXLens.Contracts.Sensors;
@@ -117,7 +118,9 @@ internal static class AvaloniaDashboardTests
             if (request.RequestUri!.AbsolutePath.EndsWith("/history"))
             {
                 if (request.Method == HttpMethod.Delete)
+                {
                     clearRequests++;
+                }
 
                 return System.Text.Json.JsonSerializer.Serialize(clearRequests == 0 ? [incident, second] : [second],
                     ClientJsonContext.Default.WarningIncidentArray);
@@ -389,6 +392,166 @@ internal static class AvaloniaDashboardTests
         finally
         {
             window.Close();
+        }
+    }
+
+    public static void ShowsFleetEnrollment(string? screenshots)
+    {
+        const string key = "ED18B328A512902F";
+        var peer = new FleetPeer(Guid.NewGuid(), Guid.NewGuid(), "STUDIO-02", "192.168.1.42", 59277,
+            key, FleetPermissions.Monitor, FleetConnection.Connected);
+        var manager = new FleetStatus(new(true, ManagerEnabled: true, DiscoveryEnabled: true)
+        {
+            AddressMode = ManagerAddressMode.Custom, AdvertisedHost = "battlestation.ddns.net"
+        }, "BATTLESTATION")
+        {
+            Listening = true,
+            Agents = [peer, peer with { LinkId = Guid.NewGuid(), Name = "RENDER-01", Host = "100.64.0.8",
+                Permissions = FleetPermissions.Monitor | FleetPermissions.History | FleetPermissions.Notifications },
+                peer with { LinkId = Guid.NewGuid(), Name = "OFFICE-PC", Host = "192.168.1.57",
+                    Connection = FleetConnection.Offline, LastSeen = DateTimeOffset.Now.AddHours(-2) }]
+        };
+        var agent = new FleetStatus(new(true, AgentEnabled: true), peer.Name) { Fingerprint = key };
+        Capture(new(new(), manager.Name), "fleet-off.png");
+        Capture(manager, "fleet-manager.png");
+        Capture(manager with
+        {
+            Options = manager.Options with { AgentEnabled = true },
+            Fingerprint = "F024A755B175EE3F",
+            Manager = peer with { Name = "MAIN-OFFICE", Host = "192.168.1.10", Connection = FleetConnection.Connected }
+        }, "fleet-both.png");
+        Capture(agent, "fleet-join.png");
+        Capture(agent with { Manager = peer with { Name = manager.Name, Host = "192.168.1.40", Connection = FleetConnection.Pending, ComparisonCode = "482716" } }, "fleet-pending.png");
+        Capture(agent with { Manager = peer with { Name = manager.Name, Host = "192.168.1.40", Connection = FleetConnection.Connected } },
+            "fleet-permissions.png");
+
+        Capture(manager with { Agents = [peer with { Connection = FleetConnection.Pending, ComparisonCode = "482716" }] },
+            "fleet-approval.png");
+
+        void Capture(FleetStatus status, string file)
+        {
+            var invitation = new EnrollmentInvitation("preview", DateTimeOffset.UtcNow.AddMinutes(10));
+            using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(request =>
+            {
+                if (request.RequestUri?.AbsolutePath == "/fleet/roles")
+                {
+                    var options = (FleetManagementOptions)((System.Net.Http.Json.JsonContent)request.Content!).Value!;
+                    status = status with
+                    {
+                        Options = options, Listening = options.ManagerEnabled,
+                        InvitationExpires = options.DiscoveryEnabled == status.Options.DiscoveryEnabled ? status.InvitationExpires : null
+                    };
+                    return "";
+                }
+                if (request.RequestUri?.AbsolutePath == "/configuration")
+                {
+                    var configuration = new ServiceConfiguration { FleetManagement = status.Options };
+                    return System.Text.Json.JsonSerializer.Serialize(new ConfigurationSnapshot(2, configuration),
+                        ClientJsonContext.Default.ConfigurationSnapshot);
+                }
+                if (request.RequestUri?.AbsolutePath == "/fleet/discovery")
+                {
+                    FleetEndpoint[] endpoints = [new(manager.Name, "192.168.1.24", 59277, new string('A', 64), Guid.NewGuid())];
+                    return System.Text.Json.JsonSerializer.Serialize(endpoints, ClientJsonContext.Default.FleetEndpointArray);
+                }
+                if (request.RequestUri?.AbsolutePath == "/fleet/invitation")
+                {
+                    status = status with { InvitationExpires = invitation.Expires };
+                    return System.Text.Json.JsonSerializer.Serialize(invitation, ClientJsonContext.Default.EnrollmentInvitation);
+                }
+                return System.Text.Json.JsonSerializer.Serialize(status, ClientJsonContext.Default.FleetStatus);
+            })) { BaseAddress = address });
+            var view = new FleetView(shell);
+            var window = new Window { Width = 1080, Height = 1280, Content = new Border { Padding = new Thickness(18), Child = view },
+                RequestedThemeVariant = ThemeVariant.Dark };
+            window.Show();
+            try
+            {
+                AvaloniaControlsTests.PumpUntil(() => window.GetVisualDescendants().OfType<TextBlock>()
+                    .Any(block => block.Text?.StartsWith(status.Name + "  ·", StringComparison.Ordinal) == true));
+                Dispatcher.UIThread.RunJobs();
+                IEnumerable<T> All<T>() where T : Control => view.GetVisualDescendants().OfType<T>().Where(t => t.IsEffectivelyVisible);
+                Button Action(string name) => All<Button>().First(b => AutomationProperties.GetName(b) == name);
+                bool Ready(string name) => All<Button>().Any(b => AutomationProperties.GetName(b) == name && b.IsEffectivelyEnabled);
+                bool HasFeedback(string header, string message) => All<SectionPanel>()
+                    .Single(panel => Equals(panel.Header, header)).GetVisualDescendants().OfType<ContentControl>()
+                    .Any(c => c.IsVisible && c.Content is string text && text.StartsWith(message, StringComparison.Ordinal));
+                void Screenshot(string name)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    var last = All<SectionPanel>().Last();
+                    window.Height = Math.Ceiling(last.TranslatePoint(new Point(), window)!.Value.Y + last.Bounds.Height + 20);
+                    Dispatcher.UIThread.RunJobs();
+                    AvaloniaControlsTests.Capture(window, screenshots, name);
+                    window.Height = 1280;
+                    Dispatcher.UIThread.RunJobs();
+                }
+
+                if (status.Manager?.Connection == FleetConnection.Connected)
+                {
+                    var controls = All<ToggleSwitch>().Where(t => AutomationProperties.GetName(t) != "Allow LAN discovery during pairing").ToArray();
+                    TestAssert.Equal(9, controls.Length);
+                    TestAssert.Equal("View live readings", AutomationProperties.GetName(controls.Single(t => t.IsChecked == true)));
+                    TestAssert.False(Ready("Save permissions"), "Unchanged permissions can be saved.");
+                }
+                if (file == "fleet-manager.png")
+                {
+                    All<Button>().Where(b => AutomationProperties.GetName(b) == "Permissions").ElementAt(1)
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Dispatcher.UIThread.RunJobs();
+                    var rights = All<CheckBox>().ToArray();
+                    TestAssert.Equal(9, rights.Length);
+                    TestAssert.Equal(3, rights.Count(t => t.IsChecked == true));
+                    TestAssert.True(rights.All(t => !t.IsEffectivelyEnabled), "A manager can change agent permissions.");
+                }
+                if (file == "fleet-join.png")
+                {
+                    Action("Search LAN").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => All<TextBlock>().Any(b => b.Text == "Managers on your LAN"));
+                }
+                Screenshot(file);
+                if (file == "fleet-off.png")
+                {
+                    Action("Start pairing").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => Ready("Enable LAN discovery"));
+                    TestAssert.True(Ready("Copy invitation") && !status.Options.DiscoveryEnabled, "Private pairing should start without advertising.");
+                    Screenshot("fleet-private.png");
+                    Action("Enable LAN discovery").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => All<TextBlock>().Any(b => b.Text == "Ready for LAN search"));
+                    TestAssert.True(status.Options.DiscoveryEnabled && Ready("Copy invitation"), "LAN pairing did not restart.");
+                    Screenshot("fleet-lan.png");
+                }
+                if (file == "fleet-permissions.png")
+                {
+                    var history = All<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "View warning history");
+                    history.IsChecked = true;
+                    TestAssert.True(Ready("Save permissions"), "The agent cannot grant access.");
+                    history.IsChecked = false;
+                    TestAssert.False(Ready("Save permissions"), "Discarded permission changes are dirty.");
+                }
+                if (file == "fleet-manager.png")
+                {
+                    Action("Hide permissions").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    Dispatcher.UIThread.RunJobs();
+                    Action("Add a PC").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => Ready("Copy invitation"));
+                    TestAssert.True(Ready("Cancel pairing"), "Cancel is unavailable.");
+                    Action("Copy invitation").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => HasFeedback("Managed workstations", "Invitation copied."));
+                    Screenshot("fleet-invitation.png");
+                    Action("Connect to a manager").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => Ready("Request pairing"));
+                    TestAssert.True(Ready("Copy invitation"), "Enabling Agent lost the invitation.");
+                    Action("Request pairing").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => HasFeedback("Connect to a manager", "Paste a complete"));
+                    TestAssert.True(HasFeedback("Managed workstations", "Invitation copied."), "Agent errors replaced the manager feedback.");
+                    Screenshot("fleet-alerts.png");
+                }
+            }
+            finally
+            {
+                window.Close();
+            }
         }
     }
 

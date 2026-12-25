@@ -9,6 +9,11 @@ if (args is ["--verify-warning-notifier"] or ["--verify-warning-notifier", _])
     return RTXLens.UI.Tests.Controls.NotifierIntegration.Run(args.Length == 2 ? args[1] : null);
 }
 
+if (args is ["--verify-fleet"] or ["--verify-fleet", _])
+{
+    return RTXLens.UI.Tests.Controls.AvaloniaControlsTests.Run(args.Length == 2 ? args[1] : null, fleetOnly: true);
+}
+
 if (args is ["--verify-warning-history"] or ["--verify-warning-history", _])
 {
     return RTXLens.UI.Tests.Controls.AvaloniaControlsTests.Run(args.Length == 2 ? args[1] : null, warningsOnly: true);

@@ -23,7 +23,7 @@ namespace RTXLens.UI.Tests.Controls;
 
 internal static class AvaloniaControlsTests
 {
-    public static int Run(string? screenshotDirectory, bool warningsOnly = false)
+    public static int Run(string? screenshotDirectory, bool warningsOnly = false, bool fleetOnly = false)
     {
         AppBuilder.Configure<RTXLens.App.App>()
             .UseSkia()
@@ -31,6 +31,8 @@ internal static class AvaloniaControlsTests
             .SetupWithoutStarting();
 
         var runner = new TestRunner();
+        runner.Run(() => AvaloniaDashboardTests.ShowsFleetEnrollment(screenshotDirectory));
+        if (fleetOnly) { runner.PrintSummary(); return runner.FailedCount == 0 ? 0 : 1; }
         runner.Run(() => AvaloniaDashboardTests.EditsPerGpuTemperatures(screenshotDirectory));
         runner.Run(() => AvaloniaDashboardTests.OpensWarningHistory(screenshotDirectory));
 #if TELEMETRY_DEBUG

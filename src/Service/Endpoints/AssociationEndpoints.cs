@@ -1,7 +1,5 @@
-using Microsoft.AspNetCore.Cors;
 using RTXLens.Contracts.Discovery;
 using RTXLens.Contracts.Monitoring;
-using RTXLens.Core.Http;
 using RTXLens.Hardware.Nvidia;
 using RTXLens.Service.Services;
 
@@ -9,23 +7,8 @@ namespace RTXLens.Service.Endpoints;
 
 internal static class AssociationEndpoints
 {
-    public static void MapAssociationEndpoints(this WebApplication app)
+    public static void MapAssociationEndpoints(this RouteGroupBuilder local)
     {
-        var local = app.MapGroup("").WithMetadata(new DisableCorsAttribute());
-
-        local.AddEndpointFilter(async (context, next) =>
-        {
-            if (!MonitoringEndpoints.IsLocalDesktop(context.HttpContext))
-            {
-                return Results.StatusCode(StatusCodes.Status403Forbidden);
-            }
-
-            context.HttpContext.Response.Headers.CacheControl = "no-store";
-            return await next(context);
-        });
-
-        local.AddEndpointFilter<ApiExceptionFilter>();
-
         local.MapPut("/" + ServiceRoutes.WidgetDevices, (WidgetDevices devices, HardwareAssociationService service) =>
         {
             if (!devices.IsValid())

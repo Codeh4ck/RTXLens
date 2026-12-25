@@ -1,0 +1,58 @@
+using System.Net.Http.Json;
+using RTXLens.Client.Serialization;
+using RTXLens.Contracts.Configuration;
+using RTXLens.Contracts.Fleet;
+using RTXLens.Contracts.Monitoring;
+
+namespace RTXLens.Client.Http;
+
+public sealed partial class MonitoringApiClient
+{
+    public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
+        GetAsync(ServiceRoutes.FleetStatus, ClientJsonContext.Default.FleetStatus, token);
+
+    public async Task ConfigureFleetRolesAsync(FleetManagementOptions options, CancellationToken token)
+    {
+        using var response = await http.PutAsJsonAsync(ServiceRoutes.FleetRoles, options, ClientJsonContext.Default.FleetManagementOptions, token);
+        await EnsureSuccessAsync(response, token);
+    }
+
+    public async Task<EnrollmentInvitation> CreateEnrollmentInvitationAsync(CancellationToken token)
+    {
+        using var response = await http.PostAsync(ServiceRoutes.EnrollmentInvitation, null, token);
+        await EnsureSuccessAsync(response, token);
+
+        return await response.Content.ReadFromJsonAsync(ClientJsonContext.Default.EnrollmentInvitation, token)
+            ?? throw new InvalidDataException("No enrollment invitation returned.");
+    }
+
+    public Task CancelEnrollmentInvitationAsync(CancellationToken token) => DeleteAsync(ServiceRoutes.EnrollmentInvitation, token);
+
+    public async Task<FleetEndpoint[]> DiscoverFleetManagersAsync(CancellationToken token)
+    {
+        using var response = await http.PostAsync(ServiceRoutes.ManagerDiscovery, null, token);
+        await EnsureSuccessAsync(response, token);
+
+        return await response.Content.ReadFromJsonAsync(ClientJsonContext.Default.FleetEndpointArray, token)
+            ?? throw new InvalidDataException("No discovery result returned.");
+    }
+
+    public async Task RequestFleetEnrollmentAsync(EnrollmentRequest enrollment, CancellationToken token)
+    {
+        using var response = await http.PostAsJsonAsync(ServiceRoutes.FleetEnrollment, enrollment, ClientJsonContext.Default.EnrollmentRequest, token);
+        await EnsureSuccessAsync(response, token);
+    }
+
+    public Task ConfirmManagerAsync(Guid linkId, CancellationToken token) => PostAsync($"{ServiceRoutes.FleetEnrollment}/{linkId}/confirm", token);
+    public Task ApproveWorkstationAsync(Guid linkId, CancellationToken token) => PostAsync($"{ServiceRoutes.FleetWorkstations}/{linkId}/approve", token);
+    public Task RevokeWorkstationAsync(Guid linkId, CancellationToken token) => DeleteAsync($"{ServiceRoutes.FleetWorkstations}/{linkId}", token);
+    public Task LeaveFleetAsync(Guid linkId, CancellationToken token) => DeleteAsync($"{ServiceRoutes.FleetEnrollment}/{linkId}", token);
+
+    public async Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token)
+    {
+        using var response = await http.PutAsJsonAsync($"{ServiceRoutes.FleetEnrollment}/{linkId}/permissions",
+            new ManagerAccess(permissions), ClientJsonContext.Default.ManagerAccess, token);
+
+        await EnsureSuccessAsync(response, token);
+    }
+}

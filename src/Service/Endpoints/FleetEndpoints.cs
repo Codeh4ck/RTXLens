@@ -1,0 +1,44 @@
+using RTXLens.Contracts.Configuration;
+using RTXLens.Contracts.Fleet;
+using RTXLens.Contracts.Monitoring;
+using RTXLens.Service.Fleet;
+
+namespace RTXLens.Service.Endpoints;
+
+internal static class FleetEndpoints
+{
+    public static void MapFleetEndpoints(this RouteGroupBuilder desktop)
+    {
+        desktop.MapGet("/" + ServiceRoutes.FleetStatus,
+            async (FleetService service, CancellationToken token) => Results.Json(await service.GetFleetStatusAsync(token), AppJsonContext.Default.FleetStatus));
+
+        desktop.MapPut("/" + ServiceRoutes.FleetRoles,
+            (FleetManagementOptions options, FleetService service, CancellationToken token) => service.ConfigureFleetRolesAsync(options, token));
+
+        desktop.MapPost("/" + ServiceRoutes.EnrollmentInvitation,
+            async (FleetService service, CancellationToken token) => Results.Json(await service.CreateEnrollmentInvitationAsync(token), AppJsonContext.Default.EnrollmentInvitation));
+
+        desktop.MapDelete("/" + ServiceRoutes.EnrollmentInvitation, (FleetService service, CancellationToken token) => service.CancelEnrollmentInvitationAsync(token));
+
+        desktop.MapPost("/" + ServiceRoutes.ManagerDiscovery,
+            async (FleetService service, CancellationToken token) => Results.Json(await service.DiscoverFleetManagersAsync(token), AppJsonContext.Default.FleetEndpointArray));
+
+        desktop.MapPost("/" + ServiceRoutes.FleetEnrollment,
+            (EnrollmentRequest enrollment, FleetService service, CancellationToken token) => service.RequestEnrollmentAsync(enrollment, token));
+
+        desktop.MapPost("/" + ServiceRoutes.FleetEnrollment + "/{linkId:guid}/confirm",
+            (Guid linkId, FleetService service, CancellationToken token) => service.ConfirmManagerAsync(linkId, token));
+
+        desktop.MapDelete("/" + ServiceRoutes.FleetEnrollment + "/{linkId:guid}",
+            (Guid linkId, FleetService service, CancellationToken token) => service.LeaveFleetAsync(linkId, token));
+
+        desktop.MapPut("/" + ServiceRoutes.FleetEnrollment + "/{linkId:guid}/permissions",
+            (Guid linkId, ManagerAccess access, FleetService service, CancellationToken token) => service.SetManagerPermissionsAsync(linkId, access.Permissions, token));
+
+        desktop.MapPost("/" + ServiceRoutes.FleetWorkstations + "/{linkId:guid}/approve",
+            (Guid linkId, FleetService service, CancellationToken token) => service.ApproveWorkstationAsync(linkId, token));
+
+        desktop.MapDelete("/" + ServiceRoutes.FleetWorkstations + "/{linkId:guid}",
+            (Guid linkId, FleetService service, CancellationToken token) => service.RevokeWorkstationAsync(linkId, token));
+    }
+}

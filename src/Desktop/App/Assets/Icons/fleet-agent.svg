@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="210" height="105" viewBox="0 0 210 105" fill="none" stroke="#96ABC6" stroke-width="1.7" stroke-linejoin="round">
+    <path d="M21 98H189" opacity=".4"/>
+    <path d="M77 72v10l-13 4v3h39v-3l-13-4V72" fill="#111927"/>
+    <rect x="26" y="21" width="115" height="54" rx="4" fill="#111927"/>
+    <rect x="30" y="25" width="107" height="44" rx="1.5" fill="#090E16" stroke="#2A394F"/>
+    <path d="M79 72h9" stroke="#BC9BFF"/>
+    <path d="M70 46h6v13h-6zM80 40h6v19h-6zM90 34h6v25h-6z" fill="#BC9BFF" stroke="none"/>
+    <rect x="148" y="13" width="34" height="74" rx="3" fill="#111927"/>
+    <path d="M152 89h6m14 0h6M149 27h32M153 20h6m3 0h3" stroke-linecap="round"/>
+    <circle cx="175" cy="20" r="2" fill="#BC9BFF" stroke="none"/>
+    <g transform="translate(165 42)" stroke="#BC9BFF">
+        <circle r="11.5" fill="#090E16"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(0.0)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(51.4)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(102.9)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(154.3)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(205.7)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(257.1)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(308.6)"/>
+        <circle r="2.5" fill="#BC9BFF" stroke="none"/>
+    </g>
+    <g transform="translate(165 71)" stroke="#BC9BFF">
+        <circle r="11.5" fill="#090E16"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(0.0)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(51.4)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(102.9)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(154.3)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(205.7)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(257.1)"/>
+        <path d="M-1 -2Q-8 -5 -4 -8.5Q1 -10 3 -8Q-1 -7 2 -2Z" fill="#8C79B8" stroke="none" transform="rotate(308.6)"/>
+        <circle r="2.5" fill="#BC9BFF" stroke="none"/>
+    </g>
+</svg>

@@ -25,6 +25,7 @@ namespace RTXLens.App.Views.Configuration;
 internal sealed class ConfigurationPage : UserControl
 {
     private const string MobileAccessTab = "Mobile Access";
+    private const string FleetTab = "Fleet";
     private const string AssociationsTab = "Hardware associations";
 
     private readonly ContentControl _mobileActions = new() { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Right };
@@ -121,7 +122,7 @@ internal sealed class ConfigurationPage : UserControl
             {
                 RealizeSelectedTab();
 
-                actions.IsVisible = !IsMobileAccessSelected && !Equals((_tabs.SelectedItem as TabItem)?.Header, AssociationsTab);
+                actions.IsVisible = !IsMobileAccessSelected && (_tabs.SelectedItem as TabItem)?.Header is not (AssociationsTab or FleetTab);
                 _mobileActions.IsVisible = IsMobileAccessSelected;
 
                 UpdateMessage();
@@ -272,6 +273,9 @@ internal sealed class ConfigurationPage : UserControl
 
             return _hardware;
         }));
+
+        var fleet = _tabs.Items.OfType<TabItem>().FirstOrDefault(tab => Equals(tab.Header, FleetTab));
+        tabs.Add(fleet ?? Tab(FleetTab, () => new FleetView(_shell)));
 
         var mobile = _tabs.Items.OfType<TabItem>().FirstOrDefault(tab => Equals(tab.Header, MobileAccessTab));
         tabs.Add(mobile ?? Tab(MobileAccessTab, () =>

@@ -26,6 +26,14 @@ if (args.Contains("--verify-msi-curve-hardware"))
 }
 
 using var profileServices = TestHardwareCatalog.Services;
+await runner.RunAsync(FleetTests.PairsOverLanAndByAddressAsync);
+await runner.RunAsync(FleetTests.EnrollsAndRevokesWorkstationsAsync);
+await runner.RunAsync(FleetTests.ManagesWorkstationsWhileEnrolledAsync);
+if (args is ["--verify-fleet"])
+{
+    runner.PrintSummary();
+    return runner.FailedCount == 0 ? 0 : 1;
+}
 GenericNvidiaTests.Run(runner);
 runner.Run(ForegroundFrameRateTests.DisplaysTheDominantSwapChainsFrameRate);
 runner.Run(ForegroundFrameRateTests.CapturesTimestampedFramesFromTheWinningSwapChain);
