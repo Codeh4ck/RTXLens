@@ -395,6 +395,123 @@ internal static class AvaloniaDashboardTests
         }
     }
 
+    public static void ShowsFleetDashboard(string? screenshots)
+    {
+        using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(_ =>
+            System.Text.Json.JsonSerializer.Serialize(new FleetStatus(new(true, ManagerEnabled: true), "BATTLESTATION"),
+                ClientJsonContext.Default.FleetStatus))) { BaseAddress = address });
+        var frame = DashboardFixture(shell);
+        shell.Dashboard.Apply(frame, shell.Preferences, frame.Timestamp);
+        shell.Dashboard.Connection = "Service connected";
+        var now = DateTimeOffset.UtcNow;
+        var wire = new FleetSource("wireview-pro2", "WW-02", null);
+        var warning = new FleetWarning("episode", wire, "gpu2", "High pin current", "P1 9.40 A · Limit 9.00 A", now.AddMinutes(-2), false);
+        var sample = new FleetTelemetry([
+            new("gpu1", "ROG Astral RTX 5090", 289, 61, 58, 11200, 32768, 575),
+            new("gpu2", "ROG Astral RTX 5090", 432, 73, 96, 27443, 32768, 575)
+        ], [warning], [
+            new(wire, "gpu2", "WireView 2", [9.4, 5.1, 5.2, 5.1, 5.1, 5.1], 12, 9),
+            new(new("asus-astral","slot2",null), "gpu2", "ROG Astral", [9.3, 5, 5.3, 5, 5.1, 5.1], 12, 9),
+            new(new("msi-psu","psu","2"), "gpu2", "MSI MPG Ai1300TS", [9.44, 5.2, 5.2, 5.2, 5.1, 5.1], null, 9)
+        ]);
+        var render = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "RENDER-01", "192.168.1.42", FleetConnection.Connected,
+            FleetPermissions.Monitor | FleetPermissions.History, now, sample,
+            [390,410,402,419,486,523,501,512,602,620,672,651,690,712,701,721],
+            [new(Guid.NewGuid(), "High pin current", "WireView Pro II", now.AddHours(-2), now.AddMinutes(-115), "Cleared")]);
+        var studio = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "STUDIO-02", "192.168.1.24", FleetConnection.Connected,
+            FleetPermissions.Monitor, now, new([new("gpu1","RTX 5080",200,60),new("gpu2","RTX 5090",260,65)],[],null),
+            [310,301,318,384,420,431,451,410,433,416,420,426,435,460], []);
+        var gaming = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "GAMING-PC", "100.64.0.8", FleetConnection.Connected,
+            FleetPermissions.Monitor, now, new([new("gpu1","RTX 5090",55,34)],[],null),
+            [49,51,50,53,52,48,53,54,50,49,53,55], []);
+        var office = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "OFFICE-PC", "192.168.1.68", FleetConnection.Offline,
+            FleetPermissions.Monitor, now.AddHours(-2), null, [], []);
+        var dashboard = new FleetDashboard("BATTLESTATION", [render, studio, gaming, office],
+            [new(office.LinkId, now.AddHours(-2), "Disconnected"), new(render.LinkId, now.AddHours(-3), "Connected")]);
+        var window = new ShellWindow(shell) { Width = 1340, Height = 920, RequestedThemeVariant = ThemeVariant.Dark };
+        window.Show();
+        try
+        {
+            var tab = window.GetVisualDescendants().OfType<RadioButton>().Single(item => item.Name == "FleetTab");
+            TestAssert.False(tab.IsVisible, "Fleet should be hidden until the manager role is enabled.");
+            window.UpdateFleet(dashboard);
+            var visibleTabs = window.GetVisualDescendants().OfType<RadioButton>().Where(b => b.GroupName == "MainTabs" && b.IsVisible);
+            TestAssert.Equal(tab, visibleTabs.Last());
+            AvaloniaControlsTests.InvokeButton(tab);
+            void Capture(string name)
+            {
+                window.UpdateLayout();
+                Dispatcher.UIThread.RunJobs();
+                AvaloniaControlsTests.Capture(window, screenshots, $"fleet-{name}.png");
+            }
+
+            void Click(string text)
+            {
+                var control = window.GetVisualDescendants().OfType<FleetDashboardPage>().Single()
+                    .GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, text));
+                AvaloniaControlsTests.InvokeButton(control);
+                window.UpdateLayout();
+            }
+
+            Capture("dashboard");
+            TestAssert.True(window.FleetWarningPopup is null, "Monitoring alone must not produce a popup.");
+            var authorized = dashboard with
+            {
+                Workstations = [render with
+                {
+                    Permissions = render.Permissions | FleetPermissions.Notifications,
+                    Telemetry = sample with { Warnings = [warning with { Notify = true }] }
+                }, studio, gaming, office]
+            };
+            window.UpdateFleet(authorized);
+            var popup = window.FleetWarningPopup ?? throw new InvalidOperationException("Missing remote warning popup.");
+            popup.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.True(popup.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text?.Contains("RENDER-01") == true),
+                "The notification must identify the remote workstation.");
+            AvaloniaControlsTests.Capture(popup, screenshots, "fleet-popup.png");
+            popup.Close();
+            window.UpdateFleet(authorized);
+            TestAssert.True(window.FleetWarningPopup is null, "Repeated sample reopened the dismissed episode.");
+            window.UpdateFleet(dashboard);
+            window.UpdateLayout();
+            Click("Inspect GPU");
+            var page = window.GetVisualDescendants().OfType<FleetDashboardPage>().Single();
+            TestAssert.Equal<Guid?>(render.LinkId, page.SelectedLink);
+            Capture("workstation");
+            var first = window.GetVisualDescendants().OfType<PinBar>().First();
+            TestAssert.True(first.Classes.Contains("error"), "The warning must open the matching monitor and show the affected pin.");
+            Click("MSI PSU · Connector 2");
+            TestAssert.Equal($"{9.44:N2} A", window.GetVisualDescendants().OfType<PinBar>().First().Reading);
+            Click("Permissions");
+            Capture("workstation-permissions");
+            TestAssert.Equal(9, page.GetVisualDescendants().OfType<CheckBox>().Count(c => !c.IsEnabled));
+            window.UpdateFleet(dashboard with { Workstations = [render with { Telemetry = null }, studio, gaming, office] });
+            window.UpdateLayout();
+            TestAssert.False(page.GetVisualDescendants().OfType<PinBar>().Any(), "Stale pins remain visible.");
+            window.UpdateFleet(dashboard);
+            window.UpdateLayout();
+            Click("← Fleet");
+            Click("Warnings");
+            Capture("warnings");
+            Click("History");
+            Capture("history");
+            Click("Activity");
+            Capture("activity");
+            Click("Workstations");
+            window.Width = 740;
+            Capture("compact");
+            ClickShellAction(window, "Manage PCs");
+            window.UpdateLayout();
+            TestAssert.True(window.GetVisualDescendants().OfType<FleetView>().Any(), "Manage PCs did not open Fleet configuration.");
+            AvaloniaControlsTests.InvokeButton(tab);
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+
     public static void ShowsFleetEnrollment(string? screenshots)
     {
         const string key = "ED18B328A512902F";
@@ -1095,7 +1212,7 @@ internal static class AvaloniaDashboardTests
         try
         {
             Dispatcher.UIThread.RunJobs();
-            var tabs = window.GetVisualDescendants().OfType<RadioButton>().Where(button => button.GroupName == "MainTabs");
+            var tabs = window.GetVisualDescendants().OfType<RadioButton>().Where(button => button.GroupName == "MainTabs" && button.IsVisible);
             TestAssert.True(tabs.Select(button => button.Content as string).SequenceEqual(
                 ["WireView Pro II", "ROG Astral", "MSI PSU", "GPU Status", "Warnings", "Performance Chart", "Event Log"]),
                 "Main tabs should follow the hardware and tools order.");

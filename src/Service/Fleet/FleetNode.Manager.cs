@@ -72,7 +72,7 @@ internal sealed partial class FleetNode
             var pin = FleetIdentity.Pin(certificate);
             while (!token.IsCancellationRequested)
             {
-                var message = await stream.ReceiveAsync(timeout.Token);
+                var message = await stream.ReceiveAsync(timeout.Token, link != Guid.Empty);
                 if (link != Guid.Empty && (message.LinkId != link || message.Kind != SessionMessageKind.Heartbeat))
                 {
                     return;
@@ -86,16 +86,18 @@ internal sealed partial class FleetNode
                 }
 
                 SessionMessageKind outcome;
+                var details = false;
                 using (_fleetStateLock.EnterScope())
                 {
                     outcome = Authorize(message, pin, address.ToString(), client);
                     if (outcome == SessionMessageKind.Connected)
                     {
                         link = message.LinkId;
+                        details = _reports[link].DetailsUntil > DateTimeOffset.UtcNow;
                     }
                 }
 
-                await stream.SendAsync(new FleetSessionMessage(outcome, _id, _name, message.LinkId), timeout.Token);
+                await stream.SendAsync(new FleetSessionMessage(outcome, _id, _name, message.LinkId) { IncludeDetails = details }, timeout.Token);
                 if (outcome != SessionMessageKind.Connected)
                 {
                     return;
@@ -114,7 +116,16 @@ internal sealed partial class FleetNode
                 if (_sessions.GetValueOrDefault(link) == client)
                 {
                     _sessions.Remove(link);
-                    _lastSeen[link] = DateTimeOffset.UtcNow;
+
+                    if (_reports[link].ReceivedAt != default)
+                    {
+                        _lastSeen[link] = _reports[link].ReceivedAt;
+                    }
+
+                    _reports[link].Latest = null;
+                    _reports[link].Trend.Clear();
+
+                    RecordActivity(link, "Disconnected");
                 }
             }
         }
@@ -162,7 +173,13 @@ internal sealed partial class FleetNode
                 RemoveWorkstation(peer);
                 return SessionMessageKind.Left;
             case SessionMessageKind.Heartbeat:
-                return _sessions.GetValueOrDefault(peer.LinkId) == client ? SessionMessageKind.Connected : SessionMessageKind.Rejected;
+                if (_sessions.GetValueOrDefault(peer.LinkId) != client)
+                {
+                    return SessionMessageKind.Rejected;
+                }
+
+                AcceptReport(peer, message);
+                return SessionMessageKind.Connected;
         }
 
         if (message.Kind != SessionMessageKind.OpenSession)
@@ -187,7 +204,9 @@ internal sealed partial class FleetNode
             prior.Dispose();
         }
 
+        BeginMonitoring(peer, message.Permissions);
         _sessions.Add(peer.LinkId, client);
+
         return SessionMessageKind.Connected;
     }
 }

@@ -8,7 +8,7 @@ using RTXLens.Service.Services;
 namespace RTXLens.Service.Fleet;
 
 internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeConfigurationFile file,
-    HardwareInventoryService inventory, ILogger<FleetService> logger) : BackgroundService
+    HardwareInventoryService inventory, FleetTelemetrySource telemetry, ILogger<FleetService> logger) : BackgroundService
 {
     private readonly SemaphoreSlim _fleetControlSemaphoreSlim = new(1, 1);
     private readonly Channel<bool> _changes = Channel.CreateBounded<bool>(1);
@@ -17,6 +17,9 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     private FleetNode? _node;
     private DateTimeOffset _renew;
     private string? _issue;
+
+    public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token) =>
+        WithControlAsync(() => Task.FromResult(Manager.Dashboard(details)), token);
 
     public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
         WithControlAsync(() => Task.FromResult(_node?.Status() ??
@@ -122,7 +125,7 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
             {
                 var path = Path.Combine(Path.GetDirectoryName(file.Path)!, "fleet.dat");
 
-                _node = new FleetNode(options, path, inventory.MachineId, Environment.MachineName);
+                _node = new FleetNode(options, path, inventory.MachineId, Environment.MachineName, telemetry);
                 _renew = DateTimeOffset.UtcNow.AddDays(60);
             }
             catch (Exception error)

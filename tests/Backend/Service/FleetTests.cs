@@ -3,6 +3,10 @@ using System.Net.Sockets;
 using RTXLens.Client.Http;
 using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Fleet;
+using RTXLens.Contracts.Discovery;
+using RTXLens.Contracts.Enums;
+using RTXLens.Contracts.Sensors;
+using RTXLens.Contracts.Warnings;
 using RTXLens.Service.Fleet;
 using RTXLens.Tests.Infrastructure;
 
@@ -10,6 +14,46 @@ namespace RTXLens.Tests.Service;
 
 internal static class FleetTests
 {
+    private static SensorSnapshot Sample(DateTimeOffset now)
+    {
+        return new(1, 1, now,
+        [
+            new(new("generic-nvidia", "card1", SensorComponent.GpuBoard, SensorMetric.Power), SensorUnit.Watts, 200, now),
+            new(new("asus-astral", "card1", SensorComponent.GpuBoard, SensorMetric.Power), SensorUnit.Watts, 190, now),
+            new(new("generic-nvidia", "card2", SensorComponent.GpuBoard, SensorMetric.Power), SensorUnit.Watts, 250, now),
+            new(new("wireview-pro2", "wire", SensorComponent.GpuPin, SensorMetric.Current, 1), SensorUnit.Amperes, 9.4, now),
+            new(new("wireview-pro2", "wire", SensorComponent.GpuPin, SensorMetric.Current, 2), SensorUnit.Amperes, 7, now.AddMinutes(-1))
+        ], [], [])
+        {
+            Warnings = new("test", 1, true,
+                [new("id", "wireview-pro2", "wire", "pin", "Pin current", "P1", WarningPhase.Active, "11111111111111111111111111111111", now, new(), 1, now)]),
+            AdditionalSensors = [new(new("msi-psu", "psu", SensorComponent.PsuPin, SensorMetric.Current, 1, "2"), SensorUnit.Amperes, 5, now)]
+        };
+    }
+
+    public static void ProjectsAuthorizedFleetTelemetry()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var sample = Sample(now);
+        var machine = Guid.NewGuid();
+        var inventory = new HardwareInventory(machine, "pc", [
+            new("generic-nvidia", "card1", "Astral", "A", []), new("generic-nvidia", "card2", "Astral", "B", []),
+            new("wireview-pro2", "wire", "WireView", "W", []), new("msi-psu", "psu", "MSI", "P", [])], []);
+        var overview = new AssociationOverview(inventory, new(machine, 1, [
+            new(new("wireview-pro2", "W", null), "B", "Manual", now),
+            new(new("msi-psu", "P", "2"), "A", "Manual", now)], [new("B", "Render")]), []);
+        var data = FleetTelemetrySource.Project(sample, overview, FleetPermissions.All, true, now)!;
+        TestAssert.Equal<double?>(450, data.BoardPower);
+        TestAssert.Equal("Render", data.Gpus.Single(g => g.Id == "B").Name);
+        TestAssert.True(data.Warnings is [{ GpuId: "B", Notify: true }], "Warning targeted the wrong GPU.");
+        TestAssert.True(data.Monitors is [{ GpuId: "B", Amps: [9.4, null, ..] }, { GpuId: "A", Source.ConnectorId: "2" }],
+            "Incorrect pin, stale reading or connector mapping.");
+        TestAssert.True(FleetTelemetrySource.Project(sample, overview, FleetPermissions.History, true, now) is null, "History exposed telemetry.");
+        TestAssert.True(FleetTelemetrySource.Project(sample, overview, FleetPermissions.Notifications, true, now)
+            is { Gpus.Length: 0, Monitors: null, Warnings: [{ Notify: true, GpuId: null }] }, "Notification exposed live readings.");
+        TestAssert.True(FleetTelemetrySource.Project(sample, overview, FleetPermissions.All, true, now.AddSeconds(6)) is null, "Stale sample survived.");
+    }
+
     public static async Task PairsOverLanAndByAddressAsync()
     {
         if (!OperatingSystem.IsWindows())
@@ -163,7 +207,7 @@ internal static class FleetTests
         }
 
         await using var main = await MonitoringTestHost.StartWithoutPluginsAsync();
-        await using var remote = await MonitoringTestHost.StartWithoutPluginsAsync();
+        await using var remote = await MonitoringTestHost.StartFleetAgentAsync();
         var manager = new MonitoringApiClient(main.Client);
         var agent = new MonitoringApiClient(remote.Client);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -174,7 +218,7 @@ internal static class FleetTests
         crossOrigin.Headers.Add("Origin", "https://example.com");
         using var forbidden = await main.Client.SendAsync(crossOrigin, token);
         TestAssert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
-        TestAssert.False(new FleetSessionMessage(SessionMessageKind.OpenSession, Guid.NewGuid(), "new", Guid.NewGuid()) { Minimum = 2, Maximum = 3 }.Compatible,
+        TestAssert.False(new FleetSessionMessage(SessionMessageKind.OpenSession, Guid.NewGuid(), "new", Guid.NewGuid()) { Minimum = FleetProtocol.Version + 1, Maximum = FleetProtocol.Version + 2 }.Compatible,
             "Unsupported protocol version was accepted.");
 
         var port = FreePort();
@@ -218,17 +262,40 @@ internal static class FleetTests
         var peer = (await manager.GetFleetStatusAsync(token)).Agents.Single();
         TestAssert.Equal(FleetConnection.Pending, peer.Connection);
         TestAssert.Equal(FleetPermissions.Monitor, peer.Permissions);
+        TestAssert.Equal(0, (await manager.GetFleetDashboardAsync(null, token)).Workstations.Length);
         TestAssert.Equal(result.Fingerprint, peer.Fingerprint);
         TestAssert.Equal(running.Fingerprint, result.Manager?.Fingerprint);
         await manager.ApproveWorkstationAsync(peer.LinkId, token);
         await WaitForAsync(FleetConnection.Connected);
-        var rights = FleetPermissions.History | FleetPermissions.Monitor;
+        await remote.StopSnapshotBroadcastAsync();
+        var frame = Sample(DateTimeOffset.UtcNow);
+        remote.WarningHistory.Observe(frame, 7);
+        remote.FleetTelemetry.Observe(frame);
+        while ((await manager.GetFleetDashboardAsync(peer.LinkId, token)).Workstations.Single().Telemetry?.Monitors is null)
+        {
+            await Task.Delay(80, token);
+        }
+
+        var summary = (await manager.GetFleetDashboardAsync(null, token)).Workstations.Single();
+        TestAssert.Equal<double?>(450, summary.Telemetry?.BoardPower);
+        TestAssert.True(summary.Telemetry is { Monitors: null, Warnings: [{ Notify: false }] }, "Unexpected details or unauthorized notification.");
+        TestAssert.Equal(0, summary.History.Length);
+        var rights = FleetPermissions.History;
         await agent.SetManagerPermissionsAsync(peer.LinkId, rights, token);
         while ((await manager.GetFleetStatusAsync(token)).Agents.Single().Permissions != rights)
         {
             await Task.Delay(100, token);
         }
 
+        FleetWorkstation restricted;
+        do
+        {
+            await Task.Delay(100, token);
+            restricted = (await manager.GetFleetDashboardAsync(peer.LinkId, token)).Workstations.Single();
+        } while (restricted.History.Length == 0);
+
+        TestAssert.Equal("Pin current", restricted.History.Single().Title);
+        TestAssert.True(restricted is { Telemetry: null, PowerTrend.Length: 0 }, "Readings survived a permission change.");
         await manager.ConfigureFleetRolesAsync(new(), token);
         var disabled = await manager.GetFleetStatusAsync(token);
         TestAssert.False(disabled.Listening, "Manager still listening.");
@@ -241,7 +308,31 @@ internal static class FleetTests
             await Task.Delay(100, token);
         }
 
+        while ((await manager.GetFleetDashboardAsync(null, token)).Workstations.Single().History.Length == 0)
+        {
+            await Task.Delay(100, token);
+        }
+
+        await agent.SetManagerPermissionsAsync(peer.LinkId, FleetPermissions.Notifications, token);
+        remote.FleetTelemetry.Observe(Sample(DateTimeOffset.UtcNow));
+        FleetWorkstation alerts;
+        do
+        {
+            await Task.Delay(100, token);
+            alerts = (await manager.GetFleetDashboardAsync(null, token)).Workstations.Single();
+        } while (alerts.Telemetry is null);
+
+        TestAssert.True(alerts is { History.Length: 0, Telemetry: { Warnings: [{ Notify: true }], Gpus.Length: 0 } },
+            "Notifications-only access must remove prior history and suppress GPU readings.");
+        var clear = Sample(DateTimeOffset.UtcNow) with { Warnings = new("test", 1, true, []) };
+        remote.FleetTelemetry.Observe(clear);
+        while ((await manager.GetFleetDashboardAsync(null, token)).Workstations.Single().Telemetry?.Warnings.Length != 0)
+        {
+            await Task.Delay(100, token);
+        }
+
         await manager.RevokeWorkstationAsync(peer.LinkId, token);
+        TestAssert.Equal(0, (await manager.GetFleetDashboardAsync(null, token)).Workstations.Length);
         await WaitForAsync(FleetConnection.Rejected);
         await agent.LeaveFleetAsync(peer.LinkId, token);
         await RejectAsync(join);

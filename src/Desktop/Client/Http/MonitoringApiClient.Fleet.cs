@@ -8,6 +8,10 @@ namespace RTXLens.Client.Http;
 
 public sealed partial class MonitoringApiClient
 {
+    public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token) =>
+        GetAsync(details is { } id ? $"{ServiceRoutes.FleetDashboard}?details={id}" : ServiceRoutes.FleetDashboard,
+            ClientJsonContext.Default.FleetDashboard, token);
+
     public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
         GetAsync(ServiceRoutes.FleetStatus, ClientJsonContext.Default.FleetStatus, token);
 

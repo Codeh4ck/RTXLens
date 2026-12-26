@@ -17,6 +17,7 @@ using RTXLens.Plugins.WireView.Contracts.Input;
 namespace RTXLens.Client.Serialization;
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, PropertyNameCaseInsensitive = true, UseStringEnumConverter = true, WriteIndented = true)]
+[JsonSerializable(typeof(Contracts.Fleet.FleetDashboard))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetStatus))]
 [JsonSerializable(typeof(Contracts.Fleet.EnrollmentRequest))]
 [JsonSerializable(typeof(Contracts.Fleet.EnrollmentInvitation))]

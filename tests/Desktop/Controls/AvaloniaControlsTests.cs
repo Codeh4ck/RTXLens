@@ -31,6 +31,7 @@ internal static class AvaloniaControlsTests
             .SetupWithoutStarting();
 
         var runner = new TestRunner();
+        runner.Run(() => AvaloniaDashboardTests.ShowsFleetDashboard(screenshotDirectory));
         runner.Run(() => AvaloniaDashboardTests.ShowsFleetEnrollment(screenshotDirectory));
         if (fleetOnly) { runner.PrintSummary(); return runner.FailedCount == 0 ? 0 : 1; }
         runner.Run(() => AvaloniaDashboardTests.EditsPerGpuTemperatures(screenshotDirectory));

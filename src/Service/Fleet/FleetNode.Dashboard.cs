@@ -1,0 +1,134 @@
+using RTXLens.Contracts.Fleet;
+
+namespace RTXLens.Service.Fleet;
+
+internal sealed partial class FleetNode
+{
+    private readonly Dictionary<Guid, WorkstationReport> _reports = [];
+    private readonly List<FleetActivity> _activity = [];
+
+    private static readonly TimeSpan ReportLifetime = TimeSpan.FromSeconds(5);
+
+    private sealed class WorkstationReport
+    {
+        public DateTimeOffset ReceivedAt { get; set; }
+        public DateTimeOffset DetailsUntil { get; set; }
+        public FleetTelemetry? Latest { get; set; }
+        public FleetIncident[] History { get; set; } = [];
+        public Queue<double> Trend { get; } = new();
+        public DateTimeOffset LastPoint { get; set; }
+    }
+
+    private void RecordActivity(Guid link, string description)
+    {
+        _activity.Insert(0, new(link, DateTimeOffset.UtcNow, description));
+
+        if (_activity.Count > 200)
+        {
+            _activity.RemoveAt(200);
+        }
+    }
+
+    private void BeginMonitoring(FleetPeer peer, FleetPermissions permissions)
+    {
+        var report = new WorkstationReport();
+        if (permissions.HasFlag(FleetPermissions.History) && _reports.TryGetValue(peer.LinkId, out var previous))
+        {
+            report.History = previous.History;
+        }
+
+        _reports[peer.LinkId] = report;
+        RecordActivity(peer.LinkId, peer.Permissions == permissions ? "Connected" : "Connected · Permissions changed");
+    }
+
+    private void AcceptReport(FleetPeer peer, FleetSessionMessage message)
+    {
+        var permissions = peer.Permissions;
+        var monitor = permissions.HasFlag(FleetPermissions.Monitor);
+        var notifications = permissions.HasFlag(FleetPermissions.Notifications);
+        var report = _reports[peer.LinkId];
+        var now = DateTimeOffset.UtcNow;
+        var sample = message.Telemetry;
+
+        if (message.Permissions != permissions || (message.History is { } history &&
+            (!permissions.HasFlag(FleetPermissions.History) || history.Length > 100 ||
+             history.Any(i => i is not { Title.Length: > 0, Source.Length: > 0, Status.Length: > 0 }))))
+        {
+            throw new InvalidDataException("Invalid fleet history or permissions.");
+        }
+
+        if (sample is not null)
+        {
+            if (sample is not { Gpus.Length: <= 128, Warnings.Length: <= 256 }
+                || sample.Gpus.Any(g => g is not { Id.Length: > 0, Name.Length: > 0 })
+                || sample.Warnings.Any(w => w is not { Source.PluginId.Length: > 0, Source.DeviceId.Length: > 0, EpisodeId.Length: > 0, Title.Length: > 0 } || (w.Notify && !notifications))
+                || sample.Monitors is { Length: > 256 }
+                || sample.Monitors?.Any(m => m is not { Source.PluginId.Length: > 0, Source.DeviceId.Length: > 0, Name.Length: > 0, Amps.Length: 6 }) == true
+                || (!monitor && (!notifications || sample.Gpus.Length != 0 || sample.Monitors is not null || sample.Warnings.Any(w => !w.Notify))))
+            {
+                throw new InvalidDataException("Invalid fleet telemetry.");
+            }
+        }
+
+        if (message.History is { } page)
+        {
+            report.History = page;
+        }
+
+        report.ReceivedAt = now;
+        report.Latest = sample;
+
+        if (sample?.BoardPower is not { } watts || !double.IsFinite(watts))
+        {
+            report.Trend.Clear();
+        }
+        else if (now - report.LastPoint >= TimeSpan.FromMilliseconds(950))
+        {
+            if (now - report.LastPoint > ReportLifetime)
+            {
+                report.Trend.Clear();
+            }
+
+            report.LastPoint = now;
+            report.Trend.Enqueue(watts);
+
+            if (report.Trend.Count > 60)
+            {
+                report.Trend.Dequeue();
+            }
+        }
+    }
+
+    public FleetDashboard Dashboard(Guid? details)
+    {
+        using (_fleetStateLock.EnterScope())
+        {
+            var now = DateTimeOffset.UtcNow;
+            var rows = new List<FleetWorkstation>();
+
+            foreach (var peer in Status().Agents.Where(p => p.Connection != FleetConnection.Pending))
+            {
+                var report = _reports.GetValueOrDefault(peer.LinkId);
+                var connected = peer.Connection == FleetConnection.Connected;
+                var expanded = details == peer.LinkId && peer.Permissions.HasFlag(FleetPermissions.Monitor);
+
+                if (expanded && connected && report is not null)
+                {
+                    report.DetailsUntil = now.AddSeconds(4);
+                }
+
+                var sample = connected && report is not null && now - report.ReceivedAt < ReportLifetime ? report.Latest : null;
+                if (!expanded && sample?.Monitors is not null)
+                {
+                    sample = sample with { Monitors = null };
+                }
+
+                rows.Add(new(peer.LinkId, peer.MachineId, peer.Name, peer.Host, peer.Connection,
+                    peer.Permissions, peer.LastSeen, sample, sample is null || report is null ? [] : [.. report.Trend],
+                    peer.Permissions.HasFlag(FleetPermissions.History) ? report?.History ?? [] : []));
+            }
+
+            return new(_name, [.. rows], [.. _activity]);
+        }
+    }
+}

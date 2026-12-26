@@ -94,6 +94,16 @@
                     </ScrollViewer>
 
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <RadioButton x:Name="FleetTab" IsVisible="False" GroupName="MainTabs"
+                                     Theme="{StaticResource NavigationTabTheme}" Click="OpenFleet">
+                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                <TextBlock Text="Fleet" VerticalAlignment="Center"/>
+                                <Border x:Name="FleetWarningBadge" IsVisible="False" CornerRadius="5"
+                                        Background="{DynamicResource ErrorBrush}" Padding="5,1">
+                                    <TextBlock x:Name="FleetWarningCount" Foreground="{DynamicResource WindowBackgroundBrush}" FontSize="12"/>
+                                </Border>
+                            </StackPanel>
+                        </RadioButton>
                         <Border x:Name="ForegroundFrameRateBadge" IsVisible="{Binding ShowFpsCounter}" VerticalAlignment="Center"
                                 Background="{DynamicResource PanelBrush}" BorderBrush="{DynamicResource PrimaryBrush}"
                                 BorderThickness="1" CornerRadius="6" ToolTip.Tip="{Binding ForegroundFrameRateDescription}">

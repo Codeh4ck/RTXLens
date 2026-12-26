@@ -2,6 +2,7 @@ namespace RTXLens.Contracts.Monitoring;
 
 public static class ServiceRoutes
 {
+    public const string FleetDashboard = "fleet/dashboard";
     public const string FleetStatus = "fleet/status";
     public const string FleetRoles = "fleet/roles";
     public const string EnrollmentInvitation = "fleet/invitation";

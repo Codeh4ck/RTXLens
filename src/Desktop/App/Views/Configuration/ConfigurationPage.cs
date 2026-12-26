@@ -32,14 +32,28 @@ internal sealed class ConfigurationPage : UserControl
     private readonly ShellViewModel _shell;
     private readonly ConfigurationEditorViewModel _editor;
 
-    private bool _openAssociations;
-    private HardwareAssociationsView? _hardware;
-    private (string? Address, string? Connector) _target;
-
     private readonly TabControl _tabs = new()
     {
         ItemsPanel = new FuncTemplate<Panel?>(() => new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 })
     };
+
+    private bool _openAssociations;
+    private bool _openFleet;
+
+    private HardwareAssociationsView? _hardware;
+    private (string? Address, string? Connector) _target;
+
+    internal void ShowFleet()
+    {
+        if (_tabs.Items.OfType<TabItem>().FirstOrDefault(tab => Equals(tab.Header, FleetTab)) is { } fleet)
+        {
+            _tabs.SelectedItem = fleet;
+        }
+        else
+        {
+            _openFleet = true;
+        }
+    }
 
     public ConfigurationPage(ShellViewModel shell)
     {
@@ -288,9 +302,10 @@ internal sealed class ConfigurationPage : UserControl
         tabs.Add(Tab("Maintenance", CreateMaintenance));
 
         _tabs.ItemsSource = tabs;
-        _tabs.SelectedItem = tabs.FirstOrDefault(tab => Equals(tab.Header, _openAssociations ? AssociationsTab : previous)) ?? tabs[0];
+        _tabs.SelectedItem = tabs.FirstOrDefault(tab => Equals(tab.Header, _openFleet ? FleetTab : _openAssociations ? AssociationsTab : previous)) ?? tabs[0];
 
         _openAssociations = false;
+        _openFleet = false;
 
         RealizeSelectedTab();
     }

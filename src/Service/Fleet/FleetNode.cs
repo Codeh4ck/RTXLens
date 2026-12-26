@@ -15,6 +15,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly string _name;
     private readonly Guid _id;
+    private readonly FleetTelemetrySource _telemetry;
     private readonly Task _server;
     private readonly Task _agent;
     private readonly SemaphoreSlim _agentWakeSemaphoreSlim = new(0, 1);
@@ -33,11 +34,12 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
     private volatile string? _issue;
 
-    public FleetNode(FleetManagementOptions options, string path, Guid id, string name)
+    public FleetNode(FleetManagementOptions options, string path, Guid id, string name, FleetTelemetrySource telemetry)
     {
         _options = options;
         _name = name;
         _id = id;
+        _telemetry = telemetry;
         _identity = new FleetIdentity(path, id);
 
         if (options is { Enabled: true, ManagerEnabled: true })
@@ -180,8 +182,12 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
     private void RemoveWorkstation(FleetPeer peer)
     {
-        _identity.Save(State with { Agents = State.Agents.Where(p => p != peer).ToArray() });
+        _identity.Save(State with { Agents = [.. State.Agents.Where(p => p != peer)] });
+
         _lastSeen.Remove(peer.LinkId);
+        _reports.Remove(peer.LinkId);
+
+        _activity.RemoveAll(item => item.LinkId == peer.LinkId);
 
         if (_sessions.Remove(peer.LinkId, out var session))
         {

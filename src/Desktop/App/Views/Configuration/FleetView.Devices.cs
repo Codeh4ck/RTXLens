@@ -44,6 +44,32 @@ internal sealed partial class FleetView
         return button;
     }
 
+    internal static Control PermissionChecklist(FleetPermissions permissions)
+    {
+        Control[] grants =
+        [
+            .. Grants.Select(item =>
+            {
+                var enabled = permissions.HasFlag(item.Permission);
+
+                return new CheckBox
+                {
+                    Content = Title(item.Name, enabled ? "TextBrush" : "MutedTextBrush", 14),
+                    IsChecked = enabled,
+                    IsEnabled = false,
+                    Opacity = enabled ? 1 : 0.7,
+                    Resources =
+                    {
+                        ["CheckBoxCheckBackgroundFillCheckedDisabled"] = Application.Current!.FindResource("HudAccentBrush")!,
+                        ["CheckBoxCheckGlyphForegroundCheckedDisabled"] = Application.Current!.FindResource("HudOnAccentBrush")!
+                    }
+                };
+            })
+        ];
+
+        return AdaptiveCards(w => w >= 750 ? 3 : w >= 475 ? 2 : 1, grants);
+    }
+
     private SectionPanel Workstations(FleetStatus status)
     {
         var list = Stack(_workstationAlert);
@@ -117,31 +143,10 @@ internal sealed partial class FleetView
 
                 if (expanded)
                 {
-                    Control[] grants =
-                    [
-                        .. Grants.Select(item =>
-                        {
-                            var enabled = peer.Permissions.HasFlag(item.Permission);
-
-                            return new CheckBox
-                            {
-                                Content = Title(item.Name, enabled ? "TextBrush" : "MutedTextBrush", 14),
-                                IsChecked = enabled,
-                                IsEnabled = false,
-                                Opacity = enabled ? 1 : 0.7,
-                                Resources =
-                                {
-                                    ["CheckBoxCheckBackgroundFillCheckedDisabled"] = this.FindResource("HudAccentBrush")!,
-                                    ["CheckBoxCheckGlyphForegroundCheckedDisabled"] = this.FindResource("HudOnAccentBrush")!
-                                }
-                            };
-                        })
-                    ];
-
                     contents.Children.Add(Actions(Title($"{peer.Name} permissions", size: 14),
                         Caption("Read-only · Edit on the agent PC"), remove));
 
-                    contents.Children.Add(AdaptiveCards(w => w >= 750 ? 3 : w >= 475 ? 2 : 1, grants));
+                    contents.Children.Add(PermissionChecklist(peer.Permissions));
                 }
             }
 

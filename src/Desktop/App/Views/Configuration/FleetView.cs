@@ -136,7 +136,7 @@ internal sealed partial class FleetView : ProfileRequestView
             Report("Exit simulation to change fleet networking.");
         }
 
-        _timer.IsEnabled = !Shell.IsSimulation && TopLevel.GetTopLevel(this) is not null;
+        _timer.IsEnabled = !Shell.StopToken.IsCancellationRequested && !Shell.IsSimulation && TopLevel.GetTopLevel(this) is not null;
     }
 
     private async Task ConfigureAsync(IMonitoringApi api, FleetManagementOptions options)
@@ -175,6 +175,12 @@ internal sealed partial class FleetView : ProfileRequestView
 
     private async Task RefreshConnectionsAsync()
     {
+        if (Shell.StopToken.IsCancellationRequested || TopLevel.GetTopLevel(this) is null)
+        {
+            _timer.Stop();
+            return;
+        }
+
         if (IsBusy || _refreshing || Shell.IsSimulation)
         {
             return;

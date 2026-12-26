@@ -32,7 +32,8 @@ internal sealed class SnapshotBroadcastService(
     MobileAccessService? mobileAccess = null,
     WarningPowerService? power = null,
     DebugPowerSimulation? simulation = null,
-    HardwareAssociationService? associations = null) : BackgroundService
+    HardwareAssociationService? associations = null,
+    Fleet.FleetTelemetrySource? fleet = null) : BackgroundService
 {
     private readonly DeviceWarningEvaluator _profileWarnings = new(hardware.Find);
     private readonly AsyncSignal _broadcastAsyncSignal = new();
@@ -85,6 +86,11 @@ internal sealed class SnapshotBroadcastService(
 
                 activity.Observe(snapshot, settings.ConnectorProfiles);
                 mobileAccess?.ObserveWarnings(snapshot, simulation?.GetHistory());
+
+                if (current.Configuration.FleetManagement is { Enabled: true, AgentEnabled: true })
+                {
+                    fleet?.Observe(snapshot);
+                }
 
                 if (publishedWarnings != _warnings.Revision && snapshot.Warnings is { } feed)
                 {

@@ -28,6 +28,9 @@ internal enum SessionMessageKind
 internal sealed record FleetSessionMessage(SessionMessageKind Kind, Guid MachineId, string Name, Guid LinkId, FleetPermissions Permissions = FleetPermissions.None, string? Secret = null)
 {
     public Guid PairingWindow { get; init; }
+    public bool IncludeDetails { get; init; }
+    public FleetTelemetry? Telemetry { get; init; }
+    public FleetIncident[]? History { get; init; }
     public string? Nonce { get; init; }
     public int Minimum { get; init; }
     public int Maximum { get; init; }
@@ -37,7 +40,8 @@ internal sealed record FleetSessionMessage(SessionMessageKind Kind, Guid Machine
 
 internal static class FleetProtocol
 {
-    public const int Version = 1;
+    public const int Version = 2;
+    private const int MaxTelemetryBytes = 512 * 1024;
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
     public static bool ValidCertificate(X509Certificate? certificate) =>
@@ -76,6 +80,11 @@ internal static class FleetProtocol
         public async Task SendAsync(FleetSessionMessage message, CancellationToken token)
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(message with { Minimum = Version, Maximum = Version }, AppJsonContext.Default.FleetSessionMessage);
+            if (bytes.Length > (message.Kind == SessionMessageKind.Heartbeat ? MaxTelemetryBytes : 4096))
+            {
+                throw new InvalidDataException("Fleet message exceeds its size limit.");
+            }
+
             var frame = new byte[bytes.Length + 4];
 
             BinaryPrimitives.WriteInt32BigEndian(frame, bytes.Length);
@@ -84,13 +93,13 @@ internal static class FleetProtocol
             await stream.WriteAsync(frame, token);
         }
 
-        public async Task<FleetSessionMessage> ReceiveAsync(CancellationToken token)
+        public async Task<FleetSessionMessage> ReceiveAsync(CancellationToken token, bool enrolled = false)
         {
             var prefix = new byte[4];
             await stream.ReadExactlyAsync(prefix, token);
 
             var count = BinaryPrimitives.ReadInt32BigEndian(prefix);
-            if (count is <= 0 or > 4096)
+            if (count <= 0 || count > (enrolled ? MaxTelemetryBytes : 4096))
             {
                 throw new InvalidDataException("Invalid fleet frame length.");
             }

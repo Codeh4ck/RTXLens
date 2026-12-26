@@ -95,6 +95,7 @@ internal sealed partial class FleetNode
         try
         {
             await using var stream = await FleetProtocol.ConnectAsync(client, _identity, manager.Host, manager.Port, manager.Fingerprint, timeout.Token);
+
             await stream.SendAsync(new FleetSessionMessage(SessionMessageKind.Leave, _id, _name, manager.LinkId), timeout.Token);
             await stream.ReceiveAsync(timeout.Token);
         }
@@ -153,8 +154,9 @@ internal sealed partial class FleetNode
                 {
                     timeout.CancelAfter(FleetProtocol.Timeout);
 
-                    await using var stream =
-                        await FleetProtocol.ConnectAsync(client, _identity, manager.Host, manager.Port, manager.Fingerprint, timeout.Token);
+                    await using var stream = await FleetProtocol.ConnectAsync(client, _identity, manager.Host, manager.Port, manager.Fingerprint, timeout.Token);
+
+                    var nextHistory = DateTimeOffset.MinValue;
                     var message = new FleetSessionMessage(SessionMessageKind.OpenSession, _id, _name, manager.LinkId, manager.Permissions);
 
                     while (true)
@@ -197,9 +199,26 @@ internal sealed partial class FleetNode
                         delay = 1;
                         timeout.CancelAfter(FleetProtocol.Timeout);
 
-                        message = message with { Kind = SessionMessageKind.Heartbeat };
+                        if (message.Kind == SessionMessageKind.Heartbeat)
+                        {
+                            await _telemetry.WaitForUpdateAsync(timeout.Token);
+                        }
 
-                        await Task.Delay(TimeSpan.FromSeconds(5), timeout.Token);
+                        var permissions = manager.Permissions;
+                        var sample = _telemetry.Read(permissions, reply.IncludeDetails, timeout.Token);
+
+                        FleetIncident[]? history = null;
+
+                        if (permissions.HasFlag(FleetPermissions.History) && (DateTimeOffset.UtcNow >= nextHistory ||
+                            !(message.Telemetry?.Warnings ?? []).Select(w => w.EpisodeId)
+                                .SequenceEqual((sample?.Warnings ?? []).Select(w => w.EpisodeId))))
+                        {
+                            history = _telemetry.ReadHistory();
+                            nextHistory = DateTimeOffset.UtcNow.AddSeconds(15);
+                        }
+
+                        timeout.Token.ThrowIfCancellationRequested();
+                        message = message with { Kind = SessionMessageKind.Heartbeat, Telemetry = sample, History = history };
                     }
                 }
                 catch (Exception error) when (ConnectionError(error) || error is UnauthorizedAccessException)

@@ -54,7 +54,7 @@ public sealed partial record PopupWarning(string Title, string Source, string De
         return (source, split >= 0 ? title[(split + 3)..] : title);
     }
 
-    internal static PopupWarning Create(string title, string source, string detail, WarningPhase phase = WarningPhase.Active)
+    public static PopupWarning Create(string title, string source, string detail, WarningPhase phase = WarningPhase.Active)
     {
         var context = "";
         var profile = detail.IndexOf(" (Profile: ", StringComparison.Ordinal);

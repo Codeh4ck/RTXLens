@@ -76,6 +76,9 @@ internal sealed partial class ShellWindow : LensWindow
         model.Dashboard.ReportingPanels.CollectionChanged += OnReportingPanelsChanged;
         model.PropertyChanged += OnShellChanged;
 
+        _fleetTimer.Tick += RefreshFleet;
+        SetFleetAvailability(model.FleetManagerEnabled);
+
         Opened += (_, _) =>
         {
             ClampWindowToScreen();
@@ -221,6 +224,8 @@ internal sealed partial class ShellWindow : LensWindow
     private void OnClosed(object? sender, EventArgs args)
     {
         _closed = true;
+        _fleetTimer.Stop();
+        FleetWarningPopup?.Close();
 
         _model.Dashboard.CurrentWarnings.CollectionChanged -= OnWarningsChanged;
         _model.Dashboard.ReportingPanels.CollectionChanged -= OnReportingPanelsChanged;
@@ -386,9 +391,14 @@ internal sealed partial class ShellWindow : LensWindow
 
     private void OnShellChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
-        if (args.PropertyName == nameof(ShellViewModel.Configuration) && _page == Page.Configuration)
+        switch (args.PropertyName)
         {
-            Navigate(Page.Configuration);
+            case nameof(ShellViewModel.FleetManagerEnabled):
+                SetFleetAvailability(_model.FleetManagerEnabled);
+                break;
+            case nameof(ShellViewModel.Configuration) when _page == Page.Configuration:
+                Navigate(Page.Configuration);
+                break;
         }
     }
 
@@ -412,11 +422,13 @@ internal sealed partial class ShellWindow : LensWindow
         WarningsTab.IsChecked = page == Page.Warnings;
         PerformanceTab.IsChecked = page == Page.Performance;
         EventLogTab.IsChecked = page == Page.EventLog;
+        FleetTab.IsChecked = page == Page.Fleet;
 
         _model.RefreshPresentation(force: true);
 
         PageHost.Content = page switch
         {
+            Page.Fleet => new FleetDashboardPage(_fleetDashboard, ManageFleet),
             Page.Configuration => new ConfigurationPage(_model),
             Page.Warnings => new WarningsPage(_model, ShowWireView),
             Page.Settings => new SettingsPage(_model),
@@ -439,6 +451,7 @@ internal sealed partial class ShellWindow : LensWindow
         Warnings,
         Performance,
         EventLog,
+        Fleet,
         Configuration,
         Settings
     }

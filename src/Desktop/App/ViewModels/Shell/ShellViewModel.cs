@@ -51,6 +51,11 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
     private bool _started;
     private bool _disposed;
 
+    internal bool FleetManagerEnabled => _liveConfiguration?.Configuration.FleetManagement is { Enabled: true, ManagerEnabled: true };
+
+    internal Task<Contracts.Fleet.FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token) =>
+        _liveApi.GetFleetDashboardAsync(details, token);
+
     internal MonitoringApiClient HistoryApi => _liveApi;
 
     internal bool IsMultiGpuSimulation =>
@@ -175,6 +180,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         _liveApi = new MonitoringApiClient(_http);
         _liveCatalog = null;
         _liveConfiguration = null;
+        OnPropertyChanged(nameof(FleetManagerEnabled));
 
         RaiseApiChanged();
 
@@ -255,6 +261,12 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
             Post(session, () =>
             {
                 _liveConfiguration = configuration;
+
+                var wasManager = FleetManagerEnabled;
+                if (wasManager != FleetManagerEnabled)
+                {
+                    OnPropertyChanged(nameof(FleetManagerEnabled));
+                }
 
 #if TELEMETRY_DEBUG
                 _simulation?.ReceiveConfiguration(configuration);

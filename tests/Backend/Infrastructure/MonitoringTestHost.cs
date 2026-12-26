@@ -19,6 +19,7 @@ using RTXLens.Plugins.WireView.Endpoints;
 using RTXLens.Plugins.WireView.Streaming;
 using RTXLens.Service;
 using RTXLens.Service.Configuration;
+using RTXLens.Service.Mobile;
 using RTXLens.Service.Services;
 using RTXLens.Service.Endpoints;
 using RTXLens.Tests.TestDoubles;
@@ -39,6 +40,8 @@ internal sealed class MonitoringTestHost : IAsyncDisposable
 
     public HttpClient Client { get; }
     public NvidiaTelemetryReader GpuReader => _application.Services.GetRequiredService<NvidiaTelemetryReader>();
+    public MobileWarningHistory WarningHistory => _application.Services.GetRequiredService<MobileWarningHistory>();
+    public RTXLens.Service.Fleet.FleetTelemetrySource FleetTelemetry => _application.Services.GetRequiredService<RTXLens.Service.Fleet.FleetTelemetrySource>();
     public SensorStreamHub SensorHub => _application.Services.GetRequiredService<SensorStreamHub>();
 
     public RTXLens.Core.SensorStateStore SensorStore => _application.Services.GetRequiredService<RTXLens.Core.SensorStateStore>();
@@ -73,6 +76,7 @@ internal sealed class MonitoringTestHost : IAsyncDisposable
     public static Task<MonitoringTestHost> StartWithFactoriesAsync(params ISensorPluginFactory[] factories) =>
         StartAsync(false, factories: factories);
 
+    public static Task<MonitoringTestHost> StartFleetAgentAsync() => StartAsync(false, includeHistory: true);
     public static Task<MonitoringTestHost> StartWithoutPluginsAsync() => StartAsync(registerTestPlugins: false);
     public static Task<MonitoringTestHost> StartWithMsiAsync(MsiTestState state) => StartAsync(false, msi: state);
     public static Task<MonitoringTestHost> StartWithMsiHardwareAsync() => StartAsync(false, useMsiHardware: true);
@@ -184,7 +188,7 @@ internal sealed class MonitoringTestHost : IAsyncDisposable
     private static async Task<MonitoringTestHost> StartAsync(bool registerTestPlugins, WireViewTestState? device = null,
         int initialPollMs = 1000, AsusTestState? asus = null, ServiceConfiguration? existingConfiguration = null,
         Dictionary<string, string?>? bootstrapOverrides = null, bool useInstalledFactories = false, MsiTestState? msi = null,
-        bool useMsiHardware = false, string? bootstrapFile = null, ISensorPluginFactory[]? factories = null, INvidiaHardwareSource? profileGpu = null)
+        bool useMsiHardware = false, string? bootstrapFile = null, ISensorPluginFactory[]? factories = null, INvidiaHardwareSource? profileGpu = null, bool includeHistory = false)
     {
         var builder = WebApplication.CreateSlimBuilder();
         // Test hosts use only explicit settings and requested fixtures, never inherited
@@ -236,6 +240,13 @@ internal sealed class MonitoringTestHost : IAsyncDisposable
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
 
         builder.Services.AddMonitoringCore(builder.Configuration, debugInstance: true);
+        if (includeHistory)
+        {
+            builder.Services.AddSingleton(provider => new MobileWarningHistory(
+                Path.Combine(Path.GetDirectoryName(configurationPath)!, "history"), provider.GetRequiredService<ILogger<MobileWarningHistory>>()));
+            builder.Services.AddSingleton(provider => new MobileHistoryEndpoints(provider.GetRequiredService<MobileWarningHistory>(),
+                provider.GetRequiredService<SafeguardJournalService>(), TimeProvider.System, () => 7));
+        }
         builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy.AllowAnyOrigin()));
         builder.Services.AddSingleton<IServiceRestart, TestServiceRestart>();
 

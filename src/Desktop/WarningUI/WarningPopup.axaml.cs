@@ -46,10 +46,14 @@ public sealed partial class WarningPopup : Window
 
     public void Update(string heading, string detail, string source = "")
     {
-        _states = null;
+        UpdateCards([PopupWarning.Create(heading, source, detail)]);
+    }
 
+    public void UpdateCards(PopupWarning[] cards)
+    {
+        _states = null;
         DeviceLinks.Update([]);
-        ShowCards([PopupWarning.Create(heading, source, detail)]);
+        ShowCards(cards);
     }
 
     public void Update(WarningState[] states, bool simulation = false)
