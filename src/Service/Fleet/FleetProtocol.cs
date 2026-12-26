@@ -40,7 +40,7 @@ internal sealed record FleetSessionMessage(SessionMessageKind Kind, Guid Machine
 
 internal static class FleetProtocol
 {
-    public const int Version = 2;
+    public const int Version = 1;
     private const int MaxTelemetryBytes = 512 * 1024;
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(15);
 
