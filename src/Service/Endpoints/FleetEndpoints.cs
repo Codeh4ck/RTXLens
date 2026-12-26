@@ -9,6 +9,10 @@ internal static class FleetEndpoints
 {
     public static void MapFleetEndpoints(this RouteGroupBuilder desktop)
     {
+        desktop.MapPost("/" + ServiceRoutes.FleetWorkstations + "/{linkId:guid}/actions",
+            async (Guid linkId, WorkstationCommand command, FleetService service, CancellationToken token) =>
+                Results.Json(await service.SendWorkstationCommandAsync(linkId, command, token), AppJsonContext.Default.WorkstationResult));
+
         desktop.MapGet("/" + ServiceRoutes.FleetDashboard,
             async (Guid? details, FleetService service, CancellationToken token) =>
                 Results.Json(await service.GetFleetDashboardAsync(details, token), AppJsonContext.Default.FleetDashboard));
@@ -37,7 +41,7 @@ internal static class FleetEndpoints
             (Guid linkId, FleetService service, CancellationToken token) => service.LeaveFleetAsync(linkId, token));
 
         desktop.MapPut("/" + ServiceRoutes.FleetEnrollment + "/{linkId:guid}/permissions",
-            (Guid linkId, ManagerAccess access, FleetService service, CancellationToken token) => service.SetManagerPermissionsAsync(linkId, access.Permissions, token));
+            (Guid linkId, ManagerAccess access, FleetService service, CancellationToken token) => service.SetManagerPermissionsAsync(linkId, access.Permissions, token, access.ApprovedBindings));
 
         desktop.MapPost("/" + ServiceRoutes.FleetWorkstations + "/{linkId:guid}/approve",
             (Guid linkId, FleetService service, CancellationToken token) => service.ApproveWorkstationAsync(linkId, token));

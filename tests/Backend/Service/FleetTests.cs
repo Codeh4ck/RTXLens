@@ -8,6 +8,8 @@ using RTXLens.Contracts.Enums;
 using RTXLens.Contracts.Sensors;
 using RTXLens.Contracts.Warnings;
 using RTXLens.Service.Fleet;
+using RTXLens.Service.Services;
+using RTXLens.Tests.TestDoubles;
 using RTXLens.Tests.Infrastructure;
 
 namespace RTXLens.Tests.Service;
@@ -192,6 +194,93 @@ internal static class FleetTests
         }
     }
 
+    private sealed class ShutdownRecorder : IWarningShutdown
+    {
+        public int Count { get; private set; }
+
+        public ShutdownOutcome Request()
+        {
+            Count++;
+            return ShutdownOutcome.Accepted;
+        }
+    }
+
+    public static async Task EnforcesAgentActionsAsync()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        var device = new WireViewTestState { ReportHardware = true, LastLogMask = 1 };
+        device.Sample = device.Sample with { FaultLog = 0, FaultStatus = 0 };
+        var shutdown = new ShutdownRecorder();
+        await using var main = await MonitoringTestHost.StartWithoutPluginsAsync();
+        await using var remote = await MonitoringTestHost.StartActionsAgentAsync(device, shutdown);
+        var manager = new MonitoringApiClient(main.Client);
+        var agent = new MonitoringApiClient(remote.Client);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var token = timeout.Token;
+        await manager.ConfigureFleetRolesAsync(new(true, ManagerEnabled: true, Port: FreePort())
+            { AddressMode = ManagerAddressMode.Custom, AdvertisedHost = "127.0.0.1" }, token);
+        await agent.ConfigureFleetRolesAsync(new(true, AgentEnabled: true), token);
+        var invitation = await manager.CreateEnrollmentInvitationAsync(token);
+        await agent.RequestFleetEnrollmentAsync(new(null, 0, invitation.Code), token);
+        var link = (await manager.GetFleetStatusAsync(token)).Agents.Single().LinkId;
+        await manager.ApproveWorkstationAsync(link, token);
+        while ((await agent.GetFleetStatusAsync(token)).Manager?.Connection != FleetConnection.Connected)
+        {
+            await Task.Delay(100, token);
+        }
+
+        var peer = (await agent.GetFleetStatusAsync(token)).Manager!;
+        var stop = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.Shutdown);
+        TestAssert.Equal(CommandOutcome.Rejected, (await remote.AgentActions.ExecuteAsync(peer, stop, token)).Outcome);
+        TestAssert.Equal(0, shutdown.Count);
+        var permissions = FleetPermissions.EditProfiles | FleetPermissions.ClearFaults | FleetPermissions.Shutdown | FleetPermissions.ApprovedActions;
+        await agent.SetManagerPermissionsAsync(link, permissions, token);
+        while ((await manager.GetFleetStatusAsync(token)).Agents.Single().Permissions != permissions)
+        {
+            await Task.Delay(100, token);
+        }
+
+        WorkstationResult options;
+        do
+        {
+            await Task.Delay(150, token);
+            options = await Send(new(Guid.NewGuid(), WorkstationAction.ReadOptions));
+        } while (options.Options is not { Sources.Length: > 0 });
+        TestAssert.Equal("test-meter", options.Options.WireViews.Single().HardwareId);
+        var profile = new RemoteWarningProfile(Guid.NewGuid().ToString("N"), "Fleet profile", "wireview-pro2", null, null, true, options.Options.Defaults);
+        var save = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.SaveProfile) { Profile = profile };
+        TestAssert.Equal(CommandOutcome.Completed, (await Send(save)).Outcome);
+        var edit = save with { Id = Guid.NewGuid(), Original = profile, Profile = profile with { Enabled = false } };
+        TestAssert.Equal(CommandOutcome.Completed, (await Send(edit)).Outcome);
+        TestAssert.Equal(CommandOutcome.Rejected, (await Send(edit with { Id = Guid.NewGuid() })).Outcome);
+        TestAssert.False((await agent.GetDeviceWarningProfilesAsync(token)).Profiles.Single(p => p.Id == profile.Id).Enabled, "Agent edit lost.");
+
+        var clear = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.ClearFaults) { Target = "unknown" };
+        TestAssert.Equal(CommandOutcome.Rejected, (await Send(clear)).Outcome);
+        TestAssert.Equal((ushort)1, device.LastLogMask);
+        TestAssert.Equal(CommandOutcome.Completed, (await Send(clear with { Id = Guid.NewGuid(), Target = "test-meter" })).Outcome);
+        TestAssert.Equal((ushort)0, device.LastLogMask);
+        TestAssert.Equal(CommandOutcome.Rejected, (await Send(new(Guid.NewGuid(), WorkstationAction.RunSafeguard)
+            { Target = Guid.NewGuid().ToString("N") })).Outcome);
+        TestAssert.Equal(CommandOutcome.Requested, (await Send(stop)).Outcome);
+        TestAssert.Equal(CommandOutcome.Rejected, (await remote.AgentActions.ExecuteAsync((await agent.GetFleetStatusAsync(token)).Manager!, stop, token)).Outcome);
+        TestAssert.Equal(1, shutdown.Count);
+        await agent.ConfigureFleetRolesAsync(new(), token);
+        while ((await manager.GetFleetStatusAsync(token)).Agents.Single().Connection == FleetConnection.Connected)
+        {
+            await Task.Delay(100, token);
+        }
+        TestAssert.Equal(CommandOutcome.Rejected, (await Send(stop with { Id = Guid.NewGuid() })).Outcome);
+        TestAssert.Equal(1, shutdown.Count);
+        return;
+
+        Task<WorkstationResult> Send(WorkstationCommand command) => manager.SendWorkstationCommandAsync(link, command, token);
+    }
+
     private static int FreePort()
     {
         using var probe = new TcpListener(IPAddress.Loopback, 0);
@@ -280,7 +369,14 @@ internal static class FleetTests
         TestAssert.Equal<double?>(450, summary.Telemetry?.BoardPower);
         TestAssert.True(summary.Telemetry is { Monitors: null, Warnings: [{ Notify: false }] }, "Unexpected details or unauthorized notification.");
         TestAssert.Equal(0, summary.History.Length);
-        var rights = FleetPermissions.History;
+        var read = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.ReadOptions);
+        var options = await manager.SendWorkstationCommandAsync(peer.LinkId, read, token);
+        TestAssert.True(options.Options is { Gpus.Length: 0, Profiles.Length: 0, Sources.Length: 0, Actions.Length: 0, WireViews.Length: 0 },
+            "Monitor access exposed management options.");
+        TestAssert.Equal(CommandOutcome.Rejected, (await manager.SendWorkstationCommandAsync(peer.LinkId, read, token)).Outcome);
+        var limit = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.LimitPower);
+        TestAssert.Equal(CommandOutcome.Rejected, (await manager.SendWorkstationCommandAsync(peer.LinkId, limit, token)).Outcome);
+        var rights = FleetPermissions.History | FleetPermissions.EditProfiles;
         await agent.SetManagerPermissionsAsync(peer.LinkId, rights, token);
         while ((await manager.GetFleetStatusAsync(token)).Agents.Single().Permissions != rights)
         {
@@ -294,6 +390,15 @@ internal static class FleetTests
             restricted = (await manager.GetFleetDashboardAsync(peer.LinkId, token)).Workstations.Single();
         } while (restricted.History.Length == 0);
 
+        var editable = await manager.SendWorkstationCommandAsync(peer.LinkId, read with { Id = Guid.NewGuid() }, token);
+        TestAssert.True(editable.Options?.Defaults is not null, "Agent did not return profile options.");
+        var invalid = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.SaveProfile)
+        {
+            Profile = new(Guid.NewGuid().ToString("N"), "Test", "invalid", null, null, true, null)
+        };
+        TestAssert.Equal(CommandOutcome.Rejected, (await manager.SendWorkstationCommandAsync(peer.LinkId, invalid, token)).Outcome);
+        TestAssert.True((await manager.GetFleetDashboardAsync(null, token)).Activity.Any(a => a.Description.Contains("Save warning profile")),
+            "Missing workstation action audit.");
         TestAssert.Equal("Pin current", restricted.History.Single().Title);
         TestAssert.True(restricted is { Telemetry: null, PowerTrend.Length: 0 }, "Readings survived a permission change.");
         await manager.ConfigureFleetRolesAsync(new(), token);

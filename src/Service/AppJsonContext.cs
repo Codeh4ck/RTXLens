@@ -13,6 +13,8 @@ namespace RTXLens.Service;
 [JsonSerializable(typeof(Contracts.Fleet.ManagerAccess))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetEndpoint[]))]
 [JsonSerializable(typeof(Contracts.Configuration.FleetManagementOptions))]
+[JsonSerializable(typeof(Contracts.Fleet.WorkstationCommand))]
+[JsonSerializable(typeof(Contracts.Fleet.WorkstationResult))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetDashboard))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetStatus))]
 [JsonSerializable(typeof(Fleet.FleetState))]

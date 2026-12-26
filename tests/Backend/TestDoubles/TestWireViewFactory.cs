@@ -16,6 +16,9 @@ internal sealed class TestWireViewFactory(WireViewTestState state, WireViewStrea
     public string Id => WireViewPlugin.PluginId;
     public string Name => "Test WireView";
 
+    public HardwareDevice[] DiscoverHardware(CancellationToken token) => state.ReportHardware
+        ? [new(Id, "com3", Name, "test-meter", [PluginCapability.DeviceConfigurationRead])] : [];
+
     public ISensorPlugin Create(PluginSettings settings)
     {
         if (state.FailCreation)

@@ -284,7 +284,12 @@ public sealed class WireViewProReader : IWireViewDeviceReader
         return buffer[..length];
     }
 
-    public bool ClearFaults(ushort faultStatusMask = 0xFFFF, ushort faultLogMask = 0xFFFF)
+    public bool ClearIdentifiedFaults(string hardwareId) => ClearFaults(0, 0, hardwareId);
+
+    public bool ClearFaults(ushort faultStatusMask = 0xFFFF, ushort faultLogMask = 0xFFFF) =>
+        ClearFaults(faultStatusMask, faultLogMask, null);
+
+    private bool ClearFaults(ushort faultStatusMask, ushort faultLogMask, string? expectedHardwareId)
     {
         if (_port is null)
         {
@@ -306,6 +311,11 @@ public sealed class WireViewProReader : IWireViewDeviceReader
             }
 
             if (!Handshake(_port))
+            {
+                return false;
+            }
+
+            if (expectedHardwareId is not null && (!UsesProProtocol || ReadUid(_port) is not { } uid || HardwareId(uid) != expectedHardwareId))
             {
                 return false;
             }

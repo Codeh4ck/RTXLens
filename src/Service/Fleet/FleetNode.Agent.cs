@@ -161,8 +161,9 @@ internal sealed partial class FleetNode
 
                     while (true)
                     {
+                        var sent = System.Diagnostics.Stopwatch.GetTimestamp();
                         await stream.SendAsync(message, timeout.Token);
-                        var reply = await stream.ReceiveAsync(timeout.Token);
+                        var reply = await stream.ReceiveAsync(timeout.Token, enrolled: message.Kind == SessionMessageKind.Heartbeat);
 
                         if (!reply.Compatible || reply.Kind == SessionMessageKind.Incompatible)
                         {
@@ -199,7 +200,22 @@ internal sealed partial class FleetNode
                         delay = 1;
                         timeout.CancelAfter(FleetProtocol.Timeout);
 
-                        if (message.Kind == SessionMessageKind.Heartbeat)
+                        WorkstationResult? resultMessage = null;
+
+                        if (reply.Command is { } command)
+                        {
+                            if (message.Kind != SessionMessageKind.Heartbeat || reply.Challenge != message.Challenge
+                                                                             || System.Diagnostics.Stopwatch.GetElapsedTime(sent) >= ReportLifetime)
+                            {
+                                throw new InvalidDataException("Stale workstation request.");
+                            }
+
+                            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+                            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+
+                            resultMessage = await _actions.ExecuteAsync(manager, command, deadline.Token);
+                        }
+                        else if (message.Kind == SessionMessageKind.Heartbeat)
                         {
                             await _telemetry.WaitForUpdateAsync(timeout.Token);
                         }
@@ -218,7 +234,7 @@ internal sealed partial class FleetNode
                         }
 
                         timeout.Token.ThrowIfCancellationRequested();
-                        message = message with { Kind = SessionMessageKind.Heartbeat, Telemetry = sample, History = history };
+                        message = message with { Kind = SessionMessageKind.Heartbeat, Telemetry = sample, History = history, Challenge = Guid.NewGuid(), Result = resultMessage };
                     }
                 }
                 catch (Exception error) when (ConnectionError(error) || error is UnauthorizedAccessException)

@@ -3,6 +3,7 @@ using System.Text.Json;
 using JetBrains.Annotations;
 using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Enums;
+using RTXLens.Contracts.Fleet;
 using RTXLens.Contracts.Sensors;
 using RTXLens.Core.Diagnostics;
 
@@ -108,6 +109,40 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
             Write([.. profiles]);
 
             logger.LogActivity(LogLevel.Information, "protection.profile-saved", "Configuration", "Device warning profile saved.", profile.Name);
+        }
+    }
+
+    public static RemoteWarningProfile ForManager(DeviceWarningProfile profile) =>
+        new(profile.Id, profile.Name, profile.PluginId, profile.DeviceId, profile.ConnectorId, profile.Enabled, profile.Limits,
+            profile.PowerReduction is not null || profile.ShutdownAfterSeconds is not null);
+
+    public void SaveFromManager(RemoteWarningProfile draft, RemoteWarningProfile? original)
+    {
+        using (_warningProfilesLock.EnterScope())
+        {
+            var current = Load().SingleOrDefault(item => item.Id == draft.Id);
+
+            if (draft.LocalOnly || original?.LocalOnly == true ||
+                (current is null ? original is not null || !Guid.TryParseExact(draft.Id, "N", out _) : ForManager(current) != original))
+            {
+                throw new ArgumentException("Profile changed or controls a local power or shutdown reaction. Refresh first.");
+            }
+
+            if (!_targets.Any(item => item.PluginId == draft.PluginId && (draft.DeviceId is null || item.DeviceId == draft.DeviceId))
+                || string.IsNullOrWhiteSpace(draft.Name) || draft.Name.Any(char.IsControl))
+            {
+                throw new ArgumentException("Enter a profile name and select a reporting source.");
+            }
+
+            Save((current ?? new DeviceWarningProfile { Id = draft.Id }) with
+            {
+                Name = draft.Name,
+                Enabled = draft.Enabled,
+                PluginId = draft.PluginId,
+                DeviceId = draft.DeviceId,
+                ConnectorId = draft.ConnectorId,
+                Limits = draft.Limits
+            });
         }
     }
 

@@ -16,6 +16,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
     private readonly string _name;
     private readonly Guid _id;
     private readonly FleetTelemetrySource _telemetry;
+    private readonly WorkstationActions _actions;
     private readonly Task _server;
     private readonly Task _agent;
     private readonly SemaphoreSlim _agentWakeSemaphoreSlim = new(0, 1);
@@ -34,12 +35,13 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
     private volatile string? _issue;
 
-    public FleetNode(FleetManagementOptions options, string path, Guid id, string name, FleetTelemetrySource telemetry)
+    public FleetNode(FleetManagementOptions options, string path, Guid id, string name, FleetTelemetrySource telemetry, WorkstationActions actions)
     {
         _options = options;
         _name = name;
         _id = id;
         _telemetry = telemetry;
+        _actions = actions;
         _identity = new FleetIdentity(path, id);
 
         if (options is { Enabled: true, ManagerEnabled: true })
@@ -182,6 +184,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
     private void RemoveWorkstation(FleetPeer peer)
     {
+        EndExchange(peer.LinkId);
         _identity.Save(State with { Agents = [.. State.Agents.Where(p => p != peer)] });
 
         _lastSeen.Remove(peer.LinkId);
@@ -230,7 +233,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
         ? manager
         : throw new ArgumentException("The enrolled manager changed. Refresh first.");
 
-    public void SetManagerPermissions(Guid linkId, FleetPermissions permissions)
+    public void SetManagerPermissions(Guid linkId, FleetPermissions permissions, Guid[]? approvedBindings)
     {
         if ((permissions & ~FleetPermissions.All) != 0)
         {
@@ -245,7 +248,13 @@ internal sealed partial class FleetNode : IAsyncDisposable
                 throw new ArgumentException("Finish pairing before changing permissions.");
             }
 
-            _identity.Save(State with { Manager = manager with { Permissions = permissions } });
+            var selected = permissions.HasFlag(FleetPermissions.ApprovedActions) ? approvedBindings ?? [] : [];
+            if (selected.Length > 32 || (selected.Length > 0 && selected.Except(_actions.Safeguards().Select(item => item.Id)).Any()))
+            {
+                throw new ArgumentException("Refresh the saved Safeguard+ actions before granting access.");
+            }
+
+            _identity.Save(State with { Manager = manager with { Permissions = permissions, ApprovedBindings = selected } });
             _outbound?.Cancel();
         }
 

@@ -28,6 +28,17 @@ internal sealed partial class FleetDashboardPage
 
     private void Workstation(FleetWorkstation pc)
     {
+        var actions = Choice("Remote actions", true, () =>
+        {
+            if (TopLevel.GetTopLevel(this) is Window owner)
+            {
+                var dialog = new RemoteActionsWindow(Current(pc.LinkId), _gpu, _source, _send);
+                _ = dialog.ShowDialog(owner);
+            }
+        });
+
+        actions.IsEnabled = pc.Connection == FleetConnection.Connected;
+
         _body.Children.Add(Pair(Pair(Choice("← Fleet", false, () =>
             {
                 SelectedLink = null;
@@ -35,12 +46,11 @@ internal sealed partial class FleetDashboardPage
 
                 Render();
             }), Stack(Label(pc.Name, 22), Caption($"Remote   ·   {pc.Host}   ·   {pc.Connection}")), "Auto,*"),
-            Choice("Permissions", _permissions, () =>
+            Pair(Choice("Permissions", _permissions, () =>
             {
                 _permissions = !_permissions;
-
                 Render();
-            })));
+            }), actions, "Auto,Auto")));
 
         if (_permissions)
         {

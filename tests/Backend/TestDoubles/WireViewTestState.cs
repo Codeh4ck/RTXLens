@@ -6,6 +6,7 @@ namespace RTXLens.Tests.TestDoubles;
 internal sealed class WireViewTestState
 {
     public bool Connected { get; set; } = true;
+    public bool ReportHardware { get; init; }
     public bool ConfigReadFails { get; set; }
     public bool FaultWriteFails { get; set; }
     public bool FailCreation { get; set; }

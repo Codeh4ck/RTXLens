@@ -214,7 +214,8 @@ internal sealed partial class FleetView : ProfileRequestView
                 LoadNetwork(next.Options, next.Name);
             }
 
-            if (!previous.Agents.SequenceEqual(next.Agents) || previous.Manager != next.Manager
+            if (!previous.Agents.SequenceEqual(next.Agents) || !SameManager(previous.Manager, next.Manager)
+                || !previous.Safeguards.SequenceEqual(next.Safeguards)
                 || previous.Options != next.Options || previous.InvitationExpires != next.InvitationExpires
                 || previous.Listening != next.Listening || previous.Issue != next.Issue)
             {
@@ -236,6 +237,11 @@ internal sealed partial class FleetView : ProfileRequestView
             _refreshing = false;
         }
     }
+
+    private static bool SameManager(FleetPeer? left, FleetPeer? right) =>
+        left is null || right is null
+            ? left == right
+            : left.ApprovedBindings.SequenceEqual(right.ApprovedBindings) && left == right with { ApprovedBindings = left.ApprovedBindings };
 
     private static void Release(Control control)
     {

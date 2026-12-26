@@ -8,7 +8,7 @@ using RTXLens.Service.Services;
 namespace RTXLens.Service.Fleet;
 
 internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeConfigurationFile file,
-    HardwareInventoryService inventory, FleetTelemetrySource telemetry, ILogger<FleetService> logger) : BackgroundService
+    HardwareInventoryService inventory, FleetTelemetrySource telemetry, WorkstationActions actions, ILogger<FleetService> logger) : BackgroundService
 {
     private readonly SemaphoreSlim _fleetControlSemaphoreSlim = new(1, 1);
     private readonly Channel<bool> _changes = Channel.CreateBounded<bool>(1);
@@ -18,12 +18,18 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     private DateTimeOffset _renew;
     private string? _issue;
 
+    public Task<WorkstationResult> SendWorkstationCommandAsync(Guid linkId, WorkstationCommand command, CancellationToken token) =>
+        WithControlAsync(() => Task.FromResult(Manager.SendCommandAsync(linkId, command, token)), token).Unwrap();
+
     public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token) =>
         WithControlAsync(() => Task.FromResult(Manager.Dashboard(details)), token);
 
     public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
-        WithControlAsync(() => Task.FromResult(_node?.Status() ??
-            new FleetStatus(configuration.Current.Configuration.FleetManagement, Environment.MachineName) { Issue = _issue }), token);
+        WithControlAsync(() =>
+        {
+            var status = _node?.Status() ?? new FleetStatus(configuration.Current.Configuration.FleetManagement, Environment.MachineName) { Issue = _issue };
+            return Task.FromResult(status.Manager is null ? status : status with { Safeguards = actions.Safeguards() });
+        }, token);
 
     public Task ConfigureFleetRolesAsync(FleetManagementOptions options, CancellationToken token) =>
         WithControlAsync(async () =>
@@ -69,8 +75,8 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     public Task LeaveFleetAsync(Guid linkId, CancellationToken token) =>
         WithControlAsync(() => Agent.LeaveFleetAsync(linkId, token), token);
 
-    public Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token) =>
-        WithControlAsync(() => { Agent.SetManagerPermissions(linkId, permissions); return Task.CompletedTask; }, token);
+    public Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token, Guid[]? approvedBindings = null) =>
+        WithControlAsync(() => { Agent.SetManagerPermissions(linkId, permissions, approvedBindings); return Task.CompletedTask; }, token);
 
     private Task WithControlAsync(Func<Task> operation, CancellationToken token) =>
         WithControlAsync(async () =>
@@ -125,7 +131,7 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
             {
                 var path = Path.Combine(Path.GetDirectoryName(file.Path)!, "fleet.dat");
 
-                _node = new FleetNode(options, path, inventory.MachineId, Environment.MachineName, telemetry);
+                _node = new FleetNode(options, path, inventory.MachineId, Environment.MachineName, telemetry, actions);
                 _renew = DateTimeOffset.UtcNow.AddDays(60);
             }
             catch (Exception error)

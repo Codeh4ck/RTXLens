@@ -28,6 +28,9 @@ internal enum SessionMessageKind
 internal sealed record FleetSessionMessage(SessionMessageKind Kind, Guid MachineId, string Name, Guid LinkId, FleetPermissions Permissions = FleetPermissions.None, string? Secret = null)
 {
     public Guid PairingWindow { get; init; }
+    public Guid Challenge { get; init; }
+    public WorkstationCommand? Command { get; init; }
+    public WorkstationResult? Result { get; init; }
     public bool IncludeDetails { get; init; }
     public FleetTelemetry? Telemetry { get; init; }
     public FleetIncident[]? History { get; init; }
@@ -80,7 +83,7 @@ internal static class FleetProtocol
         public async Task SendAsync(FleetSessionMessage message, CancellationToken token)
         {
             var bytes = JsonSerializer.SerializeToUtf8Bytes(message with { Minimum = Version, Maximum = Version }, AppJsonContext.Default.FleetSessionMessage);
-            if (bytes.Length > (message.Kind == SessionMessageKind.Heartbeat ? MaxTelemetryBytes : 4096))
+            if (bytes.Length > (message.Kind is SessionMessageKind.Heartbeat or SessionMessageKind.Connected ? MaxTelemetryBytes : 4096))
             {
                 throw new InvalidDataException("Fleet message exceeds its size limit.");
             }

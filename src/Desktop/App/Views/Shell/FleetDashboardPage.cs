@@ -16,6 +16,7 @@ internal sealed partial class FleetDashboardPage : UserControl
     private enum SectionTab { Workstations, Warnings, History, Activity }
 
     private readonly Action _manage;
+    private readonly Func<Guid, WorkstationCommand, CancellationToken, Task<WorkstationResult>> _send;
     private readonly StackPanel _body = new() { Spacing = 14, Margin = new Thickness(0, 0, 8, 8) };
     private readonly ScrollViewer _scroll;
     private readonly List<Action> _refresh = [];
@@ -28,9 +29,11 @@ internal sealed partial class FleetDashboardPage : UserControl
 
     public Guid? SelectedLink { get; private set; }
 
-    public FleetDashboardPage(FleetDashboard? dashboard, Action manage)
+    public FleetDashboardPage(FleetDashboard? dashboard, Action manage, Func<Guid, WorkstationCommand, CancellationToken, Task<WorkstationResult>> send)
     {
         _manage = manage;
+        _send = send;
+
         Content = _scroll = Scroll(_body);
 
         if (dashboard is null)

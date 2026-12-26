@@ -1,5 +1,8 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using RTXLens.Contracts.Configuration;
+using RTXLens.Contracts.Fleet;
+using RTXLens.Hardware.Nvidia;
+using RTXLens.Tests.TestDoubles;
 using RTXLens.Contracts.Discovery;
 using RTXLens.Contracts.Warnings;
 using RTXLens.Hardware.Nvidia.Diagnostics;
@@ -43,6 +46,58 @@ internal static class WarningPowerTests
         }
 
         public void Dispose() { }
+    }
+
+    public static async Task ChangesOnlyReviewedGpuAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("rtxlens-fleet-power-");
+        var first = new Control("uuid-1", 600000);
+        var second = new Control("uuid-2", 575000);
+        using var reader = new NvidiaTelemetryReader(new TestNvidiaHardwareSource
+        {
+            Devices = [new("first-gpu", "a", "5090"), new("test-gpu", "b", "5090")]
+        }, TimeProvider.System);
+        using var discovery = new ProfileGpuDiscovery(TimeProvider.System, NullLogger<ProfileGpuDiscovery>.Instance, reader);
+        using var power = new WarningPowerService(new RuntimeConfigurationFile(Path.Combine(root.FullName, "settings.json")),
+            discovery, TimeProvider.System, NullLogger<WarningPowerService>.Instance, new TestWarningHardware(),
+            id => id == "test-gpu" ? second : first);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = timeout.Token;
+        try
+        {
+            await discovery.StartAsync(token);
+            await power.StartAsync(token);
+            while (power.RemoteTargets().Length != 2)
+            {
+                await Task.Delay(50, token);
+            }
+
+            var limit = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.LimitPower)
+                { Target = "uuid-2", Milliwatts = 300000, ExpectedLimit = 575000 };
+            async Task Check(WorkstationCommand command, CommandOutcome expected)
+            {
+                power.Observe([], [], new("test", 1, true, []));
+                var result = await power.ChangeRemotePowerAsync(command, token);
+                TestAssert.Equal(expected, result.Outcome);
+            }
+
+            await Check(limit with { Target = "uuid-1" }, CommandOutcome.Rejected);
+            await Check(limit with { Milliwatts = 90000 }, CommandOutcome.Rejected);
+            await Check(limit, CommandOutcome.Completed);
+            TestAssert.Equal(300000u, second.Current);
+            var restore = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.RestorePower)
+                { Target = "uuid-2", Milliwatts = 575000, ExpectedLimit = 300000 };
+            await Check(restore with { Milliwatts = 600000 }, CommandOutcome.Rejected);
+            await Check(restore, CommandOutcome.Completed);
+            TestAssert.Equal(0, first.Writes.Count);
+            TestAssert.True(second.Writes.SequenceEqual([300000u, 575000u]), "Unexpected driver writes.");
+        }
+        finally
+        {
+            await power.StopAsync(CancellationToken.None);
+            await discovery.StopAsync(CancellationToken.None);
+            root.Delete(true);
+        }
     }
 
     public static async Task ProtectsOnlyAssociatedCardsAsync()

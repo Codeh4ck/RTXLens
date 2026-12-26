@@ -397,9 +397,32 @@ internal static class AvaloniaDashboardTests
 
     public static void ShowsFleetDashboard(string? screenshots)
     {
-        using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(_ =>
-            System.Text.Json.JsonSerializer.Serialize(new FleetStatus(new(true, ManagerEnabled: true), "BATTLESTATION"),
-                ClientJsonContext.Default.FleetStatus))) { BaseAddress = address });
+        var sent = new List<WorkstationCommand>();
+        var options = new WorkstationOptions
+        {
+            Gpus = [new("gpu1", "Bus 01", "ROG Astral RTX 5090", 200000, 300000, 575000),
+                new("gpu2", "Bus 02", "ROG Astral RTX 5090", 200000, 575000, null)],
+            WireViews = [new("wireview/1234ABCD", "WW-02")],
+            Defaults = new(9, 1000, 3, 25, 1000, 11.4, 12.6),
+            Sources = [new("wireview-pro2", "WW-02", "WireView")],
+            Profiles = [new("profile", "Render protection", "wireview-pro2", "WW-02", null, true, new(9, 1000, 3, 25, 1000, 11.4, 12.6))],
+            Actions = [new(Guid.Parse("cb231612-4d15-445c-a5c6-b2e35e1a83dc"), "Simulation", 2, 5000, true)]
+        };
+        using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(request =>
+        {
+            if (request.Content is System.Net.Http.Json.JsonContent { Value: WorkstationCommand command })
+            {
+                if (command.Action != WorkstationAction.ReadOptions)
+                {
+                    sent.Add(command);
+                }
+                return System.Text.Json.JsonSerializer.Serialize(new WorkstationResult(command.Id, CommandOutcome.Completed,
+                    "Driver confirmed the configured limit of 300 W.", command.Action == WorkstationAction.ReadOptions ? options : null),
+                    ClientJsonContext.Default.WorkstationResult);
+            }
+            return System.Text.Json.JsonSerializer.Serialize(new FleetStatus(new(true, ManagerEnabled: true), "BATTLESTATION"),
+                ClientJsonContext.Default.FleetStatus);
+        })) { BaseAddress = address });
         var frame = DashboardFixture(shell);
         shell.Dashboard.Apply(frame, shell.Preferences, frame.Timestamp);
         shell.Dashboard.Connection = "Service connected";
@@ -415,7 +438,7 @@ internal static class AvaloniaDashboardTests
             new(new("msi-psu","psu","2"), "gpu2", "MSI MPG Ai1300TS", [9.44, 5.2, 5.2, 5.2, 5.1, 5.1], null, 9)
         ]);
         var render = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "RENDER-01", "192.168.1.42", FleetConnection.Connected,
-            FleetPermissions.Monitor | FleetPermissions.History, now, sample,
+            FleetPermissions.All & ~(FleetPermissions.Shutdown | FleetPermissions.Notifications), now, sample,
             [390,410,402,419,486,523,501,512,602,620,672,651,690,712,701,721],
             [new(Guid.NewGuid(), "High pin current", "WireView Pro II", now.AddHours(-2), now.AddMinutes(-115), "Cleared")]);
         var studio = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "STUDIO-02", "192.168.1.24", FleetConnection.Connected,
@@ -479,6 +502,69 @@ internal static class AvaloniaDashboardTests
             var page = window.GetVisualDescendants().OfType<FleetDashboardPage>().Single();
             TestAssert.Equal<Guid?>(render.LinkId, page.SelectedLink);
             Capture("workstation");
+            Click("Remote actions");
+            var remote = window.OwnedWindows.OfType<FleetDashboardPage.RemoteActionsWindow>().Single();
+            Button Find(string name) => remote.GetVisualDescendants().OfType<Button>().Single(b =>
+                Equals(b.Content, name) || AutomationProperties.GetName(b) == name);
+            void Press(string text)
+            {
+                AvaloniaControlsTests.InvokeButton(Find(text));
+                remote.UpdateLayout();
+            }
+            void Shot(string name)
+            {
+                Dispatcher.UIThread.RunJobs();
+                remote.UpdateLayout();
+                AvaloniaControlsTests.Capture(remote, screenshots, $"fleet-{name}.png");
+            }
+            Shot("actions");
+            TestAssert.False(Find("Shut down").IsEnabled, "Shutdown was not granted.");
+            Press("Manage");
+            Shot("profiles");
+            Press("Edit");
+            Shot("edit");
+            Press("Review profile");
+            Press("Back");
+            Press("Back");
+            Press("Back");
+            Press("Clear faults");
+            Shot("faults");
+            Press("Review change");
+            Shot("clear-review");
+            Press("Back");
+            Press("Back");
+            Press("Select action");
+            Shot("safeguard");
+            Press("Back");
+            Press("Restore");
+            var selector = remote.GetVisualDescendants().OfType<ComboBox>().Single();
+            TestAssert.Equal(-1, selector.SelectedIndex);
+            selector.SelectedIndex = 0;
+            Shot("restore");
+            Press("Back");
+            Press("Set limit");
+            remote.GetVisualDescendants().OfType<NumericUpDown>().Single().Value = 300;
+            Shot("limit");
+            Press("Review change");
+            Shot("review");
+            TestAssert.Equal(0, sent.Count);
+            Press("Confirm action");
+            TestAssert.True(sent is [{ Action: WorkstationAction.LimitPower, Target: "gpu2", Milliwatts: 300000 }], "Wrong target or multiple sends.");
+            Shot("result");
+            remote.Close();
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateFleet(dashboard with { Workstations = [render with { Permissions = FleetPermissions.All }] });
+            window.UpdateLayout();
+            Click("Remote actions");
+            remote = window.OwnedWindows.OfType<FleetDashboardPage.RemoteActionsWindow>().Single();
+            Press("Shut down");
+            Shot("shutdown");
+            Press("Back");
+            TestAssert.Equal(1, sent.Count);
+            remote.Close();
+            window.UpdateFleet(dashboard);
+            window.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
             var first = window.GetVisualDescendants().OfType<PinBar>().First();
             TestAssert.True(first.Classes.Contains("error"), "The warning must open the matching monitor and show the affected pin.");
             Click("MSI PSU · Connector 2");
@@ -528,7 +614,11 @@ internal static class AvaloniaDashboardTests
                 peer with { LinkId = Guid.NewGuid(), Name = "OFFICE-PC", Host = "192.168.1.57",
                     Connection = FleetConnection.Offline, LastSeen = DateTimeOffset.Now.AddHours(-2) }]
         };
-        var agent = new FleetStatus(new(true, AgentEnabled: true), peer.Name) { Fingerprint = key };
+        var agent = new FleetStatus(new(true, AgentEnabled: true), peer.Name)
+        {
+            Fingerprint = key,
+            Safeguards = [new(Guid.Parse("cb231612-4d15-445c-a5c6-b2e35e1a83dc"), "Simulation", 2, 5000, true)]
+        };
         Capture(new(new(), manager.Name), "fleet-off.png");
         Capture(manager, "fleet-manager.png");
         Capture(manager with
@@ -645,6 +735,9 @@ internal static class AvaloniaDashboardTests
                     TestAssert.True(Ready("Save permissions"), "The agent cannot grant access.");
                     history.IsChecked = false;
                     TestAssert.False(Ready("Save permissions"), "Discarded permission changes are dirty.");
+                    All<ToggleSwitch>().Single(t => AutomationProperties.GetName(t) == "Run approved actions").IsChecked = true;
+                    All<CheckBox>().Single(b => b.Content is string text && text.StartsWith("Simulation")).IsChecked = true;
+                    Screenshot("fleet-agent-actions.png");
                 }
                 if (file == "fleet-manager.png")
                 {
@@ -2635,10 +2728,7 @@ internal static class AvaloniaDashboardTests
             new PluginInfo(wire, "WireView Pro II", true, PluginState.Ready, now, null,
                 [PluginCapability.DeviceConfigurationRead, PluginCapability.FaultClear])
         ]));
-        SensorReading Fault(string id) => new(new SensorIdentity(wire, id, SensorComponent.MonitorBoard, SensorMetric.FaultStatus),
-            SensorUnits.For(SensorMetric.FaultStatus), 8, now);
-        Contracts.Warnings.WarningState Alarm(string id, string device) => new(id, wire, device, "fault", "WireView firmware fault",
-            "Overcurrent", Contracts.Warnings.WarningPhase.Active, id, now, new(), 1, now);
+
         var states = new[] { Alarm("one", "com3"), Alarm("two", "com4"), Alarm("three", "com4") };
         var snapshot = new SensorSnapshot(1, 1, now, [Fault("com3")], [new PluginHealth(wire, PluginState.Ready, now, null)], [])
         {
@@ -2694,6 +2784,14 @@ internal static class AvaloniaDashboardTests
         {
             window.Close();
         }
+
+        return;
+
+        SensorReading Fault(string id) => new(new SensorIdentity(wire, id, SensorComponent.MonitorBoard, SensorMetric.FaultStatus),
+            SensorUnits.For(SensorMetric.FaultStatus), 8, now);
+
+        Contracts.Warnings.WarningState Alarm(string id, string device) => new(id, wire, device, "fault", "WireView firmware fault",
+            "Overcurrent", Contracts.Warnings.WarningPhase.Active, id, now, new(), 1, now);
     }
 
     public static void UpdatesRealHardwareViewsFromFixtureFrames()

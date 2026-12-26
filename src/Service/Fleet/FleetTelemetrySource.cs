@@ -91,7 +91,30 @@ internal sealed class FleetTelemetrySource(ILogger<FleetTelemetrySource> logger,
         var devices = overview?.Inventory.Devices ?? [];
         var automatic = overview?.AutomaticSources(snapshot, now) ?? [];
 
+        var warnings = (
+                from state in snapshot.Warnings?.States ?? []
+                where state.Phase == WarningPhase.Active
+                let alert = notify && snapshot.Warnings?.NotificationsEnabled == true && state.NotificationSequence > 0
+                where monitor || alert
+                let source = new FleetSource(state.PluginId, state.DeviceId, state.ConnectorId)
+                select new FleetWarning(state.EpisodeId, source, monitor ? Target(source) : null, state.Title, state.Detail, state.StartedAt, alert)
+            ).ToList();
+
+        return new(monitor ? [.. cards.Select(Card).DistinctBy(card => card.Id).Take(128)] : [],
+            [.. warnings.Take(256)], monitor && details
+                ?
+                [
+                    .. valid
+                        .Where(r => r.Identity.Component is SensorComponent.GpuPin or SensorComponent.PsuPin or SensorComponent.GpuConnector)
+                        .GroupBy(r => new FleetSource(r.Identity.PluginId, r.Identity.DeviceId, r.Identity.ConnectorId))
+                        .Where(group => group.Any(r => r.Identity.Component is SensorComponent.GpuPin or SensorComponent.PsuPin))
+                        .Take(256)
+                        .Select(Pins)
+                ]
+                : null);
+
         HardwareDevice? Gpu(string address) => Device("generic-nvidia", address);
+
         string Id(string address) => Gpu(address)?.HardwareId ?? address;
 
         string? Target(FleetSource source)
@@ -115,8 +138,6 @@ internal sealed class FleetTelemetrySource(ILogger<FleetTelemetrySource> logger,
         FleetGpu Card(IGrouping<string, SensorReading> group)
         {
             var ordered = group.OrderByDescending(r => r.Identity.PluginId == "generic-nvidia").ToArray();
-            double? Value(SensorComponent component, SensorMetric metric) =>
-                ordered.FirstOrDefault(r => r.Identity.Component == component && r.Identity.Metric == metric)?.Value;
 
             var name = Gpu(group.Key) is { } device && overview is not null ? overview.GpuName(device)
                 : Device("asus-astral", group.Key)?.Name ?? group.Key;
@@ -126,30 +147,10 @@ internal sealed class FleetTelemetrySource(ILogger<FleetTelemetrySource> logger,
                 details ? Value(SensorComponent.GpuMemory, SensorMetric.MemoryUsed) : null,
                 details ? Value(SensorComponent.GpuMemory, SensorMetric.MemoryTotal) : null,
                 details ? Value(SensorComponent.GpuPowerLimits, SensorMetric.EnforcedPowerLimit) : null);
+
+            double? Value(SensorComponent component, SensorMetric metric) =>
+                ordered.FirstOrDefault(r => r.Identity.Component == component && r.Identity.Metric == metric)?.Value;
         }
-
-        var warnings = (
-                from state in snapshot.Warnings?.States ?? []
-                where state.Phase == WarningPhase.Active
-                let alert = notify && snapshot.Warnings?.NotificationsEnabled == true && state.NotificationSequence > 0
-                where monitor || alert
-                let source = new FleetSource(state.PluginId, state.DeviceId, state.ConnectorId)
-                select new FleetWarning(state.EpisodeId, source, monitor ? Target(source) : null, state.Title, state.Detail, state.StartedAt, alert)
-            )
-            .ToList();
-
-        return new(monitor ? [.. cards.Select(Card).DistinctBy(card => card.Id).Take(128)] : [],
-            [.. warnings.Take(256)], monitor && details
-                ?
-                [
-                    .. valid
-                        .Where(r => r.Identity.Component is SensorComponent.GpuPin or SensorComponent.PsuPin or SensorComponent.GpuConnector)
-                        .GroupBy(r => new FleetSource(r.Identity.PluginId, r.Identity.DeviceId, r.Identity.ConnectorId))
-                        .Where(group => group.Any(r => r.Identity.Component is SensorComponent.GpuPin or SensorComponent.PsuPin))
-                        .Take(256)
-                        .Select(Pins)
-                ]
-                : null);
 
         FleetMonitor Pins(IGrouping<FleetSource, SensorReading> group)
         {

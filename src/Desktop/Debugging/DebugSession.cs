@@ -25,23 +25,29 @@ namespace RTXLens.Debugging;
 public sealed class DebugSession : ObservableObject
 {
     private readonly Core.ConnectorProfileResolver _connectorProfiles = SimulationConnectorProfiles.CreateResolver();
-    private readonly ConnectorProfiles _workstationConnectors = new Core.ConnectorProfileResolver(
-        [new SimulationConnectorSourceProvider(NvidiaIdentity.Id), new SimulationConnectorSourceProvider(AsusIdentity.Id)]).CreateDefaults();
 
-    private long _revision = 1;
-    private long _sequence;
-    private PluginCatalog _liveCatalog = new(1, []);
-    private ConfigurationSnapshot _liveConfiguration = new(0, new ServiceConfiguration());
-    private SensorSnapshot? _liveSnapshot;
+    private readonly ConnectorProfiles _workstationConnectors =
+        new Core.ConnectorProfileResolver([
+                new SimulationConnectorSourceProvider(NvidiaIdentity.Id), new SimulationConnectorSourceProvider(AsusIdentity.Id)
+            ])
+            .CreateDefaults();
+
     private readonly Dictionary<string, DeviceConfig> _wireViewConfigurations = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PluginSettings> _configurationOverrides = new(StringComparer.Ordinal);
     private readonly DebugAsusAlerts _asus = new();
-    private bool _batch;
+
+    private PluginCatalog _liveCatalog = new(1, []);
+    private ConfigurationSnapshot _liveConfiguration = new(0, new ServiceConfiguration());
+    private SensorSnapshot? _liveSnapshot;
     private MonitoringOptions? _monitoringOverride;
     private WidgetConfiguration? _widgetOverride;
     private RTXLens.Contracts.Warnings.WarningOptions? _warningOverride;
     private WarningEngine _warningEngine = new(DebugWarningCatalog.Registry);
     private DebugProfileWarnings _profileWarnings;
+
+    private long _revision = 1;
+    private long _sequence;
+    private bool _batch;
 
     public event Action<bool>? Changed;
 
@@ -361,56 +367,6 @@ public sealed class DebugSession : ObservableObject
             alerts.RemoveAll(item => item.PluginId is NvidiaIdentity.Id or AsusIdentity.Id && item.DeviceId != installed.DeviceId);
         }
 
-        void ApplyWorkstation()
-        {
-            var nvidia = settings.GetValueOrDefault(NvidiaIdentity.Id) ?? Defaults(NvidiaIdentity.Id);
-            var options = Workstation.Selection(nvidia.Options?.Deserialize(ClientJsonContext.Default.GenericNvidiaOptions) ?? new());
-            var gpu = Workstation.Poll(now, TimeSpan.FromMilliseconds(nvidia.StaleAfterMs));
-            var asus = settings.GetValueOrDefault(AsusIdentity.Id) ?? Defaults(AsusIdentity.Id);
-            if (Workstation.LivePrimary)
-            {
-                settings[NvidiaIdentity.Id] = nvidia with { Options = JsonSerializer.SerializeToElement(options, ClientJsonContext.Default.GenericNvidiaOptions) };
-            }
-            else
-            {
-                var pinOptions = (asus.Options?.Deserialize(ClientJsonContext.Default.AsusOptions) ?? new AsusOptions()) with { DeviceId = gpu?.DeviceId };
-
-                ReplaceGpu(NvidiaIdentity.Id, nvidia with { Options = JsonSerializer.SerializeToElement(options, ClientJsonContext.Default.GenericNvidiaOptions) },
-                    gpu?.Readings ?? []);
-                var pins = gpu is null ? [] : DebugGpuWorkstation.AstralReadings(gpu);
-                if (gpu is not null && pins.Count > 0)
-                {
-                    var plugin = Plugins.Single(item => item.Id == AsusIdentity.Id);
-                    var pinAlerts = _asus.Evaluate(plugin, pins, gpu.DeviceId, pinOptions, now, asus.StaleAfterMs);
-                    ReplaceGpu(AsusIdentity.Id, asus with { Options = JsonSerializer.SerializeToElement(pinOptions, ClientJsonContext.Default.AsusOptions) }, pins);
-                    alerts.AddRange(pinAlerts);
-                }
-                else
-                {
-                    _asus.Reset();
-                    ReplaceGpu(AsusIdentity.Id, asus, []);
-                }
-            }
-
-            return;
-
-            void ReplaceGpu(string id, PluginSettings pluginSettings, IReadOnlyCollection<SensorReading> sensors)
-            {
-                catalog.RemoveAll(item => item.Id == id);
-                health.RemoveAll(item => item.PluginId == id);
-                alerts.RemoveAll(item => item.PluginId == id);
-                readings.RemoveAll(item => item.Identity.PluginId == id);
-                settings[id] = pluginSettings with { Enabled = true, AutomaticallyDisabled = false };
-                var ready = sensors.Count > 0;
-                var state = ready ? PluginState.Ready : PluginState.NoDevice;
-                var message = gpu?.Error ?? gpu?.Name ?? "Simulated GPU unavailable";
-                catalog.Add(new PluginInfo(id, id == NvidiaIdentity.Id ? NvidiaIdentity.DisplayName : "ROG Astral",
-                    true, state, ready ? now : null, message, Capabilities(id)) { Warnings = DebugWarningCatalog.ForPlugin(id) });
-                health.Add(new PluginHealth(id, state, ready ? now : null, message));
-                readings.AddRange(sensors);
-            }
-        }
-
         foreach (var plugin in Plugins)
         {
             if (plugin.Mode == DebugSourceMode.Live || (Workstation.Enabled && plugin is { IsSimulated: true, Id: AsusIdentity.Id or NvidiaIdentity.Id }))
@@ -550,7 +506,6 @@ public sealed class DebugSession : ObservableObject
 
         var monitoring = new MonitoringOptions
         {
-            // A live external meter has no physical association with a virtual GPU.
             ConnectorProfiles = Workstation is { Enabled: true, LivePrimary: false } ? _workstationConnectors : sourceMonitoring.ConnectorProfiles,
             StreamIntervalMs = sourceMonitoring.StreamIntervalMs,
             EventLogRetentionDays = sourceMonitoring.EventLogRetentionDays,
@@ -584,7 +539,6 @@ public sealed class DebugSession : ObservableObject
                     && effectiveLive.Plugins.Any(plugin => plugin.PluginId == item.Identity.PluginId && plugin.State == PluginState.Ready)));
             }
 
-            // Attached meters have their own identities and never replace the standalone WireView or its controls.
             foreach (var meter in meters)
             {
                 additional.AddRange(meter.Read(now, Workstation.LivePrimary ? snapshot : effectiveLive));
@@ -627,6 +581,63 @@ public sealed class DebugSession : ObservableObject
         }
 
         return new DebugFrame(new PluginCatalog(1, [.. catalog]), configuration, snapshot);
+
+        void ApplyWorkstation()
+        {
+            var nvidia = settings.GetValueOrDefault(NvidiaIdentity.Id) ?? Defaults(NvidiaIdentity.Id);
+            var options = Workstation.Selection(nvidia.Options?.Deserialize(ClientJsonContext.Default.GenericNvidiaOptions) ?? new());
+            var gpu = Workstation.Poll(now, TimeSpan.FromMilliseconds(nvidia.StaleAfterMs));
+            var asus = settings.GetValueOrDefault(AsusIdentity.Id) ?? Defaults(AsusIdentity.Id);
+
+            if (Workstation.LivePrimary)
+            {
+                settings[NvidiaIdentity.Id] = nvidia with { Options = JsonSerializer.SerializeToElement(options, ClientJsonContext.Default.GenericNvidiaOptions) };
+            }
+            else
+            {
+                var pinOptions = (asus.Options?.Deserialize(ClientJsonContext.Default.AsusOptions) ?? new AsusOptions()) with { DeviceId = gpu?.DeviceId };
+
+                ReplaceGpu(NvidiaIdentity.Id, nvidia with { Options = JsonSerializer.SerializeToElement(options, ClientJsonContext.Default.GenericNvidiaOptions) }, gpu?.Readings ?? []);
+
+                var pins = gpu is null ? [] : DebugGpuWorkstation.AstralReadings(gpu);
+                if (gpu is not null && pins.Count > 0)
+                {
+                    var plugin = Plugins.Single(item => item.Id == AsusIdentity.Id);
+                    var pinAlerts = _asus.Evaluate(plugin, pins, gpu.DeviceId, pinOptions, now, asus.StaleAfterMs);
+
+                    ReplaceGpu(AsusIdentity.Id, asus with { Options = JsonSerializer.SerializeToElement(pinOptions, ClientJsonContext.Default.AsusOptions) }, pins);
+
+                    alerts.AddRange(pinAlerts);
+                }
+                else
+                {
+                    _asus.Reset();
+                    ReplaceGpu(AsusIdentity.Id, asus, []);
+                }
+            }
+
+            return;
+
+            void ReplaceGpu(string id, PluginSettings pluginSettings, IReadOnlyCollection<SensorReading> sensors)
+            {
+                catalog.RemoveAll(item => item.Id == id);
+                health.RemoveAll(item => item.PluginId == id);
+                alerts.RemoveAll(item => item.PluginId == id);
+                readings.RemoveAll(item => item.Identity.PluginId == id);
+
+                settings[id] = pluginSettings with { Enabled = true, AutomaticallyDisabled = false };
+
+                var ready = sensors.Count > 0;
+                var state = ready ? PluginState.Ready : PluginState.NoDevice;
+                var message = gpu?.Error ?? gpu?.Name ?? "Simulated GPU unavailable";
+
+                catalog.Add(new PluginInfo(id, id == NvidiaIdentity.Id ? NvidiaIdentity.DisplayName : "ROG Astral",
+                    true, state, ready ? now : null, message, Capabilities(id)) { Warnings = DebugWarningCatalog.ForPlugin(id) });
+
+                health.Add(new PluginHealth(id, state, ready ? now : null, message));
+                readings.AddRange(sensors);
+            }
+        }
     }
 
     private static PluginSettings Defaults(string id) => new()

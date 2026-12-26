@@ -53,6 +53,9 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
 
     internal bool FleetManagerEnabled => _liveConfiguration?.Configuration.FleetManagement is { Enabled: true, ManagerEnabled: true };
 
+    internal Task<Contracts.Fleet.WorkstationResult> SendWorkstationCommandAsync(Guid link, Contracts.Fleet.WorkstationCommand command, CancellationToken token) =>
+        _liveApi.SendWorkstationCommandAsync(link, command, token);
+
     internal Task<Contracts.Fleet.FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token) =>
         _liveApi.GetFleetDashboardAsync(details, token);
 

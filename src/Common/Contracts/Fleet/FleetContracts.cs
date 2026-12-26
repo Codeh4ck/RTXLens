@@ -26,13 +26,22 @@ public sealed record EnrollmentRequest(string? Host, int Port, string? Invitatio
 
 public sealed record EnrollmentInvitation(string Code, DateTimeOffset Expires);
 
-public sealed record ManagerAccess(FleetPermissions Permissions);
+public sealed record ManagerAccess(FleetPermissions Permissions, Guid[]? ApprovedBindings = null);
 
 public enum FleetConnection { Pending, Connecting, Connected, Offline, Rejected, Incompatible, Paused }
 
-public sealed record FleetPeer(Guid LinkId, Guid MachineId, string Name, string Host, int Port,
-    string Fingerprint, FleetPermissions Permissions, FleetConnection Connection)
+public sealed record FleetPeer(
+    Guid LinkId,
+    Guid MachineId,
+    string Name,
+    string Host,
+    int Port,
+    string Fingerprint,
+    FleetPermissions Permissions,
+    FleetConnection Connection)
 {
+    // ReSharper disable once TypeWithSuspiciousEqualityIsUsedInRecord.Global
+    public Guid[] ApprovedBindings { get; init; } = [];
     public string? ComparisonCode { get; init; }
     public DateTimeOffset? ApprovalExpires { get; init; }
     public DateTimeOffset? LastSeen { get; init; }
@@ -43,6 +52,7 @@ public sealed record FleetEndpoint(string Name, string Host, int Port, string Fi
 public sealed record FleetStatus(FleetManagementOptions Options, string Name)
 {
     public string? Issue { get; init; }
+    public ApprovedSafeguard[] Safeguards { get; init; } = [];
     public bool Listening { get; init; }
     public DateTimeOffset? InvitationExpires { get; init; }
     public FleetPeer[] Agents { get; init; } = [];

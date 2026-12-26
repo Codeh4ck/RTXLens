@@ -31,6 +31,8 @@ internal sealed partial class FleetView
     private Guid? _editingLink;
     private FleetPermissions _rights;
     private FleetPermissions _savedRights;
+    private Guid[] _savedBindings = [];
+    private readonly HashSet<Guid> _approvedBindings = [];
 
     private static Control Badge(FleetPeer peer) =>
         Message(peer.Connection == FleetConnection.Pending ? "Awaiting approval" : peer.Connection.ToString(),
@@ -296,20 +298,52 @@ internal sealed partial class FleetView
 
         if (!pending && peer.Connection != FleetConnection.Rejected && peer.ComparisonCode is null)
         {
-            _content.Children.Add(PermissionsEditor(peer));
+            _content.Children.Add(PermissionsEditor(peer, status.Safeguards));
         }
     }
 
-    private SectionPanel PermissionsEditor(FleetPeer peer)
+    private SectionPanel PermissionsEditor(FleetPeer peer, ApprovedSafeguard[] actions)
     {
-        if (_editingLink != peer.LinkId || peer.Permissions != _savedRights)
+        if (_editingLink != peer.LinkId || peer.Permissions != _savedRights || !_savedBindings.SequenceEqual(peer.ApprovedBindings))
         {
             _editingLink = peer.LinkId;
             _rights = _savedRights = peer.Permissions;
+            _savedBindings = peer.ApprovedBindings;
+
+            _approvedBindings.Clear();
+            _approvedBindings.UnionWith(_savedBindings);
         }
 
+        _approvedBindings.IntersectWith(actions.Select(action => action.Id));
+
         var save = CommitButton("Save permissions", () => SavePermissionsAsync(peer));
-        save.IsEnabled = _rights != _savedRights;
+        var approvals = Stack(LabelForActions());
+
+        foreach (var action in actions)
+        {
+            var check = new CheckBox
+            {
+                Content = $"{action.Name} · Connector {action.Connector} · {action.DelayMs} ms · {action.Id.ToString("N")[..8]}",
+                IsChecked = _approvedBindings.Contains(action.Id)
+            };
+
+            check.IsCheckedChanged += (_, _) =>
+            {
+                if (check.IsChecked == true)
+                {
+                    _approvedBindings.Add(action.Id);
+                }
+                else
+                {
+                    _approvedBindings.Remove(action.Id);
+                }
+                Update();
+            };
+
+            approvals.Children.Add(check);
+        }
+
+        Update();
 
         Control[] controls =
         [
@@ -321,7 +355,7 @@ internal sealed partial class FleetView
                 toggle.IsCheckedChanged += (_, _) =>
                 {
                     _rights = toggle.IsChecked == true ? _rights | item.Permission : _rights & ~item.Permission;
-                    save.IsEnabled = _rights != _savedRights;
+                    Update();
                 };
 
                 return toggle;
@@ -329,19 +363,33 @@ internal sealed partial class FleetView
         ];
 
         var panel = Section("Manager permissions", Stack(Caption($"Choose what {peer.Name} can access on this PC."),
-            AdaptiveCards(w => w >= 740 ? 3 : w >= 500 ? 2 : 1, controls), _permissionsAlert));
+            AdaptiveCards(w => w >= 740 ? 3 : w >= 500 ? 2 : 1, controls), approvals, _permissionsAlert));
 
         panel.HeaderActions = save;
         return panel;
+
+        TextBlock LabelForActions() => Caption(actions.Length == 0
+            ? "No saved Safeguard+ actions. Configure one on this PC first."
+            : "Approved Safeguard+ actions · Real workflows also require Limit GPU power and Shut down this PC.");
+
+        void Update()
+        {
+            approvals.IsVisible = _rights.HasFlag(FleetPermissions.ApprovedActions);
+            save.IsEnabled = _rights != _savedRights || (approvals.IsVisible && !_approvedBindings.SetEquals(_savedBindings));
+        }
     }
 
     private async Task SavePermissionsAsync(FleetPeer peer)
     {
         var rights = _rights;
 
+        Guid[] selected = rights.HasFlag(FleetPermissions.ApprovedActions) ? [.. _approvedBindings] : [];
+
         var added = Grants
             .Where(g => rights.HasFlag(g.Permission) && !peer.Permissions.HasFlag(g.Permission))
             .Select(g => g.Name)
+            .Concat(_status!.Safeguards.Where(a => selected.Contains(a.Id) && !_savedBindings.Contains(a.Id))
+                .Select(a => $"{a.Name} · Connector {a.Connector} · {a.DelayMs} ms"))
             .ToArray();
 
         if (added.Length > 0 && (TopLevel.GetTopLevel(this) is not Window owner || !await ConfirmAsync(owner,
@@ -352,7 +400,7 @@ internal sealed partial class FleetView
 
         await RunAsync(_permissionsAlert, async api =>
         {
-            await api.SetManagerPermissionsAsync(peer.LinkId, rights, Shell.StopToken);
+            await api.SetManagerPermissionsAsync(peer.LinkId, rights, Shell.StopToken, selected);
             await RefreshPanelsAsync(api);
 
             SetAlert(_permissionsAlert, "Manager permissions saved.", "success");

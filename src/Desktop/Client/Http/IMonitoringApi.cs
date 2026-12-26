@@ -25,7 +25,7 @@ public interface IMonitoringApi
     Task ApproveWorkstationAsync(Guid linkId, CancellationToken token) => throw new NotSupportedException();
     Task RevokeWorkstationAsync(Guid linkId, CancellationToken token) => throw new NotSupportedException();
     Task LeaveFleetAsync(Guid linkId, CancellationToken token) => throw new NotSupportedException();
-    Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token) => throw new NotSupportedException();
+    Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token, Guid[]? approvedBindings = null) => throw new NotSupportedException();
 
     Task<IdentificationFrame> IdentificationAsync(IdentificationRequest request, CancellationToken token) => throw new NotSupportedException();
     Task SetWidgetDevicesAsync(WidgetDevices devices, CancellationToken token) => Task.CompletedTask;

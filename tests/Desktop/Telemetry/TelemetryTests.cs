@@ -280,11 +280,6 @@ internal static class TelemetryTests
     {
         var origin = DateTimeOffset.UtcNow;
         var load = new IdentificationLoad("pci1");
-        int Next(double t, double watts)
-        {
-            var now = origin.AddSeconds(t);
-            return load.Update(BoardPower(now, watts), now, TimeSpan.FromSeconds(t));
-        }
 
         for (var t = 0; t <= 8; t++)
         {
@@ -313,17 +308,19 @@ internal static class TelemetryTests
         TestAssert.True(Next(27, 147) < duty, "High-stage overshoot must back off immediately.");
         TestAssert.True(!load.Holding, "A reading over 145 W invalidates the high hold.");
         TestAssert.Throws<InvalidOperationException>(() => Next(27.1, 150));
+        return;
+
+        int Next(double t, double watts)
+        {
+            var now = origin.AddSeconds(t);
+            return load.Update(BoardPower(now, watts), now, TimeSpan.FromSeconds(t));
+        }
     }
 
     private static void ResetsUnstableHoldsAndLimitsUnresponsiveAdapters()
     {
         var origin = DateTimeOffset.UtcNow;
         var load = new IdentificationLoad("pci1");
-        int Next(double second, double watts)
-        {
-            var now = origin.AddSeconds(second);
-            return load.Update(BoardPower(now, watts), now, TimeSpan.FromSeconds(second));
-        }
 
         for (var second = 0; second <= 3; second++)
         {
@@ -356,6 +353,13 @@ internal static class TelemetryTests
         }
         TestAssert.Throws<InvalidOperationException>(() => Next(3 + IdentificationLoad.StageTimeoutSeconds, 30));
         TestAssert.Throws<InvalidOperationException>(() => Next(IdentificationLoad.MaximumSeconds, 30));
+        return;
+
+        int Next(double second, double watts)
+        {
+            var now = origin.AddSeconds(second);
+            return load.Update(BoardPower(now, watts), now, TimeSpan.FromSeconds(second));
+        }
     }
 
     private static void StopsIdentificationWhenPowerIsHighOrMissing()
@@ -466,12 +470,6 @@ internal static class TelemetryTests
             int[] watts = levels ?? [29, 57, 103, 138, 30];
             double[] amps = [2.4, 4.5, 7.9, 10.7, 2.6];
 
-            int Stage(int t)
-            {
-                var index = Array.FindIndex(ends, end => t <= end);
-                return index == -1 ? 4 : index;
-            }
-
             for (var t = 0; t <= ends[^1] + 2; t++, second++)
             {
                 var now = origin.AddSeconds(second);
@@ -499,6 +497,14 @@ internal static class TelemetryTests
                 {
                     matcher.RecordStage("gpu" + gpu, second);
                 }
+            }
+
+            continue;
+
+            int Stage(int t)
+            {
+                var index = Array.FindIndex(ends, end => t <= end);
+                return index == -1 ? 4 : index;
             }
         }
 

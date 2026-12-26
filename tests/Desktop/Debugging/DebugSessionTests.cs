@@ -58,6 +58,16 @@ internal static class DebugSessionTests
         var calls = new List<bool>();
         var response = new MobileAccessResponse(true, SimulationPushQueued: true);
 
+        TestAssert.Equal("Mobile push queued.", await Publish("localhost", ServiceEndpoint.LivePort));
+        response = new(true, SimulationPushQueued: false);
+        TestAssert.True((await Publish("127.0.0.1", ServiceEndpoint.DebugPort)).Contains("In-app alert only"), "Push was not queued.");
+        response = new(false, Error: "Simulation warnings require the Debug mobile listener.");
+        TestAssert.True((await Publish("localhost", ServiceEndpoint.LivePort)).Contains("Update the installed"), "Old services require an update.");
+        await Publish("workstation", ServiceEndpoint.LivePort);
+        await Publish("localhost", 8000);
+        TestAssert.True(calls.SequenceEqual([false, true, false]), "Only the selected local service should receive each alert.");
+        return;
+
         Task<MobileAccessResponse> Send(bool debug, MobileAccessRequest request, CancellationToken token)
         {
             calls.Add(debug);
@@ -68,15 +78,6 @@ internal static class DebugSessionTests
 
         Task<string> Publish(string host, int port) =>
             ShellViewModel.SendMobileSimulationWarningAsync(new Uri($"http://{host}:{port}/"), warning, Send, CancellationToken.None);
-
-        TestAssert.Equal("Mobile push queued.", await Publish("localhost", ServiceEndpoint.LivePort));
-        response = new(true, SimulationPushQueued: false);
-        TestAssert.True((await Publish("127.0.0.1", ServiceEndpoint.DebugPort)).Contains("In-app alert only"), "Push was not queued.");
-        response = new(false, Error: "Simulation warnings require the Debug mobile listener.");
-        TestAssert.True((await Publish("localhost", ServiceEndpoint.LivePort)).Contains("Update the installed"), "Old services require an update.");
-        await Publish("workstation", ServiceEndpoint.LivePort);
-        await Publish("localhost", 8000);
-        TestAssert.True(calls.SequenceEqual([false, true, false]), "Only the selected local service should receive each alert.");
     }
 
     private static async Task ReplaysLiveConnectionsIndependentlyOfSimulationEditsAsync()
@@ -483,14 +484,6 @@ internal static class DebugSessionTests
         session.ReceiveSnapshot(live);
         var panel = new HardwarePanelViewModel(session.Compose(now).Catalog.Plugins.Single(item => item.Id == astral.Id));
 
-        void CheckHeadroom(string expected)
-        {
-            var snapshot = session.Compose(now).Snapshot;
-            panel.Apply(snapshot, new AppPreferences(), now);
-            TestAssert.Equal(expected, panel.Pins[0].Headroom);
-            TestAssert.Equal(1, snapshot.PinWarningLimits!.Count(limit => limit.DeviceId == "gpu"));
-        }
-
         CheckHeadroom("+4 A");
         var limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5090) with { OvercurrentAmperes = 8 };
         var profile = new DeviceWarningProfile { Id = "astral", Name = "Astral", PluginId = astral.Id, Limits = limits };
@@ -514,6 +507,15 @@ internal static class DebugSessionTests
         session.ReceiveSnapshot(live with { PinWarningLimits = [] });
         panel.Apply(session.Compose(now).Snapshot, new AppPreferences(), now);
         TestAssert.Equal("—", panel.Pins[0].Headroom);
+        return;
+
+        void CheckHeadroom(string expected)
+        {
+            var snapshot = session.Compose(now).Snapshot;
+            panel.Apply(snapshot, new AppPreferences(), now);
+            TestAssert.Equal(expected, panel.Pins[0].Headroom);
+            TestAssert.Equal(1, snapshot.PinWarningLimits!.Count(limit => limit.DeviceId == "gpu"));
+        }
     }
 
     private static void DoesNotRefreshLiveTimestampsOnSimulationTicks()

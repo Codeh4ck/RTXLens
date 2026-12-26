@@ -86,18 +86,26 @@ internal sealed partial class FleetNode
                 }
 
                 SessionMessageKind outcome;
+                WorkstationCommand? command = null;
+
                 var details = false;
                 using (_fleetStateLock.EnterScope())
                 {
                     outcome = Authorize(message, pin, address.ToString(), client);
+
                     if (outcome == SessionMessageKind.Connected)
                     {
                         link = message.LinkId;
+                        if (message.Kind == SessionMessageKind.Heartbeat)
+                        {
+                            command = ExchangeCommand(message);
+                        }
+
                         details = _reports[link].DetailsUntil > DateTimeOffset.UtcNow;
                     }
                 }
 
-                await stream.SendAsync(new FleetSessionMessage(outcome, _id, _name, message.LinkId) { IncludeDetails = details }, timeout.Token);
+                await stream.SendAsync(new FleetSessionMessage(outcome, _id, _name, message.LinkId) { IncludeDetails = details, Command = command, Challenge = message.Challenge }, timeout.Token);
                 if (outcome != SessionMessageKind.Connected)
                 {
                     return;
@@ -115,6 +123,8 @@ internal sealed partial class FleetNode
             {
                 if (_sessions.GetValueOrDefault(link) == client)
                 {
+                    EndExchange(link);
+
                     _sessions.Remove(link);
 
                     if (_reports[link].ReceivedAt != default)
@@ -201,6 +211,7 @@ internal sealed partial class FleetNode
 
         if (_sessions.Remove(peer.LinkId, out var prior))
         {
+            EndExchange(peer.LinkId);
             prior.Dispose();
         }
 

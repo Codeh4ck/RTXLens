@@ -20,6 +20,7 @@ public interface IWireViewDeviceReader : IDisposable
     DeviceConfig PreviewDisplay(DeviceConfig changes) => throw new NotSupportedException("Temporary display changes are unavailable.");
     DeviceConfig ApplyConfig(DeviceConfig changes) => throw new NotSupportedException("This WireView reader does not support configuration writes.");
     byte[]? ReadConfigRaw();
+    bool ClearIdentifiedFaults(string hardwareId);
     bool ClearFaults(ushort faultStatusMask, ushort faultLogMask);
     void Reset();
 }

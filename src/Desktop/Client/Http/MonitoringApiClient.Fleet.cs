@@ -8,6 +8,15 @@ namespace RTXLens.Client.Http;
 
 public sealed partial class MonitoringApiClient
 {
+    public async Task<WorkstationResult> SendWorkstationCommandAsync(Guid linkId, WorkstationCommand command, CancellationToken token)
+    {
+        using var response = await http.PostAsJsonAsync($"{ServiceRoutes.FleetWorkstations}/{linkId}/actions", command, ClientJsonContext.Default.WorkstationCommand, token);
+        await EnsureSuccessAsync(response, token);
+
+        var result = await response.Content.ReadFromJsonAsync(ClientJsonContext.Default.WorkstationResult, token);
+        return result?.Id == command.Id ? result : throw new InvalidDataException("Missing workstation response.");
+    }
+
     public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token) =>
         GetAsync(details is { } id ? $"{ServiceRoutes.FleetDashboard}?details={id}" : ServiceRoutes.FleetDashboard,
             ClientJsonContext.Default.FleetDashboard, token);
@@ -52,10 +61,10 @@ public sealed partial class MonitoringApiClient
     public Task RevokeWorkstationAsync(Guid linkId, CancellationToken token) => DeleteAsync($"{ServiceRoutes.FleetWorkstations}/{linkId}", token);
     public Task LeaveFleetAsync(Guid linkId, CancellationToken token) => DeleteAsync($"{ServiceRoutes.FleetEnrollment}/{linkId}", token);
 
-    public async Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token)
+    public async Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token, Guid[]? approvedBindings = null)
     {
         using var response = await http.PutAsJsonAsync($"{ServiceRoutes.FleetEnrollment}/{linkId}/permissions",
-            new ManagerAccess(permissions), ClientJsonContext.Default.ManagerAccess, token);
+            new ManagerAccess(permissions, approvedBindings), ClientJsonContext.Default.ManagerAccess, token);
 
         await EnsureSuccessAsync(response, token);
     }

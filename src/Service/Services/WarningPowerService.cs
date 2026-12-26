@@ -76,16 +76,18 @@ internal sealed partial class WarningPowerService(
     private readonly Dictionary<string, PowerLease> _leases = [];
     private readonly Dictionary<string, INvidiaPowerControl> _sessions = [];
     private readonly Func<string, INvidiaPowerControl> _openControl = openControl ?? NvmlPowerControl.Open;
-    private long _driverGeneration;
     private readonly Dictionary<string, DateTimeOffset> _retry = [];
     private readonly HashSet<string> _alreadyBelow = [];
     private readonly Dictionary<string, HashSet<string>> _overridden = [];
     private readonly ConcurrentDictionary<string, byte> _restore = new();
     private readonly Lock _warningFramesLock = new();
     private readonly Dictionary<string, MobileDemand> _mobile = [];
+
     private volatile Frame? _latest;
     private volatile HeldGpuLimit[] _held = [];
     private volatile bool _journalFailed;
+
+    private long _driverGeneration;
 
     public HeldGpuLimit[] Held => _held;
 
@@ -120,7 +122,8 @@ internal sealed partial class WarningPowerService(
         _restore[gpu] = 0;
     }
 
-    public void Observe(DeviceWarningProfile[] profiles, IReadOnlyList<ConfiguredWarning> observations, WarningSnapshot warnings, SensorSnapshot? snapshot = null)
+    public void Observe(DeviceWarningProfile[] profiles, IReadOnlyList<ConfiguredWarning> observations, WarningSnapshot warnings,
+        SensorSnapshot? snapshot = null)
     {
         var states = warnings.States.ToDictionary(w => w.Id);
 
@@ -131,7 +134,8 @@ internal sealed partial class WarningPowerService(
 
             demands.AddRange(
                 from configured in observations.Where(w => w.Observation.ProfileId == profile.Id)
-                select configured.Observation into observation
+                select configured.Observation
+                into observation
                 let state = states.GetValueOrDefault(observation.Id)
                 let phase = state?.Phase ?? (observation is { Available: true, Active: false } ? null : WarningPhase.Unavailable)
                 select new Demand(observation.Id, reaction, phase, new(observation.PluginId, observation.DeviceId, observation.ConnectorId), state?.EpisodeId));
@@ -142,8 +146,8 @@ internal sealed partial class WarningPowerService(
             var active = warnings.States.Select(warning => warning.EpisodeId).ToHashSet(StringComparer.Ordinal);
 
             foreach (var request in _mobile.Values.Where(request =>
-                         (request.Instance != warnings.InstanceId || !active.Contains(request.Episode)) &&
-                         Held.All(lease => lease.GpuId != request.Reaction.GpuId)).ToArray())
+                         (request.Instance != warnings.InstanceId || !active.Contains(request.Episode))
+                         && Held.All(lease => lease.GpuId != request.Reaction.GpuId)).ToArray())
             {
                 _mobile.Remove(request.Key);
             }
@@ -183,8 +187,7 @@ internal sealed partial class WarningPowerService(
                 return new("inactive", Message: "This warning is no longer active.");
             }
 
-            if (!MatchesMobileGpu(warning, gpu) || (hardware.Latest?.Resolve(warning.PluginId, warning.DeviceId, warning.ConnectorId) is { } target &&
-                                                    target.DeviceId != gpu))
+            if (!MatchesMobileGpu(warning, gpu) || (hardware.Latest?.Resolve(warning.PluginId, warning.DeviceId, warning.ConnectorId) is { } target && target.DeviceId != gpu))
             {
                 return new("unavailable", Message: "This warning applies to a different GPU.");
             }
@@ -324,6 +327,11 @@ internal sealed partial class WarningPowerService(
 
             var routed = Route(frame, stoppingToken);
 
+            if (Interlocked.Exchange<RemotePower?>(ref _remotePower, null) is { } request)
+            {
+                ProcessRemotePower(request, frame, routed);
+            }
+
             var devices = routed
                 .Where(d => d.Phase == WarningPhase.Active)
                 .Select(d => d.Reaction.GpuId)
@@ -361,7 +369,8 @@ internal sealed partial class WarningPowerService(
                     {
                         if (demand.Mobile is { MayHaveWritten: false, Result.State: "requested" } mobile)
                         {
-                            mobile.Result = new("failed", Message: "The NVIDIA driver could not apply the power limit. Check the RTX Lens event log.");
+                            mobile.Result = new("failed",
+                                Message: "The NVIDIA driver could not apply the power limit. Check the RTX Lens event log.");
                         }
                     }
 
@@ -371,8 +380,9 @@ internal sealed partial class WarningPowerService(
         }
     }
 
-    private void Process(string gpu, Frame frame, Demand[] routed)
+    private void Process(string gpu, Frame frame, Demand[] routed, RemotePower? remote = null)
     {
+        var restoreNow = remote?.Command.Action == Contracts.Fleet.WorkstationAction.RestorePower;
         var demands = routed.Where(d => d.Reaction.GpuId == gpu).ToArray();
         var active = demands.Where(d => d.Phase == WarningPhase.Active && d.Mobile?.Result.State != "failed").ToArray();
 
@@ -405,10 +415,16 @@ internal sealed partial class WarningPowerService(
         var identity = lease is null ? active.FirstOrDefault()?.HardwareId : lease.HardwareId;
         if (identity is null || control.HardwareId != identity || active.Any(item => item.HardwareId != identity))
         {
-            throw new InvalidOperationException("GPU identity changed or is unavailable. Check hardware associations before applying or restoring a limit.");
+            throw new InvalidOperationException(
+                "GPU identity changed or is unavailable. Check hardware associations before applying or restoring a limit.");
         }
 
         var range = control.Read();
+
+        if (remote is not null && (remote.Token.IsCancellationRequested || remote.Command.ExpectedLimit != range.Requested))
+        {
+            return;
+        }
 
         if (lease is not null && lease.IsUnrelatedSetting(range.Requested))
         {
@@ -422,7 +438,7 @@ internal sealed partial class WarningPowerService(
             return;
         }
 
-        var requestedRestore = _restore.TryRemove(gpu, out _);
+        var requestedRestore = _restore.TryRemove(gpu, out _) || restoreNow;
 
         switch (lease)
         {
@@ -441,7 +457,8 @@ internal sealed partial class WarningPowerService(
 
         if (active.Length > 0)
         {
-            foreach (var demand in active.Where(d => d.Mobile is not null && (d.Reaction.TargetMilliwatts < range.Minimum || d.Reaction.TargetMilliwatts > range.Maximum)))
+            foreach (var demand in active.Where(d =>
+                         d.Mobile is not null && (d.Reaction.TargetMilliwatts < range.Minimum || d.Reaction.TargetMilliwatts > range.Maximum)))
             {
                 demand.Mobile!.Result = new("failed", Message: "The saved mobile power limit is outside the current GPU range.");
             }
@@ -499,7 +516,7 @@ internal sealed partial class WarningPowerService(
                 {
                     try
                     {
-                        if (!StillCurrent(frame))
+                        if (!StillCurrent(frame) || remote?.Token.IsCancellationRequested == true)
                         {
                             if (lease is null)
                             {
@@ -569,7 +586,7 @@ internal sealed partial class WarningPowerService(
 
         if (!StillCurrent(frame))
         {
-            if (requestedRestore)
+            if (requestedRestore && !restoreNow)
             {
                 _restore[gpu] = 0;
             }
@@ -589,11 +606,11 @@ internal sealed partial class WarningPowerService(
 
         try
         {
-            if (!StillCurrent(frame))
+            if (!StillCurrent(frame) || remote?.Token.IsCancellationRequested == true)
             {
                 Save(lease);
 
-                if (requestedRestore)
+                if (requestedRestore && !restoreNow)
                 {
                     _restore[gpu] = 0;
                 }
@@ -607,7 +624,7 @@ internal sealed partial class WarningPowerService(
         {
             Save(lease);
 
-            if (requestedRestore)
+            if (requestedRestore && !restoreNow)
             {
                 _restore[gpu] = 0;
             }
@@ -632,8 +649,8 @@ internal sealed partial class WarningPowerService(
         var latest = _latest;
 
         return latest is not null && clock.GetElapsedTime(latest.Time) <= TimeSpan.FromSeconds(2)
-            && _driverGeneration == discovery.DriverGeneration && ReferenceEquals(_inventory, hardware.Latest)
-            && (frame.Demands.SequenceEqual(latest.Demands) || frame.Demands.ToHashSet().SetEquals(latest.Demands));
+                                  && _driverGeneration == discovery.DriverGeneration && ReferenceEquals(_inventory, hardware.Latest)
+                                  && (frame.Demands.SequenceEqual(latest.Demands) || frame.Demands.ToHashSet().SetEquals(latest.Demands));
     }
 
     private void Save(PowerLease lease)
@@ -657,7 +674,8 @@ internal sealed partial class WarningPowerService(
     private void Write(IEnumerable<PowerLease> leases)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
-        SettingsProfileStore.WriteAtomically(_path, JsonSerializer.Serialize(new PowerJournal(_boot, [.. leases]), AppJsonContext.Default.PowerJournal));
+        SettingsProfileStore.WriteAtomically(_path,
+            JsonSerializer.Serialize(new PowerJournal(_boot, [.. leases]), AppJsonContext.Default.PowerJournal));
     }
 
     private void CloseSession(string gpu)

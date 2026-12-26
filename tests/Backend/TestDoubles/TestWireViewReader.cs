@@ -36,6 +36,8 @@ internal sealed class TestWireViewReader(WireViewTestState state) : IWireViewDev
 
     public byte[]? ReadConfigRaw() => Access<byte[]?>(() => state.ConfigReadFails ? null : [0xEF, 0x05, 0x02, 0x41]);
 
+    public bool ClearIdentifiedFaults(string hardwareId) => ReadIdentifiedConfig()?.HardwareId == hardwareId && ClearFaults(0, 0);
+
     public bool ClearFaults(ushort faultStatusMask, ushort faultLogMask) =>
         Access(() =>
         {
