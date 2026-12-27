@@ -262,7 +262,7 @@ internal static class MobileAccessTests
         var discovery = new ProfileGpuDiscovery(clock, NullLogger<ProfileGpuDiscovery>.Instance);
         using var power = new WarningPowerService(configuration, discovery, clock, NullLogger<WarningPowerService>.Instance,
             new TestWarningHardware(), id => id == gpuId ? driver : throw new ArgumentException("Wrong test GPU."));
-        var shutdown = new WarningShutdownCoordinator(configuration, clock, actuator, NullLogger<WarningShutdownCoordinator>.Instance);
+        var shutdown = new WarningShutdownCoordinator(NullLogger<WarningShutdownCoordinator>.Instance, configuration, clock, actuator);
         var paths = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["SettingsProfiles:Directory"] = root }).Build();
         var settingsStore = new SettingsProfileStore(paths, NullLogger<SettingsProfileStore>.Instance);
         var profiles = new DeviceWarningProfileStore(TestHardwareCatalog.Installed, settingsStore, NullLogger<DeviceWarningProfileStore>.Instance);

@@ -129,7 +129,7 @@ internal sealed class WarningShutdownCoordinator(
         }
 
         ShutdownAt = _countdowns.Count == 0 ? null : _countdowns.Values.Min(timer => timer.Start.AddSeconds(timer.Profile.ShutdownAfterSeconds!.Value));
-        
+
         if (due is null)
         {
             return;

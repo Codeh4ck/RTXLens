@@ -1,3 +1,4 @@
+using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using RTXLens.App.Views.Configuration;
@@ -21,6 +22,7 @@ internal sealed partial class ShellWindow
     private void SetFleetAvailability(bool enabled)
     {
         FleetTab.IsVisible = enabled;
+        MainNavigation.Classes.Set("compact-fleet", enabled && MainNavigation.Bounds.Width < 1260);
         _fleetGeneration++;
 
         if (enabled)
@@ -43,6 +45,16 @@ internal sealed partial class ShellWindow
         if (_page == Page.Fleet)
         {
             Navigate(Page.Hardware, _model.Dashboard.ReportingPanels.FirstOrDefault());
+        }
+    }
+
+    private void NavigationSizeChanged(object? sender, SizeChangedEventArgs args)
+    {
+        MainNavigation.Classes.Set("compact-fleet", args.NewSize.Width < 1260 && FleetTab.IsVisible);
+
+        if (FleetTab.IsChecked == true)
+        {
+            FleetTab.BringIntoView();
         }
     }
 
@@ -108,7 +120,12 @@ internal sealed partial class ShellWindow
     internal void UpdateFleet(FleetDashboard dashboard)
     {
         _fleetDashboard = dashboard;
-        FleetTab.IsVisible = true;
+
+        if (!FleetTab.IsVisible)
+        {
+            FleetTab.IsVisible = true;
+            MainNavigation.Classes.Set("compact-fleet", MainNavigation.Bounds.Width < 1260);
+        }
 
         (PageHost.Content as FleetDashboardPage)?.Update(dashboard);
 

@@ -423,6 +423,10 @@ internal sealed partial class ShellWindow : LensWindow
         PerformanceTab.IsChecked = page == Page.Performance;
         EventLogTab.IsChecked = page == Page.EventLog;
         FleetTab.IsChecked = page == Page.Fleet;
+        if (page == Page.Fleet)
+        {
+            FleetTab.BringIntoView();
+        }
 
         _model.RefreshPresentation(force: true);
 

@@ -356,7 +356,7 @@ internal static class DeviceWarningProfileTests
             var file = new RuntimeConfigurationFile(Path.Combine(root.FullName, "settings.json"));
             var clock = new TestTimeProvider();
             var action = new FakeShutdown(Path.Combine(root.FullName, "last-warning-shutdown.json"));
-            var coordinator = new WarningShutdownCoordinator(file, clock, action, NullLogger<WarningShutdownCoordinator>.Instance);
+            var coordinator = new WarningShutdownCoordinator(NullLogger<WarningShutdownCoordinator>.Instance, file, clock, action);
             var limits = ConnectorWarningLimits.From(SettingsProfile.Rtx5090);
             var start = WarningTestData.Start;
             var slower = Candidate("gpu-1", 5);
@@ -366,7 +366,7 @@ internal static class DeviceWarningProfileTests
             coordinator.Evaluate([slower with { ObservedAt = start.AddSeconds(6) }]);
             TestAssert.Equal(1, action.Count);
             clock.Advance(TimeSpan.FromMinutes(1));
-            var reason = new WarningShutdownCoordinator(file, clock, action, NullLogger<WarningShutdownCoordinator>.Instance).ReadAfterBoot()!;
+            var reason = new WarningShutdownCoordinator(NullLogger<WarningShutdownCoordinator>.Instance, file, clock, action).ReadAfterBoot()!;
             TestAssert.Equal("gpu-2", reason.ProfileName);
             TestAssert.True(reason.Detail.Contains("gpu-1") && reason.Detail.Contains("gpu-2"), "Keep both devices in the shutdown report.");
 
@@ -387,7 +387,7 @@ internal static class DeviceWarningProfileTests
         var reasonPath = Path.Combine(path, "last-warning-shutdown.json");
         var clock = new TestTimeProvider();
         var action = new FakeShutdown(reasonPath);
-        var coordinator = new WarningShutdownCoordinator(configurationFile, clock, action, NullLogger<WarningShutdownCoordinator>.Instance);
+        var coordinator = new WarningShutdownCoordinator(NullLogger<WarningShutdownCoordinator>.Instance, configurationFile, clock, action);
         var evaluator = new DeviceWarningEvaluator(TestHardwareCatalog.Installed.Find);
         var configuration = Configuration();
         var profile = Msi with { ShutdownAfterSeconds = 2 };
@@ -410,7 +410,7 @@ internal static class DeviceWarningProfileTests
             TestAssert.Equal(null, coordinator.ReadAfterBoot());
 
             clock.Advance(TimeSpan.FromMinutes(1));
-            var restarted = new WarningShutdownCoordinator(configurationFile, clock, action, NullLogger<WarningShutdownCoordinator>.Instance);
+            var restarted = new WarningShutdownCoordinator(NullLogger<WarningShutdownCoordinator>.Instance, configurationFile, clock, action);
             var reason = restarted.ReadAfterBoot() ?? throw new InvalidOperationException("The next boot should see the reason.");
             TestAssert.Equal("MSI PSU connector 2", reason.Source);
             TestAssert.Equal(profile.Name, reason.ProfileName);
@@ -453,8 +453,8 @@ internal static class DeviceWarningProfileTests
                 var reason = Path.Combine(root.FullName, "last-warning-shutdown.json");
                 Directory.CreateDirectory(reason); // Make the atomic file replacement fail before any command can run.
                 var action = new FakeShutdown(reason, outcome);
-                var coordinator = new WarningShutdownCoordinator(new RuntimeConfigurationFile(Path.Combine(root.FullName, "settings.json")),
-                    new TestTimeProvider(), action, NullLogger<WarningShutdownCoordinator>.Instance);
+                var coordinator = new WarningShutdownCoordinator(NullLogger<WarningShutdownCoordinator>.Instance, new RuntimeConfigurationFile(Path.Combine(root.FullName, "settings.json")),
+                    new TestTimeProvider(), action);
                 var evaluator = new DeviceWarningEvaluator(TestHardwareCatalog.Installed.Find);
                 var profile = Msi with { ShutdownAfterSeconds = 2 };
                 var configuration = Configuration();

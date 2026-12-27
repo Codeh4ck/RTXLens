@@ -25,9 +25,9 @@ internal sealed partial class FleetNode
         public DateTimeOffset LastPoint { get; set; }
     }
 
-    private void RecordActivity(Guid link, string description)
+    private void RecordActivity(Guid link, string description, string category = "Connection")
     {
-        var item = new FleetActivity(link, DateTimeOffset.UtcNow, description);
+        var item = new FleetActivity(link, DateTimeOffset.UtcNow, description) { Category = category };
 
         _archive?.SaveActivity(item);
         AddActivity(item);
@@ -179,7 +179,7 @@ internal sealed partial class FleetNode
                     peer.Permissions.HasFlag(FleetPermissions.History) ? report?.History ?? [] : [])
                 {
                     State = report?.State,
-                    LastReading = !connected ? report?.LastReading : null
+                    LastReading = sample is null && peer.Permissions.HasFlag(FleetPermissions.Monitor) ? report?.LastReading : null
                 });
             }
 

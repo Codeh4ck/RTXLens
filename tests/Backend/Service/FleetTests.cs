@@ -24,6 +24,8 @@ internal static class FleetTests
         return new(1, 1, now,
         [
             new(new("generic-nvidia", "card1", SensorComponent.GpuBoard, SensorMetric.Power), SensorUnit.Watts, 200, now),
+            new(new("generic-nvidia", "card1", SensorComponent.GpuMemory, SensorMetric.Temperature), SensorUnit.Celsius, 94, now),
+            new(new("generic-nvidia", "card1", SensorComponent.GpuCore, SensorMetric.Utilization), SensorUnit.Percent, 72, now),
             new(new("asus-astral", "card1", SensorComponent.GpuBoard, SensorMetric.Power), SensorUnit.Watts, 190, now),
             new(new("generic-nvidia", "card2", SensorComponent.GpuBoard, SensorMetric.Power), SensorUnit.Watts, 250, now),
             new(new("wireview-pro2", "wire", SensorComponent.GpuPin, SensorMetric.Current, 1), SensorUnit.Amperes, 9.4, now),
@@ -31,7 +33,10 @@ internal static class FleetTests
         ], [], [])
         {
             Warnings = new("test", 1, true,
-                [new("id", "wireview-pro2", "wire", "pin", "Pin current", "P1", WarningPhase.Active, "11111111111111111111111111111111", now, new(), 1, now)]),
+                [new("id", "wireview-pro2", "wire", "pin", "Pin current", "P1", WarningPhase.Active, "11111111111111111111111111111111", now, new(), 1, now)
+                {
+                    Thresholds = [new("Current", SensorUnit.Amperes, 9, 9.4, true) { Pin = 1 }]
+                }]),
             AdditionalSensors = [new(new("msi-psu", "psu", SensorComponent.PsuPin, SensorMetric.Current, 1, "2"), SensorUnit.Amperes, 5, now)]
         };
     }
@@ -111,6 +116,11 @@ internal static class FleetTests
             new(new("wireview-pro2", "W", null), "B", "Manual", now),
             new(new("msi-psu", "P", "2"), "A", "Manual", now)], [new("B", "Render")]), []);
         var data = FleetTelemetrySource.Project(sample, overview, FleetPermissions.All, true, now)!;
+        var summary = FleetTelemetrySource.Project(sample, overview, FleetPermissions.Monitor, false, now)!;
+        TestAssert.True(summary.Monitors is null && summary.Gpus.Single(g => g.Id == "A") is
+            { Usage: 72, VramCelsius: 94, DeviceId: "card1" }, "Fleet summary lacks VRAM or utilization.");
+        TestAssert.True(summary.Gpus.Single(g => g.Id == "B").VramCelsius is null, "Missing VRAM was fabricated.");
+        TestAssert.True(summary.Warnings.Single().Evidence is { Measured: 9.4, PinMask: 1 }, "Missing pin evidence.");
         TestAssert.Equal<double?>(450, data.BoardPower);
         TestAssert.Equal("Render", data.Gpus.Single(g => g.Id == "B").Name);
         TestAssert.True(data.Warnings is [{ GpuId: "B", Notify: true }], "Warning targeted the wrong GPU.");
@@ -118,7 +128,7 @@ internal static class FleetTests
             "Incorrect pin, stale reading or connector mapping.");
         TestAssert.True(FleetTelemetrySource.Project(sample, overview, FleetPermissions.History, true, now) is null, "History exposed telemetry.");
         TestAssert.True(FleetTelemetrySource.Project(sample, overview, FleetPermissions.Notifications, true, now)
-            is { Gpus.Length: 0, Monitors: null, Warnings: [{ Notify: true, GpuId: null }] }, "Notification exposed live readings.");
+            is { Gpus.Length: 0, Monitors: null, Warnings: [{ Notify: true, GpuId: null, Evidence: null, LastNotificationAt: null }] }, "Notification exposed live readings.");
         TestAssert.True(FleetTelemetrySource.Project(sample, overview, FleetPermissions.All, true, now.AddSeconds(6)) is null, "Stale sample survived.");
     }
 
@@ -415,6 +425,7 @@ internal static class FleetTests
         TestAssert.True(activity.Items.Any(a => a.Description.Contains("Simulated limit")), "Protection event was not archived.");
         var page = (await main.Client.GetFromJsonAsync<FleetHistoryPage>(history, token))!;
         TestAssert.Equal(100, page.Items.Length);
+        TestAssert.True(page.Items.Any(i => i.Evidence is not null), "The archived trigger lost its threshold.");
         TestAssert.Equal(25, (await main.Client.GetFromJsonAsync<FleetHistoryPage>($"{history}?before={page.Next}", token))!.Items.Length);
 
         await Task.Delay(600, token);

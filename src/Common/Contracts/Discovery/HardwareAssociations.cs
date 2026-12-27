@@ -136,7 +136,7 @@ public sealed record AssociationOverview(HardwareInventory Inventory, HardwareAs
 }
 
 public sealed record IdentificationRequest(Guid? Session, bool Stop = false);
-public sealed record IdentificationGpu(string DeviceId, string? HardwareId, Sensors.SensorReading[] Readings);
+public sealed record IdentificationGpu(string DeviceId, string? HardwareId, SensorReading[] Readings);
 public sealed record IdentificationFrame(Guid Session, IdentificationGpu[] Gpus);
 
 public sealed record DisplayRequest(string HardwareId, int Color, bool Rotate = false);

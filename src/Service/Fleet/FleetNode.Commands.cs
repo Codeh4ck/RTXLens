@@ -39,7 +39,7 @@ internal sealed partial class FleetNode
 
             if (command.Action != WorkstationAction.ReadOptions)
             {
-                RecordActivity(link, $"Requested · {WorkstationActions.Describe(command)}");
+                RecordActivity(link, $"Requested · {WorkstationActions.Describe(command)}", "Command");
                 _actions.Audit(peer, command, "Requested");
             }
         }
@@ -114,7 +114,7 @@ internal sealed partial class FleetNode
 
         if (command.Action != WorkstationAction.ReadOptions)
         {
-            RecordActivity(link, $"{WorkstationActions.Describe(command)} · {result.Outcome}");
+            RecordActivity(link, $"{WorkstationActions.Describe(command)} · {result.Outcome}", "Command");
             _actions.Audit(Workstation(link), command, result.Outcome.ToString());
         }
 

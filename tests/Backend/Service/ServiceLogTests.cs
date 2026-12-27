@@ -40,8 +40,7 @@ internal static class ServiceLogTests
         {
             var clock = new TestTimeProvider();
             using var input = new ActivityLoggerProvider(clock);
-            using var journal = new ServiceLogJournal(input, new RuntimeConfigurationFile(Path.Combine(root.FullName, "settings.json")),
-                new TestConfiguration(), clock, NullLogger<ServiceLogJournal>.Instance);
+            using var journal = new ServiceLogJournal(NullLogger<ServiceLogJournal>.Instance, new TestConfiguration(), input, new RuntimeConfigurationFile(Path.Combine(root.FullName, "settings.json")), clock);
             var logger = input.CreateLogger("Test");
             var detail = new string('x', 1000);
             void AddEvent() => logger.LogActivity(LogLevel.Information, "test.retention", "Test", "Retention workload.", detail);
@@ -113,7 +112,7 @@ internal static class ServiceLogTests
             await File.AppendAllTextAsync(path, "{\"sequence\":4,");
 
             using (var input = new ActivityLoggerProvider(clock))
-            using (var journal = new ServiceLogJournal(input, settings, new TestConfiguration(), clock, NullLogger<ServiceLogJournal>.Instance))
+            using (var journal = new ServiceLogJournal(NullLogger<ServiceLogJournal>.Instance, new TestConfiguration(), input, settings, clock))
             {
                 await journal.StartAsync(CancellationToken.None);
                 try
@@ -131,7 +130,7 @@ internal static class ServiceLogTests
             }
 
             using var recoveredInput = new ActivityLoggerProvider(clock);
-            using var recovered = new ServiceLogJournal(recoveredInput, settings, new TestConfiguration(), clock, NullLogger<ServiceLogJournal>.Instance);
+            using var recovered = new ServiceLogJournal(NullLogger<ServiceLogJournal>.Instance, new TestConfiguration(), recoveredInput, settings, clock);
             await recovered.StartAsync(CancellationToken.None);
             try
             {
@@ -272,7 +271,7 @@ internal static class ServiceLogTests
             await File.WriteAllLinesAsync(logPath, seed.Select(entry => JsonSerializer.Serialize(entry, AppJsonContext.Default.ServiceLogEntry)));
 
             using (var input = new ActivityLoggerProvider(clock))
-            using (var journal = new ServiceLogJournal(input, path, configuration, clock, NullLogger<ServiceLogJournal>.Instance))
+            using (var journal = new ServiceLogJournal(NullLogger<ServiceLogJournal>.Instance, configuration, input, path, clock))
             {
                 await journal.StartAsync(CancellationToken.None);
                 await WaitUntilAsync(() => journal.ReadHistory(0, 1).FirstSequence > 1);
@@ -282,7 +281,7 @@ internal static class ServiceLogTests
             TestAssert.True(new FileInfo(logPath).Length <= 1024 * 1024, "The configured size cap was not applied to the persisted history.");
 
             using var restartedInput = new ActivityLoggerProvider(clock);
-            using var restarted = new ServiceLogJournal(restartedInput, path, configuration, clock, NullLogger<ServiceLogJournal>.Instance);
+            using var restarted = new ServiceLogJournal(NullLogger<ServiceLogJournal>.Instance, configuration, restartedInput, path, clock);
             await restarted.StartAsync(CancellationToken.None);
 
             var page = restarted.ReadHistory(0, 250);

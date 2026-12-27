@@ -203,7 +203,7 @@ internal sealed partial class FleetNode
                     continue;
                 }
 
-                var item = new FleetActivity(link, reaction.Timestamp, reaction.Description);
+                var item = new FleetActivity(link, reaction.Timestamp, reaction.Description) { Category = "Protection" };
                 if (reaction.Timestamp == report.LastReaction && _activity.Contains(item))
                 {
                     continue;

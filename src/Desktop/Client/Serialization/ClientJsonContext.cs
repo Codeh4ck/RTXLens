@@ -25,7 +25,7 @@ namespace RTXLens.Client.Serialization;
 [JsonSerializable(typeof(Contracts.Fleet.EnrollmentInvitation))]
 [JsonSerializable(typeof(Contracts.Fleet.ManagerAccess))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetEndpoint[]))]
-[JsonSerializable(typeof(Contracts.Configuration.FleetManagementOptions))]
+[JsonSerializable(typeof(FleetManagementOptions))]
 [JsonSerializable(typeof(SensorSnapshot))]
 [JsonSerializable(typeof(Contracts.Warnings.WarningIncident[]))]
 [JsonSerializable(typeof(ServiceLogPage))]

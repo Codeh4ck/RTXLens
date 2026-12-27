@@ -1,4 +1,7 @@
 using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Media;
+using RTXLens.Contracts.Enums;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
@@ -37,79 +40,198 @@ internal sealed partial class FleetDashboardPage
             }
         });
 
-        actions.IsEnabled = pc.Connection == FleetConnection.Connected;
+        actions.IsEnabled = pc.Connection == FleetConnection.Connected && (Monitoring(pc) || !pc.Permissions.HasFlag(FleetPermissions.Monitor));
 
-        _body.Children.Add(Pair(Pair(Choice("← Fleet", false, () =>
-            {
-                SelectedLink = null;
-                _scroll.Offset = default;
+        var canAct = (pc.Permissions & (FleetPermissions.All & ~(FleetPermissions.Monitor | FleetPermissions.History | FleetPermissions.Notifications))) != 0;
 
-                Render();
-            }), Stack(Label(pc.Name, 22), Caption($"Remote   ·   {pc.Host}   ·   {pc.Connection}")), "Auto,*"),
-            Pair(Choice("Permissions", _permissions, () =>
+        var body = new StackPanel();
+
+        var panel = Surface(body);
+        panel.Padding = new Thickness(0);
+
+        _body.Children.Add(panel);
+
+        var back = Choice("← Fleet", false, () =>
+        {
+            SelectedLink = null;
+            _scroll.Offset = default;
+
+            Render();
+        });
+
+        AutomationProperties.SetName(back, "← Fleet");
+
+        back.Content = $"←  Back to {_tab.ToString().ToLowerInvariant()}";
+        back.HorizontalAlignment = HorizontalAlignment.Left;
+
+        var heading = Label("Workstation overview", 16);
+        heading.HorizontalAlignment = HorizontalAlignment.Center;
+
+        var state = Caption(Monitoring(pc) ? "Live readings" : Health(pc));
+        state.HorizontalAlignment = HorizontalAlignment.Right;
+
+        var title = Cells("*,Auto,*", back, heading, state);
+        title.Margin = new Thickness(12, 10);
+
+        body.Children.Add(title);
+
+        var health = Health(pc);
+
+        var color = health switch
+        {
+            "Warning" => "ErrorBrush",
+            "Healthy" => "PrimaryBrush",
+            "Stale" => "WarningBrush",
+            _ => "MutedTextBrush"
+        };
+
+        var identity = Cells("Auto,*", Computer(color), Tight(Label(pc.Name), Caption(pc.Host)));
+
+        var badge = Message(health == "Warning" ? $"{pc.Telemetry!.Warnings.Length} active" : health,
+            health switch
             {
-                _permissions = !_permissions;
-                Render();
-            }), actions, "Auto,Auto")));
+                "Warning" => "error",
+                "Healthy" => "success",
+                "Stale" => "warning",
+                _ => "info"
+            }, true);
+
+        body.Children.Add(Band(Pair(identity, Flow(badge, IconChoice("Permissions", "Protection", _permissions, () =>
+        {
+            _permissions = !_permissions;
+            Render();
+        }), canAct ? actions : IconTitle("Protection", "Read-only", "MutedTextBrush", 13))), 14));
 
         if (_permissions)
         {
-            _body.Children.Add(Section("Permissions granted on " + pc.Name, FleetView.PermissionChecklist(pc.Permissions)));
+            body.Children.Add(Section("Permissions granted on " + pc.Name, FleetView.PermissionChecklist(pc.Permissions)));
         }
 
-        if (pc.Connection != FleetConnection.Connected)
+        var live = Monitoring(pc);
+        if (!live)
         {
-            _body.Children.Add(Message(pc.LastSeen is { } seen ? $"Offline · Last seen {seen.LocalDateTime:g}" : pc.Connection.ToString()));
-            return;
-        }
+            var reason = !pc.Permissions.HasFlag(FleetPermissions.Monitor) ? "Live monitoring is disabled on this workstation." :
+                pc.LastReading is { } last ? $"{health} · Last known readings from {last.ObservedAt.LocalDateTime:g}. Excluded from live totals." :
+                pc.LastSeen is { } seen ? $"{health} · Last seen {seen.LocalDateTime:g}" : "Waiting for fresh readings.";
 
-        var sample = pc.Telemetry;
-        if (!pc.Permissions.HasFlag(FleetPermissions.Monitor) || sample is null)
-        {
-            _body.Children.Add(Message(!pc.Permissions.HasFlag(FleetPermissions.Monitor)
-                ? "Live monitoring is disabled on this workstation."
-                : "Waiting for fresh readings from this workstation.", "info"));
+            body.Children.Add(Band(Message(reason, "info")));
 
-            return;
-        }
-
-        if (_gpu is null && sample.Gpus.Length > 0 && !IsUnassigned(sample))
-        {
-            _gpu = sample.Gpus[0].Id;
-        }
-
-        Control[] cards =
-        [
-            .. sample.Gpus.Select((card, index) =>
+            if (Cards(pc).Length == 0)
             {
-                var button = Choice(card.Name, _gpu == card.Id, () =>
+                return;
+            }
+        }
+
+        var total = Live(() => Format(Power(Cards(Current(pc.LinkId))), "W"), 23);
+
+        var plot = Tight(Pair(Tight(Caption(live ? "Total GPU board power" : "Last recorded GPU board power"), total),
+            Live(
+                () => Current(pc.LinkId).PowerTrend is { Length: > 0 } trend ? $"{trend.Length} s   ·   Peak {Format(trend.Max(), "W")}" :
+                    live ? "" : "Saved snapshot", 13, "MutedTextBrush")));
+
+        if (live)
+        {
+            plot.Children.Add(Trend(pc.LinkId, total, 94));
+            plot.Children.Add(Pair(Live(() => $"−{Current(pc.LinkId).PowerTrend.Length} s", 12, "MutedTextBrush"), Caption("Now")));
+        }
+
+        body.Children.Add(Band(plot));
+
+        foreach (var (index, card) in Cards(pc).Index())
+        {
+            var warnings = pc.Telemetry?.Warnings.Where(w => w.GpuId == card.Id).ToArray() ?? [];
+            var targeted = warnings.Length > 0;
+            var viewing = _gpu == card.Id;
+
+            var name = Tight(Caption($"GPU {index + 1}"), Label(card.Name, 14));
+
+            var line = Cells("1.9*,1.2*,*,*,*,16", name, Tight(Caption("Board power"), Live(() => Format(ReadCard().Watts, "W"))),
+                Temperature(false), Temperature(true), Tight(Caption("Load"), Live(() => Format(ReadCard().Usage, "%"))),
+                live ? Marker("Next", viewing ? "PrimaryBrush" : "MutedTextBrush") : Caption(""));
+
+            var group = new StackPanel { Spacing = 6 };
+
+            if (live)
+            {
+                var choose = Choice(card.Name, false, () =>
                 {
-                    _gpu = card.Id;
+                    _gpu = viewing ? null : card.Id;
                     _source = null;
 
                     Render();
+
+                    if (!viewing)
+                    {
+                        _scroll.ScrollToEnd();
+                    }
                 });
 
-                button.HorizontalAlignment = HorizontalAlignment.Stretch;
-                button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                choose.Content = line;
+                choose.Classes.Add("column-sort");
+                choose.HorizontalAlignment = choose.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+                choose.Padding = new Thickness(0);
 
-                var count = sample.Warnings.Count(w => w.GpuId == card.Id);
-                var description = Stack(Label($"GPU {index + 1} · {card.Name}"),
-                    Live(() => Format(Gpu().CoreCelsius, "°C") + (count > 0 ? $"   ·   {count} active" : ""), 13,
-                        count > 0 ? "ErrorBrush" : "MutedTextBrush"));
+                AutomationProperties.SetName(choose, $"Inspect GPU {index + 1}");
 
-                button.Content = Pair(Pair(new Image { Source = Icon("connection-gpu"), Width = 70, Height = 40 }, description, "Auto,*"),
-                    Live(() => Format(Gpu().Watts, "W"), 17, "PrimaryBrush"));
+                group.Children.Add(choose);
+            }
+            else
+            {
+                group.Children.Add(line);
+            }
 
-                return button;
+            if (targeted)
+            {
+                var alerts = Flow();
 
-                FleetGpu Gpu() => Current(pc.LinkId).Telemetry!.Gpus[index];
-            })
-        ];
+                foreach (var warning in warnings)
+                {
+                    var value = warning.Evidence is { Measured: { } reading } evidence ? " · " + Reading(evidence, reading) : "";
+                    var alert = Choice(warning.Title + value, false, () => Inspect(pc.LinkId, warning));
 
-        if (cards.Length > 0)
+                    alert.Content = IconTitle(Symbol(warning.Evidence), warning.Title + value, "ErrorBrush", 13);
+                    alert[!BorderBrushProperty] = new DynamicResourceExtension("ErrorBrush");
+
+                    AutomationProperties.SetName(alert, warning.Title);
+
+                    alerts.Children.Add(alert);
+                }
+
+                group.Children.Add(alerts);
+            }
+
+            var section = Band(group, 13);
+            if (targeted)
+            {
+                section.Background = new SolidColorBrush(Color.FromArgb(17, 255, 121, 151));
+                section.BorderBrush = new SolidColorBrush(Color.FromArgb(110, 255, 121, 151));
+                section.BorderThickness = new Thickness(1);
+                section.CornerRadius = new CornerRadius(6);
+                section.Margin = new Thickness(10, 0, 10, 10);
+            }
+
+            if (viewing)
+            {
+                section[!BorderBrushProperty] = new DynamicResourceExtension("PrimaryBrush");
+            }
+
+            body.Children.Add(section);
+            continue;
+
+            FleetGpu ReadCard() => Cards(Current(pc.LinkId))[index];
+
+            Control Temperature(bool memory)
+            {
+                var alarm = warnings.Any(w => w.Evidence is { Unit: SensorUnit.Celsius } e && e.Vram == memory);
+
+                return Tight(Caption(memory ? "VRAM" : "Core"),
+                    Live(() => Format(memory ? ReadCard().VramCelsius : ReadCard().CoreCelsius, "°C"), 15, alarm ? "ErrorBrush" : "TextBrush"));
+            }
+        }
+
+        if (!live || pc.Telemetry is not { } sample)
         {
-            _body.Children.Add(AdaptiveCards(w => Math.Min(cards.Length, w < 850 ? 1 : w < 1350 ? 2 : 3), cards));
+            return;
         }
 
         if (sample.Monitors?.Any(m => m.GpuId is null) == true)
@@ -120,7 +242,13 @@ internal sealed partial class FleetDashboardPage
                 _source = sample.Monitors.First(m => m.GpuId is null).Source;
 
                 Render();
+                _scroll.ScrollToEnd();
             }));
+        }
+
+        if (_gpu is null && _source is null)
+        {
+            return;
         }
 
         foreach (var warning in sample.Warnings.Where(w => w.GpuId == _gpu || w.GpuId is null))
@@ -147,8 +275,9 @@ internal sealed partial class FleetDashboardPage
             Metric("Board power", () => Format(Read().Watts, "W")),
             Metric("GPU usage", () => Format(Read().Usage, "%")),
             Metric("Core temperature", () => Format(Read().CoreCelsius, "°C")),
-            Metric("VRAM used", () => Read() is { MemoryUsedMb: { } used, MemoryTotalMb: { } total }
-                ? $"{used / 1024:N2} / {total / 1024:N2} GB"
+            Metric("VRAM temperature", () => Format(Read().VramCelsius, "°C")),
+            Metric("VRAM used", () => Read() is { MemoryUsedMb: { } used, MemoryTotalMb: { } memoryTotal }
+                ? $"{used / 1024:N2} / {memoryTotal / 1024:N2} GB"
                 : "—"),
             Metric("Power limit", () => Format(Read().PowerLimit, "W"))));
 
@@ -161,10 +290,6 @@ internal sealed partial class FleetDashboardPage
 
         FleetGpu Read() => Current(pc.LinkId).Telemetry!.Gpus.First(g => g.Id == selected.Id);
     }
-
-    private bool IsUnassigned(FleetTelemetry sample) => _source is not null &&
-                                                        (sample.Monitors?.Any(m => m.Source == _source && m.GpuId is null) == true ||
-                                                         sample.Warnings.Any(w => w.Source == _source && w.GpuId is null));
 
     private Control Metric(string label, Func<string> value) =>
         Surface(Pair(Label(label), Live(value, 16, "PrimaryBrush")), fill: "InsetBrush");

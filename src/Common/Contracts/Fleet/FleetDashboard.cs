@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using RTXLens.Contracts.Enums;
+
 namespace RTXLens.Contracts.Fleet;
 
 public sealed record FleetDashboard(string Manager, FleetWorkstation[] Workstations, FleetActivity[] Activity);
@@ -43,7 +46,10 @@ public sealed record FleetActivityPage(FleetActivity[] Items, long? Next);
 
 public sealed record FleetHistoryPage(FleetIncident[] Items, long? Next);
 
-public sealed record FleetActivity(Guid LinkId, DateTimeOffset Timestamp, string Description);
+public sealed record FleetActivity(Guid LinkId, DateTimeOffset Timestamp, string Description)
+{
+    public string Category { get; init; } = "Connection";
+}
 
 public sealed record FleetTelemetry(FleetGpu[] Gpus, FleetWarning[] Warnings, FleetMonitor[]? Monitors)
 {
@@ -60,7 +66,11 @@ public sealed record FleetGpu(
     double? Usage = null,
     double? MemoryUsedMb = null,
     double? MemoryTotalMb = null,
-    double? PowerLimit = null);
+    double? PowerLimit = null,
+    double? VramCelsius = null)
+{
+    public string? DeviceId { get; init; }
+}
 
 public sealed record FleetSource(string PluginId, string DeviceId, string? ConnectorId);
 
@@ -73,6 +83,26 @@ public sealed record FleetWarning(
     string Title,
     string Detail,
     DateTimeOffset StartedAt,
-    bool Notify);
+    bool Notify)
+{
+    public FleetEvidence? Evidence { get; init; }
+    public DateTimeOffset? LastNotificationAt { get; init; }
+}
 
-public sealed record FleetIncident(Guid Id, string Title, string Source, DateTimeOffset StartedAt, DateTimeOffset? EndedAt, string Status);
+public sealed record FleetEvidence(
+    [property: JsonConverter(typeof(JsonStringEnumConverter<SensorUnit>))]
+    SensorUnit Unit,
+    double Limit,
+    double? Measured,
+    bool Minimum,
+    int PinMask,
+    bool Vram);
+
+public sealed record FleetIncident(Guid Id, string Title, string Source, DateTimeOffset StartedAt, DateTimeOffset? EndedAt, string Status)
+{
+    public FleetEvidence? Evidence { get; init; }
+    public string? DeviceId { get; init; }
+    public string? GpuDeviceId { get; init; }
+    public int? Connector { get; init; }
+    public string? Detail { get; init; }
+}

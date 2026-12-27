@@ -192,7 +192,7 @@ internal sealed class FleetTelemetrySource(
                 .Where(i => (i.EndedAt ?? i.StartedAt) >= since && (i.EndedAt ?? i.StartedAt, i.Id).CompareTo(_cursor) > 0)
                 .OrderBy(i => i.EndedAt ?? i.StartedAt).ThenBy(i => i.Id)
                 .Take(32)
-                .Select(i => new FleetIncident(i.Id, i.Title, i.Source, i.StartedAt, i.EndedAt, i.Status))
+                .Select(i => Incident(_history.WarningDetails(i.Id) ?? i))
                 .ToArray();
 
             if (page.Length < 32)
@@ -214,6 +214,51 @@ internal sealed class FleetTelemetrySource(
 
             return page;
         }
+    }
+
+    private static FleetIncident Incident(WarningIncident item)
+    {
+        var devices = item.GpuReadings
+            .Select(r => r.Identity.DeviceId)
+            .Distinct()
+            .Take(2)
+            .ToArray();
+
+        return new(item.Id, item.Title, item.Source, item.StartedAt, item.EndedAt, item.Status)
+        {
+            DeviceId = item.DeviceId,
+            Connector = item.Connector,
+            GpuDeviceId = item.Source is "generic-nvidia" or "asus-astral" ? item.DeviceId : devices.Length == 1 ? devices[0] : null,
+            Detail = item.Detail,
+            Evidence = Evidence(item.Thresholds, item.Title.Contains("VRAM", StringComparison.OrdinalIgnoreCase))
+        };
+    }
+
+    private static FleetEvidence? Evidence(WarningThreshold[] thresholds, bool vram)
+    {
+        var limit = thresholds.FirstOrDefault(t => t.OutsideLimit == true) ?? thresholds.FirstOrDefault();
+        if (limit is null)
+        {
+            return null;
+        }
+
+        var mask = limit.Pin is >= 1 and <= 6 ? 1 << (limit.Pin.Value - 1) : 0;
+        var measured = limit.Measured;
+
+        foreach (var pin in limit.OffendingPins)
+        {
+            if (pin.Pin is >= 1 and <= 6)
+            {
+                mask |= 1 << (pin.Pin - 1);
+            }
+
+            if (limit.Unit is SensorUnit.Amperes or SensorUnit.Volts && (!measured.HasValue || (limit.IsMinimum ? pin.Value < measured : pin.Value > measured)))
+            {
+                measured = pin.Value;
+            }
+        }
+
+        return new(limit.Unit, limit.Limit, measured, limit.IsMinimum, mask, vram);
     }
 
     internal static bool SameState(FleetStationState a, FleetStationState b) =>
@@ -310,6 +355,10 @@ internal sealed class FleetTelemetrySource(
                 where monitor || alert
                 let source = new FleetSource(state.PluginId, state.DeviceId, state.ConnectorId)
                 select new FleetWarning(state.EpisodeId, source, monitor ? Target(source) : null, state.Title, state.Detail, state.StartedAt, alert)
+                {
+                    Evidence = monitor ? Evidence(state.Thresholds, state.TypeId.EndsWith("/memory-temperature", StringComparison.Ordinal)) : null,
+                    LastNotificationAt = monitor ? state.LastNotificationAt : null
+                }
             ).ToList();
 
         return new(monitor ? [.. cards.Select(Card).DistinctBy(card => card.Id).Take(128)] : [],
@@ -357,10 +406,11 @@ internal sealed class FleetTelemetrySource(
 
             return new(Id(group.Key), name, Value(SensorComponent.GpuBoard, SensorMetric.Power),
                 Value(SensorComponent.GpuCore, SensorMetric.Temperature),
-                details ? Value(SensorComponent.GpuCore, SensorMetric.Utilization) : null,
+                Value(SensorComponent.GpuCore, SensorMetric.Utilization),
                 details ? Value(SensorComponent.GpuMemory, SensorMetric.MemoryUsed) : null,
                 details ? Value(SensorComponent.GpuMemory, SensorMetric.MemoryTotal) : null,
-                details ? Value(SensorComponent.GpuPowerLimits, SensorMetric.EnforcedPowerLimit) : null);
+                details ? Value(SensorComponent.GpuPowerLimits, SensorMetric.EnforcedPowerLimit) : null,
+                Value(SensorComponent.GpuMemory, SensorMetric.Temperature)) { DeviceId = group.Key };
 
             double? Value(SensorComponent component, SensorMetric metric) =>
                 ordered.FirstOrDefault(r => r.Identity.Component == component && r.Identity.Metric == metric)?.Value;

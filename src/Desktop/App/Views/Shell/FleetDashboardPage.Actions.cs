@@ -19,17 +19,19 @@ internal sealed partial class FleetDashboardPage
         private readonly CancellationTokenSource _closed = new();
         private readonly StackPanel _content = new() { Spacing = 10, Margin = new Thickness(18) };
         private readonly ScrollViewer _scroll;
+        private readonly WorkstationAction? _requested;
 
         private WorkstationOptions _options = new();
         private bool _busy;
 
         public RemoteActionsWindow(FleetWorkstation pc, string? gpuId, FleetSource? source,
-            Func<Guid, WorkstationCommand, CancellationToken, Task<WorkstationResult>> send)
+            Func<Guid, WorkstationCommand, CancellationToken, Task<WorkstationResult>> send, WorkstationAction? requested = null)
         {
             _pc = pc;
             _gpuId = gpuId;
             _wireViewId = source is { PluginId: "wireview-pro2" } ? source.DeviceId : null;
             _send = send;
+            _requested = requested;
 
             Title = "Remote actions · " + pc.Name;
             Width = 650;
@@ -77,10 +79,24 @@ internal sealed partial class FleetDashboardPage
         private async Task LoadAsync()
         {
             var result = await ExchangeAsync(new(Guid.NewGuid(), WorkstationAction.ReadOptions));
+
             if (result is { Outcome: CommandOutcome.Completed, Options: { } options })
             {
-                _options = options;
-                Menu();
+                if (_requested is { } requested)
+                {
+                    _options = options with
+                    {
+                        Gpus = [.. options.Gpus.Where(g => g.HardwareId == _gpuId || g.DeviceId == _gpuId)],
+                        WireViews = [.. options.WireViews.Where(w => w.DeviceId == _wireViewId)]
+                    };
+
+                    OpenRequested(requested);
+                }
+                else
+                {
+                    _options = options;
+                    Menu();
+                }
             }
             else if (result is not null)
             {
@@ -120,8 +136,49 @@ internal sealed partial class FleetDashboardPage
             }
         }
 
+        private void OpenRequested(WorkstationAction action)
+        {
+            if (_pc.Permissions.HasFlag(WorkstationCommand.Required(action)))
+            {
+                switch (action)
+                {
+                    case WorkstationAction.LimitPower when _options.Gpus is [var gpu] && gpu.Current > gpu.Minimum && gpu.Original is null:
+                        Power(_options.Gpus, false);
+                        return;
+                    case WorkstationAction.RestorePower when _options.Gpus is [{ Original: not null }]:
+                        Power(_options.Gpus, true);
+                        return;
+                    case WorkstationAction.ClearFaults when _options.WireViews.Length == 1:
+                        Faults();
+                        return;
+                    case WorkstationAction.RunSafeguard when _options.Actions.Length > 0:
+                        Safeguard();
+                        return;
+                    case WorkstationAction.SaveProfile when _options.Sources.Length > 0:
+                        Profiles();
+                        return;
+                    case WorkstationAction.Shutdown:
+                        ReviewShutdown();
+                        return;
+                }
+            }
+
+            Page("Action unavailable", Message("The Agent has no eligible target for this action. Check its permissions and device state."),
+                Choice("Close", false, Close));
+        }
+
+        private void ReviewShutdown() =>
+            Review(new(Guid.NewGuid(), WorkstationAction.Shutdown), "Shut down PC", _pc.Name,
+                "Request immediate Windows shutdown. Unsaved work may be lost.", Menu);
+
         private void Menu()
         {
+            if (_requested.HasValue)
+            {
+                Close();
+                return;
+            }
+
             var lower = _options.Gpus.Where(g => g.Current > g.Minimum && g.Original is null).ToArray();
             var restore = _options.Gpus.Where(g => g.Original.HasValue).ToArray();
 
@@ -137,8 +194,7 @@ internal sealed partial class FleetDashboardPage
                 Row(WorkstationAction.RunSafeguard, "Safeguard+", "Run an action approved on this PC", "Select action",
                     Safeguard, _options.Actions.Length == 0 ? "No actions approved by the Agent" : null),
                 Row(WorkstationAction.Shutdown, "Shut down PC", "Windows shutdown · Unsaved work may be lost", "Shut down",
-                    () => Review(new(Guid.NewGuid(), WorkstationAction.Shutdown), "Shut down PC", _pc.Name,
-                        "Request immediate Windows shutdown. Unsaved work may be lost.", Menu)),
+                    ReviewShutdown),
                 Footer(ActionButton("Refresh actions", "refresh", LoadAsync), Choice("Close", false, Close)));
         }
 

@@ -6,6 +6,19 @@ namespace RTXLens.App.Controls;
 
 internal sealed class PowerTrace(TextBlock reading) : Control
 {
+    public static readonly StyledProperty<IBrush?> LineBrushProperty = AvaloniaProperty.Register<PowerTrace, IBrush?>(nameof(LineBrush));
+
+    static PowerTrace()
+    {
+        AffectsRender<PowerTrace>(LineBrushProperty);
+    }
+
+    public IBrush? LineBrush
+    {
+        get => GetValue(LineBrushProperty);
+        set => SetValue(LineBrushProperty, value);
+    }
+
     public int Seconds { get; set; }
     public IReadOnlyDictionary<int, double>? Samples { get; set; }
 
@@ -18,7 +31,7 @@ internal sealed class PowerTrace(TextBlock reading) : Control
 
         var min = samples.Values.Min();
         var span = Math.Max(0.5, samples.Values.Max() - min);
-        var brush = reading.Foreground as ISolidColorBrush ?? Brushes.Teal;
+        var brush = (LineBrush ?? reading.Foreground) as ISolidColorBrush ?? Brushes.Teal;
         var pen = new Pen(brush, 2);
         var grid = new Pen(brush, 1, DashStyle.Dash);
 

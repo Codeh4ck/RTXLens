@@ -90,6 +90,8 @@ internal sealed class MobileHistoryEndpoints(MobileWarningHistory warnings, Safe
         return Results.Json(new { items = page.Take(PageSize), next = page.Length > PageSize ? Cursor(page[PageSize - 1]) : null }, Json);
     }
 
+    internal WarningIncident? WarningDetails(Guid id) => warnings.Find(id, Cutoff());
+
     internal WarningIncident[] WarningSummaries() => warnings.Summaries(Cutoff());
 
     public IEnumerable<WarningIncident> Summaries() => warnings.Summaries(Cutoff()).Concat((safeguard.Notices ?? []).Select(notice =>

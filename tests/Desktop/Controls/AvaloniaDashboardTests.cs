@@ -428,11 +428,29 @@ internal static class AvaloniaDashboardTests
         shell.Dashboard.Connection = "Service connected";
         var now = DateTimeOffset.UtcNow;
         var wire = new FleetSource("wireview-pro2", "WW-02", null);
-        var warning = new FleetWarning("episode", wire, "gpu2", "High pin current", "P1 9.40 A · Limit 9.00 A", now.AddMinutes(-2), false);
+        var warning = new FleetWarning("episode", wire, "gpu2", "High pin current", "P1 9.40 A · Limit 9.00 A", now.AddMinutes(-2), false)
+        {
+            Evidence = new(SensorUnit.Amperes, 9, 9.4, false, 1, false)
+        };
+        var voltage = new FleetWarning("low", wire, "gpu2", "Low pin voltage", "P4 11.24 V", now.AddMinutes(-4), false)
+        {
+            Evidence = new(SensorUnit.Volts, 11.5, 11.24, true, 8, false)
+        };
+        var core = new FleetWarning("core", new("generic-nvidia", "slot1", null), "gpu1", "High core temperature",
+            "Core 83 °C", now.AddMinutes(-7), false)
+        {
+            Evidence = new(SensorUnit.Celsius, 80, 83, false, 0, false),
+            LastNotificationAt = now.AddMinutes(-7)
+        };
+        var vram = new FleetWarning("vram", new("generic-nvidia", "slot2", null), "gpu2", "High VRAM temperature",
+            "Memory 94 °C", now.AddMinutes(-5), false)
+        {
+            Evidence = new(SensorUnit.Celsius, 90, 94, false, 0, true)
+        };
         var sample = new FleetTelemetry([
-            new("gpu1", "ROG Astral RTX 5090", 289, 61, 58, 11200, 32768, 575),
-            new("gpu2", "ROG Astral RTX 5090", 432, 73, 96, 27443, 32768, 575)
-        ], [warning], [
+            new("gpu1", "RTX 5090", 386, 83, 96, 11200, 32768, 575, 91) { DeviceId = "slot1" },
+            new("gpu2", "RTX 5090", 335, 73, 92, 27443, 32768, 575, 86) { DeviceId = "slot2" }
+        ], [warning, voltage, core], [
             new(wire, "gpu2", "WireView 2", [9.4, 5.1, 5.2, 5.1, 5.1, 5.1], 12, 9),
             new(new("asus-astral","slot2",null), "gpu2", "ROG Astral", [9.3, 5, 5.3, 5, 5.1, 5.1], 12, 9),
             new(new("msi-psu","psu","2"), "gpu2", "MSI MPG Ai1300TS", [9.44, 5.2, 5.2, 5.2, 5.1, 5.1], null, 9)
@@ -440,17 +458,39 @@ internal static class AvaloniaDashboardTests
         var render = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "RENDER-01", "192.168.1.42", FleetConnection.Connected,
             FleetPermissions.All & ~(FleetPermissions.Shutdown | FleetPermissions.Notifications), now, sample,
             [390,410,402,419,486,523,501,512,602,620,672,651,690,712,701,721],
-            [new(Guid.NewGuid(), "High pin current", "WireView Pro II", now.AddHours(-2), now.AddMinutes(-115), "Cleared")]);
+            [new(Guid.NewGuid(), "High pin current", "WireView Pro II", now.AddHours(-2), now.AddMinutes(-115), "Cleared")
+            {
+                Evidence = warning.Evidence, DeviceId = "WW-02", GpuDeviceId = "slot2", Detail = warning.Detail
+            }, new(Guid.NewGuid(), "High VRAM temperature", "NVIDIA", now.AddDays(-1), now.AddDays(-1).AddMinutes(3), "Cleared")
+            {
+                Evidence = vram.Evidence, GpuDeviceId = "slot1"
+            }])
+        {
+            State = new([], [], 1, true, [], [new("slot1", 575000, 300000)], null)
+        };
         var studio = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "STUDIO-02", "192.168.1.24", FleetConnection.Connected,
-            FleetPermissions.Monitor, now, new([new("gpu1","RTX 5080",200,60),new("gpu2","RTX 5090",260,65)],[],null),
+            FleetPermissions.Monitor, now, new([new("gpu1","RTX 5090",274,65,84,VramCelsius: 78),new("gpu2","RTX 5080",186,58,72,VramCelsius: 94)],[vram],null),
             [310,301,318,384,420,431,451,410,433,416,420,426,435,460], []);
         var gaming = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "GAMING-PC", "100.64.0.8", FleetConnection.Connected,
-            FleetPermissions.Monitor, now, new([new("gpu1","RTX 5090",55,34)],[],null),
-            [49,51,50,53,52,48,53,54,50,49,53,55], []);
+            FleetPermissions.Monitor, now, new([new("gpu1","RTX 5080",247,62,81,VramCelsius: 76)],[],null),
+            [180,242,208,223,227,217,248,255,233,251,226,247], []);
+        var editing = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "EDIT-01", "192.168.1.12", FleetConnection.Connected,
+            FleetPermissions.Monitor, now, new([new("gpu1","RTX 5070",48,38,12,VramCelsius: 46)],[],null),
+            [40,43,41,49,42,43,42,48,53,49,46,48], []);
         var office = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "OFFICE-PC", "192.168.1.68", FleetConnection.Offline,
-            FleetPermissions.Monitor, now.AddHours(-2), null, [], []);
-        var dashboard = new FleetDashboard("BATTLESTATION", [render, studio, gaming, office],
-            [new(office.LinkId, now.AddHours(-2), "Disconnected"), new(render.LinkId, now.AddHours(-3), "Connected")]);
+            FleetPermissions.Monitor, now.AddHours(-2), null, [], [])
+        {
+            LastReading = new(now.AddHours(-2), [new("gpu1", "RTX 4080", 32, 34, 4, VramCelsius: 40)])
+        };
+        var lab = office with
+        {
+            LinkId = Guid.NewGuid(), MachineId = Guid.NewGuid(), Name = "LAB-03", Host = "192.168.1.63",
+            Connection = FleetConnection.Connected, LastSeen = now.AddSeconds(-9),
+            LastReading = new(now.AddSeconds(-9), [new("gpu1", "RTX 4090", 156, 56, 48, VramCelsius: 64)])
+        };
+        var dashboard = new FleetDashboard("BATTLESTATION", [render, studio, gaming, office, lab, editing],
+            [new(render.LinkId, now.AddMinutes(-6), "GPU power limit applied · 300 W") { Category = "Protection" },
+                new(office.LinkId, now.AddHours(-2), "Disconnected"), new(render.LinkId, now.AddHours(-3), "Connected")]);
         var window = new ShellWindow(shell) { Width = 1340, Height = 920, RequestedThemeVariant = ThemeVariant.Dark };
         window.Show();
         try
@@ -459,7 +499,7 @@ internal static class AvaloniaDashboardTests
             TestAssert.False(tab.IsVisible, "Fleet should be hidden until the manager role is enabled.");
             window.UpdateFleet(dashboard);
             var visibleTabs = window.GetVisualDescendants().OfType<RadioButton>().Where(b => b.GroupName == "MainTabs" && b.IsVisible);
-            TestAssert.Equal(tab, visibleTabs.Last());
+            TestAssert.Equal(tab, visibleTabs.TakeWhile(b => b.Name != "WarningsTab").Last());
             AvaloniaControlsTests.InvokeButton(tab);
             void Capture(string name)
             {
@@ -471,12 +511,17 @@ internal static class AvaloniaDashboardTests
             void Click(string text)
             {
                 var control = window.GetVisualDescendants().OfType<FleetDashboardPage>().Single()
-                    .GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, text));
+                    .GetVisualDescendants().OfType<Button>().First(b => Equals(b.Content, text) || AutomationProperties.GetName(b) == text);
                 AvaloniaControlsTests.InvokeButton(control);
                 window.UpdateLayout();
             }
 
             Capture("dashboard");
+            window.Width = 1024;
+            window.Height = 963;
+            Capture("reference");
+            window.Width = 1340;
+            window.Height = 920;
             TestAssert.True(window.FleetWarningPopup is null, "Monitoring alone must not produce a popup.");
             var authorized = dashboard with
             {
@@ -498,9 +543,89 @@ internal static class AvaloniaDashboardTests
             TestAssert.True(window.FleetWarningPopup is null, "Repeated sample reopened the dismissed episode.");
             window.UpdateFleet(dashboard);
             window.UpdateLayout();
-            Click("Inspect GPU");
             var page = window.GetVisualDescendants().OfType<FleetDashboardPage>().Single();
+            bool Shows(string text) => page.GetVisualDescendants().OfType<TextBlock>().Any(label => label.Text == text);
+            TestAssert.True(Shows("94 °C") && Shows("83 °C") && Shows($"{1476:N0} W"),
+                "Peaks or live totals are wrong.");
+            Click("Peak VRAM");
+            Capture("sort-vram");
+            window.Width = 1024;
+            window.Height = 963;
+            Capture("reference-sort");
+            var studioRow = page.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "View STUDIO-02 · Warning");
+            AvaloniaControlsTests.InvokeButton(studioRow);
+            Capture("overview");
+            TestAssert.True(Shows("Workstation overview") && Shows("Read-only"), "The read-only overview must open before inspection.");
+            Click("← Fleet");
+            window.Width = 1340;
+            window.Height = 920;
+            window.UpdateLayout();
+            string FirstRow() => page.GetVisualDescendants().OfType<Button>().Select(button => AutomationProperties.GetName(button))
+                .First(name => name?.StartsWith("View ", StringComparison.Ordinal) == true && name.Contains('·'))!;
+            TestAssert.Equal("View STUDIO-02 · Warning", FirstRow());
+            var hotter = sample with { Gpus = [sample.Gpus[0], sample.Gpus[1] with { VramCelsius = 96 }] };
+            window.UpdateFleet(dashboard with { Workstations = [render with { Telemetry = hotter }, studio, gaming, office, lab, editing] });
+            window.UpdateLayout();
+            TestAssert.Equal("View RENDER-01 · Warning", FirstRow());
+            window.UpdateFleet(dashboard);
+            window.UpdateLayout();
+            ComboBox FilterBy(string name) => page.GetVisualDescendants().OfType<ComboBox>().Single(c => AutomationProperties.GetName(c) == name);
+            FilterBy("Filter by health").SelectedIndex = 3;
+            Capture("stale");
+            TestAssert.True(Shows("LAB-03") && !Shows("OFFICE-PC"), "Stale and offline filters were mixed.");
+            FilterBy("Filter by health").SelectedIndex = 0;
+            var search = page.GetVisualDescendants().OfType<TextBox>().Single(box => box.PlaceholderText == "Search PC, IP or GPU");
+            search.Text = "4080";
+            Dispatcher.UIThread.RunJobs();
+            Capture("search");
+            TestAssert.True(Shows("OFFICE-PC") && !Shows("GAMING-PC"), "Search did not filter last readings.");
+            var offline = page.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "View OFFICE-PC · Offline");
+            AvaloniaControlsTests.InvokeButton(offline);
+            Capture("offline");
+            Click("← Fleet");
+            Click("View warnings");
+            Capture("warnings");
+            FilterBy("All warnings").SelectedIndex = 3;
+            Capture("temperature");
+            TestAssert.True(Shows("High VRAM temperature") && Shows("High core temperature") && !Shows("Low pin voltage"),
+                "Incorrect temperature filter.");
+            FilterBy("All warnings").SelectedIndex = 0;
+            window.Height = 1280;
+            window.UpdateLayout();
+            TestAssert.Equal(3, page.GetVisualDescendants().OfType<Button>().Count(b => AutomationProperties.GetName(b) == "Remote actions"));
+            Click("Permissions");
+            Capture("warning-permissions");
+            TestAssert.Equal(9, page.GetVisualDescendants().OfType<CheckBox>().Count(c => !c.IsEnabled));
+            Click("Permissions");
+            Click("Remote actions");
+            window.Width = 1024;
+            window.Height = 1050;
+            Capture("warning-actions");
+            window.Height = 1280;
+            window.Width = 1340;
+            Click("Limit GPU power");
+            var scoped = window.OwnedWindows.OfType<FleetDashboardPage.RemoteActionsWindow>().Single();
+            Dispatcher.UIThread.RunJobs();
+            scoped.UpdateLayout();
+            TestAssert.Equal(1, scoped.GetVisualDescendants().OfType<ComboBox>().Single().ItemCount);
+            AvaloniaControlsTests.Capture(scoped, screenshots, "fleet-warning-limit.png");
+            scoped.Close();
+            Dispatcher.UIThread.RunJobs();
+            Click("Clear WireView faults");
+            scoped = window.OwnedWindows.OfType<FleetDashboardPage.RemoteActionsWindow>().Single();
+            Dispatcher.UIThread.RunJobs();
+            scoped.UpdateLayout();
+            TestAssert.Equal(0, scoped.GetVisualDescendants().OfType<ComboBox>().Single().SelectedIndex);
+            AvaloniaControlsTests.Capture(scoped, screenshots, "fleet-warning-faults.png");
+            scoped.Close();
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.Equal(0, sent.Count);
+            Click("Remote actions");
+            Click("Details");
+            Capture("warning-details");
+            Click("Inspect GPU");
             TestAssert.Equal<Guid?>(render.LinkId, page.SelectedLink);
+            window.Height = 1680;
             Capture("workstation");
             Click("Remote actions");
             var remote = window.OwnedWindows.OfType<FleetDashboardPage.RemoteActionsWindow>().Single();
@@ -570,6 +695,7 @@ internal static class AvaloniaDashboardTests
             Click("MSI PSU · Connector 2");
             TestAssert.Equal($"{9.44:N2} A", window.GetVisualDescendants().OfType<PinBar>().First().Reading);
             Click("Permissions");
+            window.Height = 1940;
             Capture("workstation-permissions");
             TestAssert.Equal(9, page.GetVisualDescendants().OfType<CheckBox>().Count(c => !c.IsEnabled));
             window.UpdateFleet(dashboard with { Workstations = [render with { Telemetry = null }, studio, gaming, office] });
@@ -578,15 +704,28 @@ internal static class AvaloniaDashboardTests
             window.UpdateFleet(dashboard);
             window.UpdateLayout();
             Click("← Fleet");
-            Click("Warnings");
-            Capture("warnings");
+            window.Height = 960;
             Click("History");
             Capture("history");
+            Click("Details");
+            Capture("incident");
+            window.Height = 1130;
             Click("Activity");
             Capture("activity");
+            Click("View incident");
+            TestAssert.True(Shows(warning.Detail), "Activity did not open the correct incident.");
+            Click("Activity");
+            Click("View warning");
+            Capture("activity-link");
+            TestAssert.True(Shows(warning.Detail), "Warning event did not open the matching warning.");
             Click("Workstations");
+            page.GetVisualDescendants().OfType<TextBox>().Single(box => box.PlaceholderText == "Search PC, IP or GPU").Text = "";
+            Dispatcher.UIThread.RunJobs();
             window.Width = 740;
+            window.Height = 1460;
             Capture("compact");
+            Click("Warnings");
+            Capture("compact-warnings");
             ClickShellAction(window, "Manage PCs");
             window.UpdateLayout();
             TestAssert.True(window.GetVisualDescendants().OfType<FleetView>().Any(), "Manage PCs did not open Fleet configuration.");

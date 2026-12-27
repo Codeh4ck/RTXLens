@@ -1,5 +1,5 @@
-using System.Globalization;
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
@@ -17,7 +17,7 @@ internal sealed partial class FleetDashboardPage : UserControl
 
     private readonly Action _manage;
     private readonly Func<Guid, WorkstationCommand, CancellationToken, Task<WorkstationResult>> _send;
-    private readonly StackPanel _body = new() { Spacing = 14, Margin = new Thickness(0, 0, 8, 8) };
+    private readonly StackPanel _body = new() { Spacing = 10, Margin = new Thickness(0, 0, 8, 8) };
     private readonly ScrollViewer _scroll;
     private readonly List<Action> _refresh = [];
 
@@ -26,6 +26,8 @@ internal sealed partial class FleetDashboardPage : UserControl
     private string? _gpu;
     private FleetSource? _source;
     private bool _permissions;
+    private StackPanel? _results;
+    private int _summaryBindings;
 
     public Guid? SelectedLink { get; private set; }
 
@@ -50,6 +52,7 @@ internal sealed partial class FleetDashboardPage : UserControl
     {
         _dashboard = null;
 
+        _results = null;
         _refresh.Clear();
         _body.Children.Clear();
 
@@ -64,24 +67,42 @@ internal sealed partial class FleetDashboardPage : UserControl
         {
             yield return (pc.LinkId, pc.Name, pc.Host, pc.Permissions, pc.Connection, pc.Telemetry is null);
 
-            if (pc.Connection != FleetConnection.Connected)
+            if (pc.Telemetry is null)
             {
-                yield return pc.LastSeen;
+                yield return (pc.LastSeen, pc.LastReading?.ObservedAt);
             }
 
             foreach (var warning in pc.Telemetry?.Warnings ?? [])
             {
-                yield return warning;
+                if (_tab is SectionTab.Warnings or SectionTab.Activity || SelectedLink == pc.LinkId)
+                {
+                    yield return warning;
+                }
+                else
+                {
+                    yield return (warning.EpisodeId, warning.GpuId, warning.Title, warning.Source, warning.StartedAt, warning.Evidence?.Unit,
+                        warning.Evidence?.Vram, warning.Evidence?.PinMask);
+                }
+            }
+
+            if (_tab == SectionTab.Warnings && SelectedLink is null)
+            {
+                yield return pc.State?.ShutdownAt;
+
+                foreach (var limit in pc.State?.HeldLimits ?? [])
+                {
+                    yield return limit;
+                }
+            }
+
+            foreach (var card in Cards(pc))
+            {
+                yield return (card.Id, card.Name, card.DeviceId);
             }
 
             if (SelectedLink == pc.LinkId && pc.Telemetry is { } sample)
             {
                 yield return sample.Monitors is null;
-
-                foreach (var gpu in sample.Gpus)
-                {
-                    yield return (gpu.Id, gpu.Name);
-                }
 
                 foreach (var device in sample.Monitors ?? [])
                 {
@@ -89,7 +110,7 @@ internal sealed partial class FleetDashboardPage : UserControl
                 }
             }
 
-            if (_tab == SectionTab.History)
+            if (_tab is SectionTab.History or SectionTab.Activity)
             {
                 foreach (var incident in pc.History)
                 {
@@ -118,6 +139,12 @@ internal sealed partial class FleetDashboardPage : UserControl
         }
         else
         {
+            if (_results is not null && SelectedLink is null && _tab == SectionTab.Workstations && _sort >= 3
+                && !Ordered(dashboard).Select(pc => pc.LinkId).SequenceEqual(_rowOrder))
+            {
+                RenderResults();
+            }
+
             foreach (var refresh in _refresh)
             {
                 refresh();
@@ -129,6 +156,11 @@ internal sealed partial class FleetDashboardPage : UserControl
 
     private void Render()
     {
+        var focusSearch = _searchBox?.IsFocused == true;
+        var caret = _searchBox?.CaretIndex ?? 0;
+
+        _searchBox = null;
+        _results = null;
         _refresh.Clear();
         _body.Children.Clear();
 
@@ -137,18 +169,16 @@ internal sealed partial class FleetDashboardPage : UserControl
             return;
         }
 
-        if (dashboard.Workstations.FirstOrDefault(workstation => workstation.LinkId == SelectedLink) is { } pc)
+        var selected = dashboard.Workstations.FirstOrDefault(workstation => workstation.LinkId == SelectedLink);
+        if (selected is null)
         {
-            Workstation(pc);
-            return;
+            SelectedLink = null;
         }
-
-        SelectedLink = null;
 
         var count = dashboard.Workstations.Length;
 
         _body.Children
-            .Add(Pair(Stack(Label("Fleet", 22), Caption($"{dashboard.Manager}   ·   Manager   ·   {count} paired PCs")),
+            .Add(Pair(Tight(Label("Fleet", 22), Caption($"{dashboard.Manager}   ·   Manager   ·   {count} paired {(count == 1 ? "PC" : "PCs")}")),
                 ActionButton("Manage PCs", "display-action", _manage)));
 
         if (count == 0)
@@ -162,149 +192,244 @@ internal sealed partial class FleetDashboardPage : UserControl
             .OrderByDescending(item => item.Warning.StartedAt)
             .ToArray();
 
-        var online = dashboard.Workstations.Count(p => p.Connection == FleetConnection.Connected);
+        var reporting = dashboard.Workstations.Count(Reporting);
+        var stale = dashboard.Workstations.Count(p => Health(p) == "Stale");
+        var offline = dashboard.Workstations.Count(p => p.Connection != FleetConnection.Connected);
+        var affected = warnings.Select(w => w.Pc.LinkId).Distinct().Count();
+        var gpuCount = warnings.Where(w => w.Warning.GpuId is not null)
+            .Select(w => (w.Pc.LinkId, w.Warning.GpuId)).Distinct().Count();
 
         _body.Children.Add(AdaptiveCards(w => w < 700 ? 2 : 4,
-            Stat("Connected PCs", () => $"{online} / {count}"),
-            Stat("Reporting GPUs", () => _dashboard.Workstations.Sum(p => p.Telemetry?.Gpus.Length ?? 0).ToString()),
-            Stat("GPU board power", TotalPower),
-            Stat("Active warnings", () => warnings.Length.ToString(), warnings.Length == 0 ? "SuccessBrush" : "ErrorBrush")));
+            Overview("Reporting PCs", $"{reporting} / {count}", $"{stale} stale · {offline} offline", "SuccessBrush"),
+            Overview("Reporting GPUs", $"{dashboard.Workstations.Where(Reporting).Sum(p => p.Telemetry!.Gpus.Length)} / {dashboard.Workstations.Sum(p => Cards(p).Length)}",
+                $"{Pcs(reporting)}", "TertiaryBrush"),
+            Surface(Tight(IconTitle("Power", "GPU board power", "MutedTextBrush", 12, "PrimaryBrush"), Pair(Live(TotalPower, 23), Caption("Live only")))),
+            Overview("Active warnings", warnings.Length.ToString(), $"{Pcs(affected)} · {Gpus(gpuCount)}",
+                warnings.Length > 0 ? "ErrorBrush" : "SuccessBrush")));
 
-        if (_tab != SectionTab.Warnings && warnings.Length > 0)
+        if (selected is not null)
         {
-            _body.Children.Add(WarningBanner(warnings[0].Pc, warnings[0].Warning, warnings.Length - 1));
+            Workstation(selected);
+            return;
         }
 
-        var tabs = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
+        if (_tab == SectionTab.Workstations && warnings.Length > 0)
+        {
+            var targets = warnings
+                .GroupBy(w => w.Pc.LinkId)
+                .Take(3)
+                .Select(group => $"{group.First().Pc.Name} · {AffectedGpus(group.First().Pc)}");
+
+            var review = Choice("View warnings", false, ShowWarnings);
+
+            review[!BorderBrushProperty] = new DynamicResourceExtension("ErrorBrush");
+            review.Content = Cells("Auto,Auto", Label("View warnings", 13, "ErrorBrush"), Marker("Next", "ErrorBrush"));
+
+            AutomationProperties.SetName(review, "View warnings");
+
+            review.Background = Brushes.Transparent;
+
+            var scope = warnings.All(w => w.Warning.GpuId is not null) ? Gpus(gpuCount) : Pcs(affected);
+
+            var banner = Surface(Cells("Auto,*,Auto", Marker("Warning", "ErrorBrush"),
+                Tight(Label(warnings.Length == 1 ? warnings[0].Warning.Title : $"{warnings.Length} active warnings across {scope}", 14),
+                    Caption(string.Join("    /    ", targets) + (affected > 3 ? $"    +{affected - 3} more" : ""))),
+                review), "ErrorBrush", "ErrorSurfaceBrush");
+
+            banner.BorderThickness = new Thickness(4, 1, 1, 1);
+
+            _body.Children.Add(banner);
+        }
+
+        var tabs = Flow();
+        tabs.ItemSpacing = 3;
+
         foreach (var tab in Enum.GetValues<SectionTab>())
         {
-            tabs.Children.Add(Choice(tab.ToString(), _tab == tab, () => { _tab = tab; Render(); }));
+            var button = Choice(tab.ToString(), _tab == tab, () =>
+            {
+                _tab = tab;
+                ResetFilters();
+                Render();
+            });
+
+            AutomationProperties.SetName(button, tab.ToString());
+
+            var active = _tab == tab;
+            var label = IconTitle(tab.ToString(), tab.ToString(), active ? "PrimaryBrush" : "TextBrush", 13);
+
+            if (tab == SectionTab.Warnings && warnings.Length > 0)
+            {
+                label.Children.Add(new Border
+                {
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(4, 0),
+                    [!Border.BackgroundProperty] = new DynamicResourceExtension("ErrorBrush"),
+                    Child = Label(warnings.Length.ToString(), 12, "WindowBackgroundBrush")
+                });
+            }
+
+            button.Content = label;
+            button.Padding = new Thickness(10, 5);
+            button.MinHeight = 34;
+            button.BorderThickness = new Thickness(0, 0, 0, 2);
+
+            if (active)
+            {
+                button[!BackgroundProperty] = new DynamicResourceExtension("TrackBrush");
+            }
+            else
+            {
+                button.Background = button.BorderBrush = Brushes.Transparent;
+            }
+
+            tabs.Children.Add(button);
         }
 
-        _body.Children.Add(tabs);
+        var filters = _tab == SectionTab.Workstations ? SearchControls() : EventFilters(dashboard);
+        filters.HorizontalAlignment = HorizontalAlignment.Right;
 
-        switch (_tab)
+        var toolbar = Pair(tabs, filters);
+        toolbar.Margin = new Thickness(12, 10);
+
+        StackAtNarrowWidth(toolbar, 905, 1.04);
+
+        _results = new StackPanel();
+
+        var panel = Surface(Tight(toolbar, _results));
+        panel.Padding = new Thickness(0);
+        panel.ClipToBounds = true;
+
+        _body.Children.Add(panel);
+        _summaryBindings = _refresh.Count;
+
+        RenderResults();
+
+        if (focusSearch && _searchBox is { } search)
         {
-            case SectionTab.Workstations:
-                foreach (var workstation in dashboard.Workstations.OrderByDescending(row => row.Telemetry?.Warnings.Length > 0))
-                {
-                    _body.Children.Add(WorkstationRow(workstation));
-                }
-
-                break;
-            case SectionTab.Warnings:
-                foreach (var item in warnings)
-                {
-                    _body.Children.Add(WarningBanner(item.Pc, item.Warning));
-                }
-
-                if (warnings.Length == 0)
-                {
-                    _body.Children.Add(Caption("No active warnings reported."));
-                }
-
-                break;
-            case SectionTab.History:
-                _body.Children.Add(Caption("Latest 100 incidents per PC with history access. Offline PCs show the last synchronized records."));
-
-                var incidents = dashboard.Workstations
-                    .SelectMany(row => row.History.Select(i => (row.Name, Incident: i)))
-                    .OrderByDescending(item => item.Incident.StartedAt)
-                    .ToArray();
-
-                foreach (var (name, incident) in incidents)
-                {
-                    _body.Children.Add(Surface(Pair(Stack(Label($"{name}   ·   {incident.Title}"),
-                        Caption($"{incident.Source}   ·   {incident.StartedAt.LocalDateTime:g}   –   {incident.EndedAt?.LocalDateTime.ToString("g", CultureInfo.InvariantCulture) ?? "—"}")),
-                        Label(incident.Status))));
-                }
-
-                if (incidents.Length == 0)
-                {
-                    _body.Children.Add(Caption("No shared incidents available."));
-                }
-
-                break;
-            case SectionTab.Activity:
-                foreach (var change in dashboard.Activity)
-                {
-                    var name = dashboard.Workstations.FirstOrDefault(item => item.LinkId == change.LinkId)?.Name;
-                    _body.Children.Add(Surface(Pair(Label($"{name}   ·   {change.Description}"), Caption($"{change.Timestamp.LocalDateTime:G}"))));
-                }
-
-                if (dashboard.Activity.Length == 0)
-                {
-                    _body.Children.Add(Caption("No connection changes this session."));
-                }
-
-                break;
+            search.Focus();
+            search.CaretIndex = caret;
         }
     }
+
+    private static string Pcs(int count) => count == 1 ? "1 PC" : $"{count} PCs";
+    private static string Gpus(int count) => count == 1 ? "1 GPU" : $"{count} GPUs";
+
+    private static bool Monitoring(FleetWorkstation pc) => pc.Connection == FleetConnection.Connected &&
+        pc.Permissions.HasFlag(FleetPermissions.Monitor) && pc.Telemetry is not null;
+
+    private static bool Reporting(FleetWorkstation pc) => Monitoring(pc) && pc.Telemetry!.Gpus.Length > 0;
 
     private string TotalPower()
     {
-        var samples = _dashboard!.Workstations
-            .Where(pc => pc.Connection == FleetConnection.Connected && pc.Permissions.HasFlag(FleetPermissions.Monitor))
-            .Select(pc => pc.Telemetry?.BoardPower)
-            .ToArray();
-
-        return samples.Length == 0 || samples.Any(w => !w.HasValue) ? "—" : $"{samples.Sum():N0} W";
-    }
-
-    private Control WorkstationRow(FleetWorkstation pc)
-    {
-        var online = pc.Connection == FleetConnection.Connected;
-
-        var status = !online ? pc.LastSeen is { } seen ? $"Offline · {seen.LocalDateTime:g}" : pc.Connection.ToString()
-            : !pc.Permissions.HasFlag(FleetPermissions.Monitor) ? "Monitoring disabled"
-            : pc.Telemetry is null ? "Waiting for readings" : "Connected";
-
-        var watts = Live(() => Format(Sample()?.BoardPower, "W"), 17, "PrimaryBrush");
-        var trend = new Controls.PowerTrace(watts) { Height = 36, Width = 108, VerticalAlignment = VerticalAlignment.Center };
-
-        BindReading(() =>
+        double? total = null;
+        foreach (var pc in _dashboard!.Workstations.Where(Reporting))
         {
-            var values = Current(pc.LinkId).PowerTrend;
+            if (pc.Telemetry!.BoardPower is not { } watts)
+            {
+                return "—";
+            }
 
-            trend.Seconds = values.Length;
-            trend.Samples = values.Index().ToDictionary(item => item.Index, item => item.Item);
+            total = (total ?? 0) + watts;
+        }
 
-            trend.InvalidateVisual();
-        });
-
-        var identity = Pair(new Image { Source = Icon("fleet-agent"), Width = 69, Height = 40 },
-            Stack(Label(pc.Name, 16), Caption(pc.Host)), "Auto,*");
-
-        var readings = Columns(Stack(Caption("GPUs"), Live(() => Sample()?.Gpus is { Length: > 0 } cards ? cards.Length.ToString() : "—")),
-            watts, trend, Stack(Caption("Peak core"), Live(() => Format(Sample()?.Gpus.Max(card => card.CoreCelsius), "°C"))));
-
-        var connection = Pair(identity, Label(status, 13, online && pc.Telemetry is not null ? "SuccessBrush" : "MutedTextBrush"), "3*,2*");
-
-        var count = pc.Telemetry?.Warnings.Length ?? 0;
-        var row = Columns(connection, readings);
-
-        StackAtNarrowWidth(row, 820);
-
-        var open = Choice(count > 0 ? $"Inspect · {count}" : "View PC", count > 0,
-            () => Inspect(pc.LinkId, pc.Telemetry?.Warnings.FirstOrDefault()));
-
-        open.MinWidth = 94;
-        open.HorizontalContentAlignment = HorizontalAlignment.Center;
-
-        return Surface(Pair(row, open));
-
-        FleetTelemetry? Sample() => Current(pc.LinkId).Telemetry;
+        return Format(total, "W");
     }
 
-    private Control WarningBanner(FleetWorkstation pc, FleetWarning warning, int more = 0)
+    private static StackPanel Tight(params Control[] controls)
+    {
+        var stack = Stack(controls);
+        stack.Spacing = 3;
+        return stack;
+    }
+
+    private static WrapPanel Flow(params Control[] controls)
+    {
+        var panel = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
+        panel.Children.AddRange(controls);
+        return panel;
+    }
+
+    private static Control Overview(string title, string number, string note, string tone) =>
+        Surface(Tight(IconTitle(title, title, "MutedTextBrush", 12, tone),
+            Pair(Label(number, 23, tone == "ErrorBrush" ? tone : "TextBrush"), Caption(note))),
+            tone == "ErrorBrush" ? tone : "PanelBorderBrush", tone == "ErrorBrush" ? "ErrorSurfaceBrush" : "PanelBrush");
+
+    private static StackPanel IconTitle(string icon, string title, string tone = "TextBrush", double size = 14, string? accent = null)
+    {
+        var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 7 };
+
+        line.Children.Add(Marker(icon, accent ?? tone));
+        line.Children.Add(Label(title, size, tone));
+
+        return line;
+    }
+
+    private static readonly Dictionary<string, Geometry> MarkerShapes = [];
+
+    private static Geometry MarkerShape(string icon)
+    {
+        if (MarkerShapes.TryGetValue(icon, out var cached))
+        {
+            return cached;
+        }
+        var path = icon switch
+        {
+            "Reporting PCs" or "Workstations" => "M2,3 H22 V17 H2 Z M12,17 V21 M7,21 H17",
+            "Reporting GPUs" => "M5,5 H19 V19 H5 Z M9,9 H15 V15 H9 Z M9,2 V5 M15,2 V5 M9,19 V22 M15,19 V22 M2,9 H5 M2,15 H5 M19,9 H22 M19,15 H22",
+            "Power" or "Voltage" => "M14,2 L4,14 H11 L10,22 L20,9 H13 Z",
+            "Down" => "M4,8 L12,16 L20,8",
+            "Adjust" => "M2,7 H7 M11,7 H22 M7,5 H11 V9 H7 Z M2,17 H13 M17,17 H22 M13,15 H17 V19 H13 Z",
+            "Delete" => "M3,5 H21 M8,5 V2 H16 V5 M5,5 L6,21 H18 L19,5 M10,9 V17 M14,9 V17",
+            "Next" => "M8,4 L16,12 L8,20",
+            "Search" => "M17,10 A7,7 0 1 1 3,10 A7,7 0 1 1 17,10 M15,15 L22,22",
+            "History" => "M3,11 A9,9 0 1 1 5,18 M2,5 V11 H8 M12,6 V12 L16,15",
+            "Activity" => "M1,12 H6 L10,3 L14,21 L18,12 H23",
+            "Temperature" => "M9,14 V5 A3,3 0 0 1 15,5 V14 A5,5 0 1 1 9,14 Z M12,9 V18 M18,6 H22 M18,10 H21",
+            "Protection" => "M12,2 L21,6 V12 Q20,18 12,22 Q4,18 3,12 V6 Z M8,12 L11,15 L16,9",
+            "Command" => "M3,5 L10,12 L3,19 M12,19 H22",
+            "Connection" => "M2,8 H21 L16,3 M22,16 H3 L8,21",
+            "Cleared" => "M2,12 L9,19 L22,4",
+            _ => "M12,2 L23,21 H1 Z M12,8 V14 M12,16 V18"
+        };
+        return MarkerShapes[icon] = Geometry.Parse(path);
+    }
+
+    private static Control Marker(string icon, string tone) => new Avalonia.Controls.Shapes.Path
+        {
+            Width = icon == "Next" ? 9 : 16, Height = icon == "Next" ? 12 : 16, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center,
+            Data = MarkerShape(icon), StrokeThickness = 1.5,
+            [!Avalonia.Controls.Shapes.Shape.StrokeProperty] = new DynamicResourceExtension(tone)
+        };
+
+    private void RenderResults()
+    {
+        if (_results is null || _dashboard is not { } dashboard || SelectedLink.HasValue)
+        {
+            return;
+        }
+
+        _results.Children.Clear();
+        _refresh.RemoveRange(_summaryBindings, _refresh.Count - _summaryBindings);
+
+        if (_tab == SectionTab.Workstations)
+        {
+            Workstations(dashboard, _results);
+        }
+        else
+        {
+            Events(dashboard, _results);
+        }
+    }
+
+    private static Control WarningBanner(FleetWorkstation pc, FleetWarning warning)
     {
         var gpu = Array.FindIndex(pc.Telemetry!.Gpus, g => g.Id == warning.GpuId);
         var target = gpu >= 0 ? $"   ·   GPU {gpu + 1}" : "";
-        var title = Label($"{pc.Name}{target}   ·   {warning.Title}" + (more > 0 ? $"   (+{more} more)" : ""), 15, "ErrorBrush");
-        var summary = Stack(title, Caption($"{SourceName(warning.Source)}   ·   {warning.Detail}   ·   Since {warning.StartedAt.LocalDateTime:t}"));
+        var title = Label($"{pc.Name}{target}   ·   {warning.Title}", 15, "ErrorBrush");
+        var summary = Tight(title, Caption($"{SourceName(warning.Source)}   ·   {warning.Detail}   ·   Since {warning.StartedAt.LocalDateTime:t}"));
 
-        return Surface(SelectedLink is null ? Pair(summary,
-            Choice(gpu >= 0 ? "Inspect GPU" : "View PC", false, () => Inspect(pc.LinkId, warning))) : summary, "ErrorBrush", "ErrorSurfaceBrush");
+        return Surface(summary, "ErrorBrush", "ErrorSurfaceBrush");
     }
 
     private void Inspect(Guid link, FleetWarning? warning)
@@ -318,6 +443,16 @@ internal sealed partial class FleetDashboardPage : UserControl
         _scroll.Offset = default;
 
         Render();
+        if (warning is not null)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+            {
+                if (SelectedLink == link && (_gpu is not null || _source is not null))
+                {
+                    _scroll.ScrollToEnd();
+                }
+            }, Avalonia.Threading.DispatcherPriority.Loaded);
+        }
     }
 
     internal void ShowWarnings()
@@ -325,6 +460,7 @@ internal sealed partial class FleetDashboardPage : UserControl
         SelectedLink = null;
         _tab = SectionTab.Warnings;
 
+        ResetFilters();
         Render();
     }
 
@@ -359,6 +495,39 @@ internal sealed partial class FleetDashboardPage : UserControl
         Child = content
     };
 
+    private static Button IconChoice(string title, string icon, bool active, Action click)
+    {
+        var button = Choice(title, active, click);
+        AutomationProperties.SetName(button, title);
+
+        var label = IconTitle(icon, title, active ? "PrimaryBrush" : "TextBrush", 13, "PrimaryBrush");
+        if (icon == "Next")
+        {
+            label.Children.Move(0, 1);
+        }
+
+        button.Content = label;
+        button.Padding = new Thickness(10, 5);
+        button.MinHeight = 32;
+
+        return button;
+    }
+
+    private static Button Disclosure(bool expanded, Action toggle)
+    {
+        var title = expanded ? "Less" : "Details";
+        var button = Choice(title, false, toggle);
+
+        AutomationProperties.SetName(button, title);
+
+        button.Content = Marker(expanded ? "Down" : "Next", "PrimaryBrush");
+        button.Classes.Add("column-sort");
+        button.Padding = new Thickness(4);
+
+        ToolTip.SetTip(button, title);
+        return button;
+    }
+
     private static Button Choice(string text, bool active, Action click)
     {
         var button = new Button { Content = text, VerticalAlignment = VerticalAlignment.Center };
@@ -388,6 +557,6 @@ internal sealed partial class FleetDashboardPage : UserControl
         return text;
     }
 
-    private Control Stat(string name, Func<string> value, string tone = "TextBrush") => Surface(Stack(Caption(name), Live(value, 23, tone)));
+
     private static string Format(double? value, string unit) => value.HasValue ? $"{value:N0} {unit}" : "—";
 }
