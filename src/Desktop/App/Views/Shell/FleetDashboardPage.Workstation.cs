@@ -5,7 +5,6 @@ using RTXLens.Contracts.Enums;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
-using RTXLens.App.Controls;
 using RTXLens.App.Views.Configuration;
 using RTXLens.Contracts.Fleet;
 using static RTXLens.App.Views.Shell.DesktopControls;
@@ -64,7 +63,7 @@ internal sealed partial class FleetDashboardPage
         back.Content = $"←  Back to {_tab.ToString().ToLowerInvariant()}";
         back.HorizontalAlignment = HorizontalAlignment.Left;
 
-        var heading = Label("Workstation overview", 16);
+        Control heading = Inspecting ? Choice("← Workstation overview", false, () => Inspect(pc.LinkId, null)) : Label("Workstation overview", 16);
         heading.HorizontalAlignment = HorizontalAlignment.Center;
 
         var state = Caption(Monitoring(pc) ? "Live readings" : Health(pc));
@@ -122,6 +121,12 @@ internal sealed partial class FleetDashboardPage
             }
         }
 
+        if (live && Inspecting)
+        {
+            Inspection(pc, pc.Telemetry!);
+            return;
+        }
+
         var total = Live(() => Format(Power(Cards(Current(pc.LinkId))), "W"), 23);
 
         var plot = Tight(Pair(Tight(Caption(live ? "Total GPU board power" : "Last recorded GPU board power"), total),
@@ -141,30 +146,18 @@ internal sealed partial class FleetDashboardPage
         {
             var warnings = pc.Telemetry?.Warnings.Where(w => w.GpuId == card.Id).ToArray() ?? [];
             var targeted = warnings.Length > 0;
-            var viewing = _gpu == card.Id;
 
             var name = Tight(Caption($"GPU {index + 1}"), Label(card.Name, 14));
 
             var line = Cells("1.9*,1.2*,*,*,*,16", name, Tight(Caption("Board power"), Live(() => Format(ReadCard().Watts, "W"))),
                 Temperature(false), Temperature(true), Tight(Caption("Load"), Live(() => Format(ReadCard().Usage, "%"))),
-                live ? Marker("Next", viewing ? "PrimaryBrush" : "MutedTextBrush") : Caption(""));
+                live ? Marker("Next", "MutedTextBrush") : Caption(""));
 
             var group = new StackPanel { Spacing = 6 };
 
             if (live)
             {
-                var choose = Choice(card.Name, false, () =>
-                {
-                    _gpu = viewing ? null : card.Id;
-                    _source = null;
-
-                    Render();
-
-                    if (!viewing)
-                    {
-                        _scroll.ScrollToEnd();
-                    }
-                });
+                var choose = Choice(card.Name, false, () => SelectGpu(card.Id));
 
                 choose.Content = line;
                 choose.Classes.Add("column-sort");
@@ -210,11 +203,6 @@ internal sealed partial class FleetDashboardPage
                 section.Margin = new Thickness(10, 0, 10, 10);
             }
 
-            if (viewing)
-            {
-                section[!BorderBrushProperty] = new DynamicResourceExtension("PrimaryBrush");
-            }
-
             body.Children.Add(section);
             continue;
 
@@ -229,146 +217,9 @@ internal sealed partial class FleetDashboardPage
             }
         }
 
-        if (!live || pc.Telemetry is not { } sample)
+        if (live && pc.Telemetry is { HasUnassignedMonitors: true })
         {
-            return;
+            _body.Children.Add(Choice("Unassigned monitors", false, () => SelectGpu(null)));
         }
-
-        if (sample.Monitors?.Any(m => m.GpuId is null) == true)
-        {
-            _body.Children.Add(Choice("Unassigned monitors", _gpu is null, () =>
-            {
-                _gpu = null;
-                _source = sample.Monitors.First(m => m.GpuId is null).Source;
-
-                Render();
-                _scroll.ScrollToEnd();
-            }));
-        }
-
-        if (_gpu is null && _source is null)
-        {
-            return;
-        }
-
-        foreach (var warning in sample.Warnings.Where(w => w.GpuId == _gpu || w.GpuId is null))
-        {
-            _body.Children.Add(WarningBanner(pc, warning));
-        }
-
-        var pins = PinReadings(pc.LinkId, sample);
-        if (sample.Gpus.FirstOrDefault(card => card.Id == _gpu) is not { } selected)
-        {
-            if (_gpu is not null)
-            {
-                _body.Children.Add(Message("The selected GPU is no longer reporting."));
-            }
-            else
-            {
-                _body.Children.Add(pins);
-            }
-
-            return;
-        }
-
-        var status = Section("GPU status", Stack(
-            Metric("Board power", () => Format(Read().Watts, "W")),
-            Metric("GPU usage", () => Format(Read().Usage, "%")),
-            Metric("Core temperature", () => Format(Read().CoreCelsius, "°C")),
-            Metric("VRAM temperature", () => Format(Read().VramCelsius, "°C")),
-            Metric("VRAM used", () => Read() is { MemoryUsedMb: { } used, MemoryTotalMb: { } memoryTotal }
-                ? $"{used / 1024:N2} / {memoryTotal / 1024:N2} GB"
-                : "—"),
-            Metric("Power limit", () => Format(Read().PowerLimit, "W"))));
-
-        var columns = Columns(pins, status);
-        StackAtNarrowWidth(columns, 880, 1.3);
-
-        _body.Children.Add(columns);
-
-        return;
-
-        FleetGpu Read() => Current(pc.LinkId).Telemetry!.Gpus.First(g => g.Id == selected.Id);
-    }
-
-    private Control Metric(string label, Func<string> value) =>
-        Surface(Pair(Label(label), Live(value, 16, "PrimaryBrush")), fill: "InsetBrush");
-
-    private Control PinReadings(Guid link, FleetTelemetry sample)
-    {
-        if (sample.Monitors is null)
-        {
-            return Section("Pin current", Caption("Requesting device readings…"));
-        }
-
-        var sources = sample.Monitors.Where(m => m.GpuId == _gpu).ToArray();
-        if (sources.Length == 0)
-        {
-            return Section("Pin current", Caption("No pin monitor is reporting for this selection."));
-        }
-
-        if (_source?.PluginId == "generic-nvidia")
-        {
-            _source = null;
-        }
-
-        _source ??= sources[0].Source;
-
-        var choices = new WrapPanel { ItemSpacing = 6, LineSpacing = 6 };
-        foreach (var monitor in sources)
-        {
-            var name = SourceName(monitor.Source);
-            if (sources.Count(item => SourceName(item.Source) == name) > 1)
-            {
-                name += $" · {monitor.Source.DeviceId}";
-            }
-
-            choices.Children.Add(Choice(name, monitor.Source == _source, () => { _source = monitor.Source; Render(); }));
-        }
-
-        if (sources.FirstOrDefault(m => m.Source == _source) is not { } selected)
-        {
-            return Section("Pin current", Stack(choices, Caption("The selected monitor is no longer reporting for this GPU.")));
-        }
-
-        Control[] pins =
-        [
-            .. Enumerable.Range(1, 6).Select(pin =>
-            {
-                var bar = new PinBar { Label = $"P{pin}" };
-                BindReading(() =>
-                {
-                    var device = Read();
-                    var amps = device.Amps[pin - 1];
-
-                    bar.Reading = amps.HasValue ? $"{amps:N2} A" : "—";
-                    bar.FillFraction = Math.Clamp(amps.GetValueOrDefault() / 10, 0, 1);
-
-                    bar.Classes.Set("overflow", amps > 10);
-                    bar.Classes.Set("error", device.Limit is > 0 && amps >= device.Limit);
-                });
-
-                return bar;
-            })
-        ];
-
-        var summary = Live(() =>
-        {
-            var device = Read();
-            var total = device.Amps.All(value => value.HasValue) ? $"{device.Amps.Sum():N2} A" : "—";
-
-            return device.Voltage.HasValue ? $"{total}   ·   {device.Voltage:N2} V" : total;
-        });
-
-        var spread = Live(() =>
-        {
-            var amps = Read().Amps;
-            return amps.All(v => v.HasValue) ? $"{amps.Max() - amps.Min():N2} A" : "—";
-        });
-
-        return Section("Pin current", Stack(choices, Pair(Caption(selected.Name), summary), Columns(pins),
-            Pair(Caption("Current spread"), spread)));
-
-        FleetMonitor Read() => Current(link).Telemetry!.Monitors!.First(m => m.Source == selected.Source);
     }
 }

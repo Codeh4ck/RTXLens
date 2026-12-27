@@ -89,6 +89,7 @@ internal sealed partial class FleetNode
                 WorkstationCommand? command = null;
 
                 var details = false;
+                string? gpuId = null;
                 DateTimeOffset historySince = default, reactionsSince = default;
 
                 using (_fleetStateLock.EnterScope())
@@ -109,12 +110,13 @@ internal sealed partial class FleetNode
                         historySince = report.LastIncident > cutoff ? report.LastIncident : cutoff;
                         reactionsSince = report.LastReaction > cutoff ? report.LastReaction : cutoff;
                         details = report.DetailsUntil > DateTimeOffset.UtcNow;
+                        gpuId = details ? report.InspectionGpuId : null;
                     }
                 }
 
                 await stream.SendAsync(new FleetSessionMessage(outcome, _id, _name, message.LinkId)
                 {
-                    IncludeDetails = details, Command = command, Challenge = message.Challenge,
+                    IncludeDetails = details, InspectionGpuId = gpuId, Command = command, Challenge = message.Challenge,
                     HistorySince = historySince, ReactionsSince = reactionsSince
 
                 }, timeout.Token);

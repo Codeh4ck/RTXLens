@@ -13,6 +13,7 @@ internal sealed partial class FleetNode
     {
         public DateTimeOffset ReceivedAt { get; set; }
         public DateTimeOffset DetailsUntil { get; set; }
+        public string? InspectionGpuId { get; set; }
         public FleetTelemetry? Latest { get; set; }
         public FleetStationState? State { get; set; }
         public FleetLastReading? LastReading { get; set; }
@@ -98,9 +99,11 @@ internal sealed partial class FleetNode
             if (sample is not { Gpus.Length: <= 128, Warnings.Length: <= 256 }
                 || sample.Gpus.Any(g => g is not { Id.Length: > 0, Name.Length: > 0 })
                 || sample.Warnings.Any(w => w is not { Source.PluginId.Length: > 0, Source.DeviceId.Length: > 0, EpisodeId.Length: > 0, Title.Length: > 0 } || (w.Notify && !notifications))
+                || sample.Inspection is { } inspection && inspection is not { GpuSensors.Length: <= 128 }
                 || sample.Monitors is { Length: > 256 }
-                || sample.Monitors?.Any(m => m is not { Source.PluginId.Length: > 0, Source.DeviceId.Length: > 0, Name.Length: > 0, Amps.Length: 6 }) == true
-                || (!monitor && (!notifications || sample.Gpus.Length != 0 || sample.Monitors is not null || sample.Warnings.Any(w => !w.Notify))))
+                || sample.Monitors?.Any(m => m is not { Source.PluginId.Length: > 0, Source.DeviceId.Length: > 0, Name.Length: > 0, Amps.Length: 6, Sensors.Length: <= 128 }) == true
+                || (!monitor && (!notifications || sample.Inspection is not null || sample.HasUnassignedMonitors
+                    || sample.Gpus.Length != 0 || sample.Monitors is not null || sample.Warnings.Any(w => !w.Notify))))
             {
                 throw new InvalidDataException("Invalid fleet telemetry.");
             }
@@ -150,7 +153,7 @@ internal sealed partial class FleetNode
         }
     }
 
-    public FleetDashboard Dashboard(Guid? details)
+    public FleetDashboard Dashboard(Guid? details, string? gpuId)
     {
         using (_fleetStateLock.EnterScope())
         {
@@ -166,12 +169,14 @@ internal sealed partial class FleetNode
                 if (expanded && connected && report is not null)
                 {
                     report.DetailsUntil = now.AddSeconds(4);
+                    report.InspectionGpuId = gpuId;
                 }
 
                 var sample = connected && report is not null && now - report.ReceivedAt < ReportLifetime ? report.Latest : null;
-                if (!expanded && sample?.Monitors is not null)
+                if (sample is not null && (!expanded || sample.Inspection?.GpuId != gpuId)
+                    && (sample.Monitors is not null || sample.Inspection is not null))
                 {
-                    sample = sample with { Monitors = null };
+                    sample = sample with { Monitors = null, Inspection = null };
                 }
 
                 rows.Add(new(peer.LinkId, peer.MachineId, peer.Name, peer.Host, peer.Connection,

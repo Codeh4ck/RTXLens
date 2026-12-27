@@ -91,8 +91,8 @@ internal sealed partial class ShellWindow
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_model.StopToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(3));
 
-            var selected = (PageHost.Content as FleetDashboardPage)?.SelectedLink;
-            var dashboard = await _model.GetFleetDashboardAsync(selected, timeout.Token);
+            var page = PageHost.Content as FleetDashboardPage;
+            var dashboard = await _model.GetFleetDashboardAsync(page?.InspectionLink, timeout.Token, page?.InspectionGpuId);
 
             if (!_closed && generation == _fleetGeneration)
             {

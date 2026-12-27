@@ -115,20 +115,35 @@ internal static class FleetTests
         var overview = new AssociationOverview(inventory, new(machine, 1, [
             new(new("wireview-pro2", "W", null), "B", "Manual", now),
             new(new("msi-psu", "P", "2"), "A", "Manual", now)], [new("B", "Render")]), []);
-        var data = FleetTelemetrySource.Project(sample, overview, FleetPermissions.All, true, now)!;
+        var data = FleetTelemetrySource.Project(sample, overview, FleetPermissions.All, true, now, "B")!;
+        var first = FleetTelemetrySource.Project(sample, overview, FleetPermissions.Monitor, true, now, "A")!;
+        TestAssert.True(first.Inspection is { GpuId: "A" } inspection &&
+            inspection.GpuSensors.Any(s => s is { Component: SensorComponent.GpuMemory, Value: 94 }) &&
+            first.Monitors is [{ GpuId: "A", Source.ConnectorId: "2", Sensors.Length: > 0 }], "Inspection mixed up cards or connectors.");
         var summary = FleetTelemetrySource.Project(sample, overview, FleetPermissions.Monitor, false, now)!;
-        TestAssert.True(summary.Monitors is null && summary.Gpus.Single(g => g.Id == "A") is
+        TestAssert.True(summary is { Monitors: null, Inspection: null } && summary.Gpus.Single(g => g.Id == "A") is
             { Usage: 72, VramCelsius: 94, DeviceId: "card1" }, "Fleet summary lacks VRAM or utilization.");
         TestAssert.True(summary.Gpus.Single(g => g.Id == "B").VramCelsius is null, "Missing VRAM was fabricated.");
         TestAssert.True(summary.Warnings.Single().Evidence is { Measured: 9.4, PinMask: 1 }, "Missing pin evidence.");
         TestAssert.Equal<double?>(450, data.BoardPower);
         TestAssert.Equal("Render", data.Gpus.Single(g => g.Id == "B").Name);
         TestAssert.True(data.Warnings is [{ GpuId: "B", Notify: true }], "Warning targeted the wrong GPU.");
-        TestAssert.True(data.Monitors is [{ GpuId: "B", Amps: [9.4, null, ..] }, { GpuId: "A", Source.ConnectorId: "2" }],
+        TestAssert.True(data.Monitors is [{ GpuId: "B", Amps: [9.4, null, ..], Sensors.Length: 1 }],
             "Incorrect pin, stale reading or connector mapping.");
+        var disconnected = FleetTelemetrySource.Project(sample, null, FleetPermissions.Monitor, false, now)!;
+        TestAssert.True(disconnected.HasUnassignedMonitors && disconnected.Inspection is null && disconnected.Monitors is null,
+            "The summary must advertise unassigned devices without streaming them.");
+        var unassigned = FleetTelemetrySource.Project(sample, null, FleetPermissions.Monitor, true, now)!;
+        TestAssert.True(unassigned is { Inspection: { GpuId: null, GpuSensors.Length: 0 }, Monitors: [{ GpuId: null }, { GpuId: null }] },
+            "Unassigned inspection must exclude GPU details.");
+        TestAssert.True(InspectionPower(first) == 200 && InspectionPower(data) == 250, "Duplicate or unrelated board sensors in inspection.");
+
+        static double InspectionPower(FleetTelemetry telemetry) => telemetry.Inspection!.GpuSensors.Single(s =>
+            s.Component == SensorComponent.GpuBoard && s.Metric == SensorMetric.Power).Value;
+
         TestAssert.True(FleetTelemetrySource.Project(sample, overview, FleetPermissions.History, true, now) is null, "History exposed telemetry.");
         TestAssert.True(FleetTelemetrySource.Project(sample, overview, FleetPermissions.Notifications, true, now)
-            is { Gpus.Length: 0, Monitors: null, Warnings: [{ Notify: true, GpuId: null, Evidence: null, LastNotificationAt: null }] }, "Notification exposed live readings.");
+            is { Gpus.Length: 0, Monitors: null, Inspection: null, Warnings: [{ Notify: true, GpuId: null, Evidence: null, LastNotificationAt: null }] }, "Notification exposed live readings.");
         TestAssert.True(FleetTelemetrySource.Project(sample, overview, FleetPermissions.All, true, now.AddSeconds(6)) is null, "Stale sample survived.");
     }
 
@@ -530,14 +545,17 @@ internal static class FleetTests
         var frame = Sample(DateTimeOffset.UtcNow);
         remote.WarningHistory.Observe(frame, 7);
         remote.FleetTelemetry.Observe(frame);
-        while ((await manager.GetFleetDashboardAsync(peer.LinkId, token)).Workstations.Single().Telemetry?.Monitors is null)
+        while ((await manager.GetFleetDashboardAsync(peer.LinkId, token, "card1")).Workstations.Single().Telemetry?.Inspection
+            is not { GpuId: "card1", GpuSensors.Length: > 0 })
         {
             await Task.Delay(80, token);
         }
 
+        var changed = (await manager.GetFleetDashboardAsync(peer.LinkId, token, "card2")).Workstations.Single();
+        TestAssert.True(changed.Telemetry?.Inspection is null or { GpuId: "card2" }, "A previous GPU inspection leaked across selections.");
         var summary = (await manager.GetFleetDashboardAsync(null, token)).Workstations.Single();
         TestAssert.Equal<double?>(450, summary.Telemetry?.BoardPower);
-        TestAssert.True(summary.Telemetry is { Monitors: null, Warnings: [{ Notify: false }] }, "Unexpected details or unauthorized notification.");
+        TestAssert.True(summary.Telemetry is { Monitors: null, Inspection: null, Warnings: [{ Notify: false }] }, "Unexpected details or unauthorized notification.");
         TestAssert.Equal(0, summary.History.Length);
         var read = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.ReadOptions);
         var options = await manager.SendWorkstationCommandAsync(peer.LinkId, read, token);

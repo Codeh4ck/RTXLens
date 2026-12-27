@@ -53,6 +53,9 @@ public sealed record FleetActivity(Guid LinkId, DateTimeOffset Timestamp, string
 
 public sealed record FleetTelemetry(FleetGpu[] Gpus, FleetWarning[] Warnings, FleetMonitor[]? Monitors)
 {
+    public bool HasUnassignedMonitors { get; init; }
+    public FleetInspection? Inspection { get; init; }
+
     public double? BoardPower => Gpus.Length > 0 && Gpus.All(gpu => gpu.Watts.HasValue)
         ? Gpus.Sum(gpu => gpu.Watts)
         : null;
@@ -74,7 +77,14 @@ public sealed record FleetGpu(
 
 public sealed record FleetSource(string PluginId, string DeviceId, string? ConnectorId);
 
-public sealed record FleetMonitor(FleetSource Source, string? GpuId, string Name, double?[] Amps, double? Voltage, double? Limit = null);
+public sealed record FleetMonitor(FleetSource Source, string? GpuId, string Name, double?[] Amps, double? Voltage, double? Limit = null)
+{
+    public FleetSensor[] Sensors { get; init; } = [];
+}
+
+public sealed record FleetInspection(string? GpuId, FleetSensor[] GpuSensors);
+
+public readonly record struct FleetSensor(SensorComponent Component, SensorMetric Metric, SensorUnit Unit, double Value, int? Channel);
 
 public sealed record FleetWarning(
     string EpisodeId,

@@ -21,8 +21,8 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     public Task<WorkstationResult> SendWorkstationCommandAsync(Guid linkId, WorkstationCommand command, CancellationToken token) =>
         WithControlAsync(() => Task.FromResult(Manager.SendCommandAsync(linkId, command, token)), token).Unwrap();
 
-    public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token) =>
-        WithControlAsync(() => Task.FromResult(Manager.Dashboard(details)), token);
+    public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token, string? gpuId = null) =>
+        WithControlAsync(() => Task.FromResult(Manager.Dashboard(details, gpuId)), token);
 
     public Task ClearStorageAsync(CancellationToken token) =>
         WithControlAsync(() => { Manager.ClearStorage(); return Task.CompletedTask; }, token);

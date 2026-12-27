@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Shapes;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
@@ -23,6 +24,7 @@ internal sealed partial class FleetDashboardPage : UserControl
 
     private FleetDashboard? _dashboard;
     private SectionTab _tab;
+    private bool _unassigned;
     private string? _gpu;
     private FleetSource? _source;
     private bool _permissions;
@@ -30,6 +32,10 @@ internal sealed partial class FleetDashboardPage : UserControl
     private int _summaryBindings;
 
     public Guid? SelectedLink { get; private set; }
+    private bool Inspecting => _gpu is not null || _unassigned;
+    public Guid? InspectionLink => Inspecting && _dashboard is not null && SelectedLink is { } link && Monitoring(Current(link)) ? link : null;
+
+    public string? InspectionGpuId => InspectionLink.HasValue ? _gpu : null;
 
     public FleetDashboardPage(FleetDashboard? dashboard, Action manage, Func<Guid, WorkstationCommand, CancellationToken, Task<WorkstationResult>> send)
     {
@@ -80,8 +86,8 @@ internal sealed partial class FleetDashboardPage : UserControl
                 }
                 else
                 {
-                    yield return (warning.EpisodeId, warning.GpuId, warning.Title, warning.Source, warning.StartedAt, warning.Evidence?.Unit,
-                        warning.Evidence?.Vram, warning.Evidence?.PinMask);
+                    yield return (warning.EpisodeId, warning.GpuId, warning.Title,
+                        warning.Source, warning.StartedAt, warning.Evidence?.Unit, warning.Evidence?.Vram, warning.Evidence?.PinMask);
                 }
             }
 
@@ -102,7 +108,8 @@ internal sealed partial class FleetDashboardPage : UserControl
 
             if (SelectedLink == pc.LinkId && pc.Telemetry is { } sample)
             {
-                yield return sample.Monitors is null;
+                yield return (sample.HasUnassignedMonitors, sample.Monitors is null, sample.Inspection is null,
+                    sample.Inspection?.GpuId, sample.Inspection?.GpuSensors.Length == 0);
 
                 foreach (var device in sample.Monitors ?? [])
                 {
@@ -175,6 +182,12 @@ internal sealed partial class FleetDashboardPage : UserControl
             SelectedLink = null;
         }
 
+        if (selected is not null && Inspecting)
+        {
+            Workstation(selected);
+            return;
+        }
+
         var count = dashboard.Workstations.Length;
 
         _body.Children
@@ -195,9 +208,17 @@ internal sealed partial class FleetDashboardPage : UserControl
         var reporting = dashboard.Workstations.Count(Reporting);
         var stale = dashboard.Workstations.Count(p => Health(p) == "Stale");
         var offline = dashboard.Workstations.Count(p => p.Connection != FleetConnection.Connected);
-        var affected = warnings.Select(w => w.Pc.LinkId).Distinct().Count();
-        var gpuCount = warnings.Where(w => w.Warning.GpuId is not null)
-            .Select(w => (w.Pc.LinkId, w.Warning.GpuId)).Distinct().Count();
+
+        var affected = warnings
+            .Select(w => w.Pc.LinkId)
+            .Distinct()
+            .Count();
+
+        var gpuCount = warnings
+            .Where(w => w.Warning.GpuId is not null)
+            .Select(w => (w.Pc.LinkId, w.Warning.GpuId))
+            .Distinct()
+            .Count();
 
         _body.Children.Add(AdaptiveCards(w => w < 700 ? 2 : 4,
             Overview("Reporting PCs", $"{reporting} / {count}", $"{stale} stale · {offline} offline", "SuccessBrush"),
@@ -340,6 +361,7 @@ internal sealed partial class FleetDashboardPage : UserControl
     {
         var stack = Stack(controls);
         stack.Spacing = 3;
+
         return stack;
     }
 
@@ -352,7 +374,7 @@ internal sealed partial class FleetDashboardPage : UserControl
 
     private static Control Overview(string title, string number, string note, string tone) =>
         Surface(Tight(IconTitle(title, title, "MutedTextBrush", 12, tone),
-            Pair(Label(number, 23, tone == "ErrorBrush" ? tone : "TextBrush"), Caption(note))),
+                Pair(Label(number, 23, tone == "ErrorBrush" ? tone : "TextBrush"), Caption(note))),
             tone == "ErrorBrush" ? tone : "PanelBorderBrush", tone == "ErrorBrush" ? "ErrorSurfaceBrush" : "PanelBrush");
 
     private static StackPanel IconTitle(string icon, string title, string tone = "TextBrush", double size = 14, string? accent = null)
@@ -373,6 +395,7 @@ internal sealed partial class FleetDashboardPage : UserControl
         {
             return cached;
         }
+
         var path = icon switch
         {
             "Reporting PCs" or "Workstations" => "M2,3 H22 V17 H2 Z M12,17 V21 M7,21 H17",
@@ -392,15 +415,20 @@ internal sealed partial class FleetDashboardPage : UserControl
             "Cleared" => "M2,12 L9,19 L22,4",
             _ => "M12,2 L23,21 H1 Z M12,8 V14 M12,16 V18"
         };
+
         return MarkerShapes[icon] = Geometry.Parse(path);
     }
 
     private static Control Marker(string icon, string tone) => new Avalonia.Controls.Shapes.Path
-        {
-            Width = icon == "Next" ? 9 : 16, Height = icon == "Next" ? 12 : 16, Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center,
-            Data = MarkerShape(icon), StrokeThickness = 1.5,
-            [!Avalonia.Controls.Shapes.Shape.StrokeProperty] = new DynamicResourceExtension(tone)
-        };
+    {
+        Width = icon == "Next" ? 9 : 16,
+        Height = icon == "Next" ? 12 : 16,
+        Stretch = Stretch.Uniform,
+        VerticalAlignment = VerticalAlignment.Center,
+        Data = MarkerShape(icon),
+        StrokeThickness = 1.5,
+        [!Shape.StrokeProperty] = new DynamicResourceExtension(tone)
+    };
 
     private void RenderResults()
     {
@@ -437,22 +465,13 @@ internal sealed partial class FleetDashboardPage : UserControl
         SelectedLink = link;
 
         _gpu = warning?.GpuId;
-        _source = warning?.Source;
+        _source = warning?.Source.PluginId == "generic-nvidia" ? null : warning?.Source;
+        _unassigned = warning is { GpuId: null } && _source is not null;
 
         _permissions = false;
         _scroll.Offset = default;
 
         Render();
-        if (warning is not null)
-        {
-            Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-            {
-                if (SelectedLink == link && (_gpu is not null || _source is not null))
-                {
-                    _scroll.ScrollToEnd();
-                }
-            }, Avalonia.Threading.DispatcherPriority.Loaded);
-        }
     }
 
     internal void ShowWarnings()

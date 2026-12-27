@@ -39,14 +39,7 @@ internal sealed class HardwarePage : UserControl
         {
             if (panel.IsWireView)
             {
-                body.Children.Add(new ItemsControl
-                {
-                    ItemsSource = panel.Faults,
-                    ItemTemplate = new FuncDataTemplate<MetricViewModel>((fault, _) => new Border
-                    {
-                        Padding = new Thickness(0, 0, 0, 8), Child = Readout(fault)
-                    })
-                });
+                body.Children.Add(CreateFaults(panel));
             }
 
             if (panel.IsAsus)
@@ -423,7 +416,16 @@ internal sealed class HardwarePage : UserControl
         }
     }
 
-    private static Grid CreateConnectorSummary(HardwarePanelViewModel panel, GpuStatusViewModel gpu)
+    internal static ItemsControl CreateFaults(HardwarePanelViewModel panel) => new ItemsControl
+        {
+            ItemsSource = panel.Faults,
+            ItemTemplate = new FuncDataTemplate<MetricViewModel>((fault, _) => new Border
+            {
+                Padding = new Thickness(0, 0, 0, 8), Child = Readout(fault)
+            })
+        };
+
+    internal static Grid CreateConnectorSummary(HardwarePanelViewModel panel, GpuStatusViewModel gpu)
     {
         object source = panel.IsNvidia ? gpu : panel;
 
@@ -470,7 +472,7 @@ internal sealed class HardwarePage : UserControl
             return diagnostics;
         }
 
-        var pinPanel = CreateGpuPins(panel, shell);
+        var pinPanel = CreateGpuPins(panel, shell.Preferences.PinMetric, shell.SetPinMetric);
         BindTo(pinPanel, IsVisibleProperty, panel, nameof(panel.HasPins));
 
         var details = new Grid
@@ -500,7 +502,7 @@ internal sealed class HardwarePage : UserControl
 
     private static Grid CreateMsiDetails(MsiPanelViewModel msi, GpuStatusViewModel gpu)
     {
-        var connectors = msi.Connectors.Select(CreateMsiConnector).ToArray();
+        var connectors = msi.Connectors.Select(connector => CreateMsiConnector(connector)).ToArray();
         var status = GpuStatusPanel.Create(gpu, null, isDedicatedTab: false, showPower: true);
 
         var details = new Grid
@@ -537,7 +539,7 @@ internal sealed class HardwarePage : UserControl
         }
     }
 
-    private static SectionPanel CreateMsiConnector(MsiConnectorViewModel connector)
+    internal static SectionPanel CreateMsiConnector(MsiConnectorViewModel connector, int warningPins = 0)
     {
         var metrics = Columns(
             PinStatistic("CURRENT SPREAD (Δ)", connector, nameof(connector.Spread), 18, "TertiaryBrush", "Max − min current"),
@@ -551,13 +553,13 @@ internal sealed class HardwarePage : UserControl
 
         BindTo(headroom, IsVisibleProperty, connector, nameof(connector.ShowHeadroom));
 
-        var section = DashboardSection(connector.Name, "pin", new StackPanel { Spacing = 12, Children = { metrics, headroom, CreatePinChart(connector.Pins) } });
+        var section = DashboardSection(connector.Name, "pin", new StackPanel { Spacing = 12, Children = { metrics, headroom, CreatePinChart(connector.Pins, warningPins) } });
         section.ContentMaxWidth = 680;
 
         return section;
     }
 
-    private static SectionPanel CreateGpuPins(HardwarePanelViewModel panel, ShellViewModel shell)
+    internal static SectionPanel CreateGpuPins(HardwarePanelViewModel panel, PinMetric selected, Action<PinMetric> select, int warningPins = 0)
     {
         var metrics = Columns(
             PinStatistic("CURRENT SPREAD (Δ)", panel, nameof(panel.CurrentSpreadText), 18, "TertiaryBrush", "Max − min current"),
@@ -600,7 +602,7 @@ internal sealed class HardwarePage : UserControl
                 GroupName = "PinMetric",
                 Classes = { "pin-metric" },
                 Content = label,
-                IsChecked = shell.Preferences.PinMetric == metric,
+                IsChecked = selected == metric,
                 Padding = new Thickness(12, 7)
             };
 
@@ -611,14 +613,14 @@ internal sealed class HardwarePage : UserControl
 
             Avalonia.Automation.AutomationProperties.SetName(option, $"Show pin {metric.ToString().ToLowerInvariant()}");
 
-            option.Click += (_, _) => shell.SetPinMetric(metric);
+            option.Click += (_, _) => select(metric);
             choices.Children.Add(option);
         }
 
         var section = DashboardSection("Pin distribution", "pin", new StackPanel
         {
             Spacing = 12,
-            Children = { metrics, headroom, CreatePinChart(panel.Pins), comparison, reset }
+            Children = { metrics, headroom, CreatePinChart(panel.Pins, warningPins), comparison, reset }
         });
 
         section.ContentMaxWidth = 680;
@@ -659,7 +661,7 @@ internal sealed class HardwarePage : UserControl
         return card;
     }
 
-    private static Grid CreatePinChart(IReadOnlyList<PinViewModel> pins)
+    private static Grid CreatePinChart(IReadOnlyList<PinViewModel> pins, int warningPins)
     {
         var bars = new Grid
         {
@@ -699,7 +701,7 @@ internal sealed class HardwarePage : UserControl
                 bar.PeakFraction = pin.ShowPeak ? 1 - (pin.PeakTop / 190) : null;
                 bar.Headroom = pin.ShowHeadroom ? pin.Headroom : null;
                 bar.Comparison = pin.ShowPsuCurrent ? pin.PsuCurrentText : null;
-                bar.Classes.Set("error", pin.IsWarning);
+                bar.Classes.Set("error", pin.IsWarning || (warningPins & (1 << (pin.Channel - 1))) != 0);
                 bar.Classes.Set("overflow", pin.IsOverflow);
                 bar.Classes.Set("headroom-warning", pin.HeadroomTone == StatusTone.Caution);
                 bar.Classes.Set("headroom-error", pin.HeadroomTone == StatusTone.Negative);

@@ -447,14 +447,82 @@ internal static class AvaloniaDashboardTests
         {
             Evidence = new(SensorUnit.Celsius, 90, 94, false, 0, true)
         };
+        static FleetMonitor Pins(FleetSource source, string name, double[] currents)
+        {
+            var supply = source.PluginId == "msi-psu";
+            var sensors = new List<FleetSensor>();
+            foreach (var (index, current) in currents.Index())
+            {
+                sensors.Add(new(supply ? SensorComponent.PsuPin : SensorComponent.GpuPin, SensorMetric.Current, SensorUnit.Amperes, current, index + 1));
+                if (!supply)
+                {
+                    var volts = index == 3 && source.PluginId == "wireview-pro2" ? 11.24 : 12.02 - 0.01 * index;
+                    sensors.Add(new(SensorComponent.GpuPin, SensorMetric.Voltage, SensorUnit.Volts, volts, index + 1));
+                    sensors.Add(new(SensorComponent.GpuPin, SensorMetric.Power, SensorUnit.Watts, current * volts, index + 1));
+                }
+            }
+
+            if (!supply)
+            {
+                sensors.Add(new(SensorComponent.GpuConnector, SensorMetric.Power, SensorUnit.Watts, currents.Sum() * 12, 1));
+                sensors.Add(new(SensorComponent.GpuConnector, SensorMetric.Current, SensorUnit.Amperes, currents.Sum(), 1));
+                sensors.Add(new(SensorComponent.GpuConnector, SensorMetric.Voltage, SensorUnit.Volts, 12, 1));
+            }
+
+            if (source.PluginId == "wireview-pro2")
+            {
+                sensors.Add(new(SensorComponent.GpuConnector, SensorMetric.PowerCapability, SensorUnit.Watts, 600, 1));
+                sensors.Add(new(SensorComponent.MonitorBoard, SensorMetric.Temperature, SensorUnit.Celsius, 42, 1));
+                sensors.Add(new(SensorComponent.MonitorBoard, SensorMetric.Temperature, SensorUnit.Celsius, 46, 2));
+                sensors.Add(new(SensorComponent.ExternalProbe, SensorMetric.Temperature, SensorUnit.Celsius, 44, 1));
+                sensors.Add(new(SensorComponent.ExternalProbe, SensorMetric.Temperature, SensorUnit.Celsius, 45, 2));
+                sensors.Add(new(SensorComponent.MonitorBoard, SensorMetric.FaultStatus, SensorUnit.Bitmask, 8, null));
+                sensors.Add(new(SensorComponent.MonitorBoard, SensorMetric.FaultLog, SensorUnit.Bitmask, 8, null));
+            }
+
+            return new(source, "gpu2", name, [.. currents.Select(v => (double?)v)], supply ? null : 12, 9) { Sensors = [.. sensors] };
+        }
+
         var sample = new FleetTelemetry([
             new("gpu1", "RTX 5090", 386, 83, 96, 11200, 32768, 575, 91) { DeviceId = "slot1" },
             new("gpu2", "RTX 5090", 335, 73, 92, 27443, 32768, 575, 86) { DeviceId = "slot2" }
         ], [warning, voltage, core], [
-            new(wire, "gpu2", "WireView 2", [9.4, 5.1, 5.2, 5.1, 5.1, 5.1], 12, 9),
-            new(new("asus-astral","slot2",null), "gpu2", "ROG Astral", [9.3, 5, 5.3, 5, 5.1, 5.1], 12, 9),
-            new(new("msi-psu","psu","2"), "gpu2", "MSI MPG Ai1300TS", [9.44, 5.2, 5.2, 5.2, 5.1, 5.1], null, 9)
-        ]);
+            Pins(wire, "WireView 2", [9.4, 3.8, 3.2, 3.1, 3.4, 3.1]),
+            Pins(new("asus-astral","slot2",null), "ROG Astral", [8.9, 3.7, 3.3, 3.1, 3.4, 3.2]),
+            Pins(new("msi-psu","psu","2"), "MSI MPG Ai1300TS", [9.44, 3.8, 3.2, 3.2, 3.5, 3.3])
+        ])
+        {
+            Inspection = new("gpu2", [
+            new(SensorComponent.GpuBoard, SensorMetric.Power, SensorUnit.Watts, 335, null),
+            new(SensorComponent.GpuCore, SensorMetric.Utilization, SensorUnit.Percent, 92, null),
+            new(SensorComponent.GpuCore, SensorMetric.Voltage, SensorUnit.Volts, 0.975, null),
+            new(SensorComponent.GpuCore, SensorMetric.Temperature, SensorUnit.Celsius, 73, null),
+            new(SensorComponent.GpuMemory, SensorMetric.Temperature, SensorUnit.Celsius, 86, null),
+            new(SensorComponent.GpuHotspot, SensorMetric.Temperature, SensorUnit.Celsius, 88, null),
+            new(SensorComponent.GpuCore, SensorMetric.Clock, SensorUnit.Megahertz, 2750, null),
+            new(SensorComponent.GpuMemory, SensorMetric.Clock, SensorUnit.Megahertz, 14001, null),
+            new(SensorComponent.GpuMemory, SensorMetric.MemoryUsed, SensorUnit.Megabytes, 27443, null),
+            new(SensorComponent.GpuMemory, SensorMetric.MemoryTotal, SensorUnit.Megabytes, 32768, null),
+            new(SensorComponent.GpuFan, SensorMetric.FanSpeed, SensorUnit.Rpm, 1720, 1),
+            new(SensorComponent.GpuFan, SensorMetric.FanSpeed, SensorUnit.Rpm, 1695, 2),
+            new(SensorComponent.GpuPowerLimits, SensorMetric.EnforcedPowerLimit, SensorUnit.Watts, 575, null),
+            new(SensorComponent.GpuPowerLimits, SensorMetric.DefaultPowerLimit, SensorUnit.Watts, 575, null),
+            new(SensorComponent.GpuPowerLimits, SensorMetric.MaximumPowerLimit, SensorUnit.Watts, 600, null),
+            new(SensorComponent.GpuPowerLimits, SensorMetric.MinimumPowerLimit, SensorUnit.Watts, 300, null),
+            new(SensorComponent.GpuPerformance, SensorMetric.ActiveClockReasons, SensorUnit.Bitmask, 0, null),
+            new(SensorComponent.GpuPerformance, SensorMetric.PerformanceState, SensorUnit.Count, 0, null),
+            new(SensorComponent.GpuPerformance, SensorMetric.SupportedPerformanceStates, SensorUnit.Bitmask, 4357, null),
+            new(SensorComponent.GpuPcie, SensorMetric.LinkGeneration, SensorUnit.Count, 5, null),
+            new(SensorComponent.GpuPcie, SensorMetric.LinkWidth, SensorUnit.Count, 16, null),
+            new(SensorComponent.GpuPcie, SensorMetric.MaximumSystemLinkGeneration, SensorUnit.Count, 5, null),
+            new(SensorComponent.GpuPcie, SensorMetric.MaximumGpuLinkGeneration, SensorUnit.Count, 5, null),
+            new(SensorComponent.GpuPcie, SensorMetric.MaximumLinkWidth, SensorUnit.Count, 16, null),
+            new(SensorComponent.GpuPcie, SensorMetric.ReceiveThroughput, SensorUnit.BytesPerSecond, 195482112, null),
+            new(SensorComponent.GpuPcie, SensorMetric.TransmitThroughput, SensorUnit.BytesPerSecond, 144703488, null),
+            new(SensorComponent.GpuPcie, SensorMetric.ReplayCount, SensorUnit.Count, 0, null),
+            new(SensorComponent.GpuPcie, SensorMetric.ReplayRolloverCount, SensorUnit.Count, 0, null)
+            ])
+        };
         var render = new FleetWorkstation(Guid.NewGuid(), Guid.NewGuid(), "RENDER-01", "192.168.1.42", FleetConnection.Connected,
             FleetPermissions.All & ~(FleetPermissions.Shutdown | FleetPermissions.Notifications), now, sample,
             [390,410,402,419,486,523,501,512,602,620,672,651,690,712,701,721],
@@ -625,8 +693,28 @@ internal static class AvaloniaDashboardTests
             Capture("warning-details");
             Click("Inspect GPU");
             TestAssert.Equal<Guid?>(render.LinkId, page.SelectedLink);
-            window.Height = 1680;
+            void SelectInspectionTab(string header)
+            {
+                var tab = page.GetVisualDescendants().OfType<TabItem>().Single(t => Equals(t.Header, header));
+                window.UpdateLayout();
+                var point = tab.TranslatePoint(new Point(tab.Bounds.Width / 2, tab.Bounds.Height / 2), window)!.Value;
+                window.MouseDown(point, MouseButton.Left, RawInputModifiers.None);
+                window.MouseUp(point, MouseButton.Left, RawInputModifiers.None);
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                TestAssert.True(page.GetVisualDescendants().OfType<TabItem>().Any(t => Equals(t.Header, header) && t.IsSelected),
+                    "The selected inspection tab was lost after rendering.");
+            }
+
+            window.Height = 1370;
             Capture("workstation");
+            var activeTabs = page.GetVisualDescendants().OfType<TabItem>().Where(t => t.IsSelected).Select(t => t.Header).ToArray();
+            TestAssert.True(activeTabs is ["GPU 2 · RTX 5090", "WireView Pro II"], "Wrong inspection tabs for the warning.");
+            var readings = page.GetVisualDescendants().OfType<MetricDisplay>().ToArray();
+            var fault = readings.Single(r => r.Label == "Wire overcurrent");
+            var cable = readings.Single(r => r.Label == "Cable rating");
+            TestAssert.True(fault.TranslatePoint(new Point(0, fault.Bounds.Height), window)!.Value.Y <= cable.TranslatePoint(default, window)!.Value.Y,
+                "WireView faults must be above the connector summary.");
             Click("Remote actions");
             var remote = window.OwnedWindows.OfType<FleetDashboardPage.RemoteActionsWindow>().Single();
             Button Find(string name) => remote.GetVisualDescendants().OfType<Button>().Single(b =>
@@ -692,10 +780,32 @@ internal static class AvaloniaDashboardTests
             Dispatcher.UIThread.RunJobs();
             var first = window.GetVisualDescendants().OfType<PinBar>().First();
             TestAssert.True(first.Classes.Contains("error"), "The warning must open the matching monitor and show the affected pin.");
-            Click("MSI PSU · Connector 2");
+            TestAssert.Equal("gpu2", page.InspectionGpuId);
+            TestAssert.True(first.Comparison is not null, "Linked PSU comparison missing.");
+            SelectInspectionTab("GPU Status");
+            window.Height = 1320;
+            Capture("gpu-status");
+            SelectInspectionTab("ROG Astral");
+            window.Height = 1260;
+            Capture("astral");
+            foreach (var active in new[] { warning, voltage })
+            {
+                TestAssert.True(page.GetVisualDescendants().OfType<TextBlock>().Any(label =>
+                    label.Text?.Contains(active.Title, StringComparison.Ordinal) == true), $"Missing {active.Title} after switching to Astral.");
+            }
+            TestAssert.False(page.GetVisualDescendants().OfType<PinBar>().Any(pin => pin.Classes.Contains("error")),
+                "WireView pin highlights leaked onto the Astral.");
+            Click("Show pin voltage");
+            Capture("astral-voltage");
+            TestAssert.True(page.GetVisualDescendants().OfType<PinBar>().First().Reading.EndsWith(" V"), "Wrong pin metric.");
+            Click("Show pin power");
+            Capture("astral-power");
+            SelectInspectionTab("MSI PSU · Connector 2");
+            window.Height = 1180;
+            Capture("msi");
             TestAssert.Equal($"{9.44:N2} A", window.GetVisualDescendants().OfType<PinBar>().First().Reading);
             Click("Permissions");
-            window.Height = 1940;
+            window.Height = 1410;
             Capture("workstation-permissions");
             TestAssert.Equal(9, page.GetVisualDescendants().OfType<CheckBox>().Count(c => !c.IsEnabled));
             window.UpdateFleet(dashboard with { Workstations = [render with { Telemetry = null }, studio, gaming, office] });
@@ -703,7 +813,66 @@ internal static class AvaloniaDashboardTests
             TestAssert.False(page.GetVisualDescendants().OfType<PinBar>().Any(), "Stale pins remain visible.");
             window.UpdateFleet(dashboard);
             window.UpdateLayout();
+            Click("Permissions");
+            SelectInspectionTab("GPU 1 · RTX 5090");
+            TestAssert.Equal("gpu1", page.InspectionGpuId);
+            window.Height = 815;
+            Capture("waiting");
+            TestAssert.False(page.GetVisualDescendants().OfType<PinBar>().Any(), "Another card's pins were displayed while waiting.");
+
+            void Report(FleetTelemetry telemetry, FleetPermissions? permissions = null)
+            {
+                window.UpdateFleet(dashboard with
+                {
+                    Workstations = [render with { Telemetry = telemetry, Permissions = permissions ?? render.Permissions }, studio, gaming, office, lab, editing]
+                });
+                window.UpdateLayout();
+            }
+
+            var firstCard = sample with
+            {
+                Monitors = [],
+                Inspection = new("gpu1", [
+                    new(SensorComponent.GpuBoard, SensorMetric.Power, SensorUnit.Watts, 386, null),
+                    new(SensorComponent.GpuCore, SensorMetric.Temperature, SensorUnit.Celsius, 83, null)
+                ])
+            };
+            Report(firstCard);
+            TestAssert.False(page.GetVisualDescendants().OfType<TabItem>().Any(tab => Equals(tab.Header, "WireView Pro II")),
+                "A monitor belonging to another GPU was displayed.");
+            SelectInspectionTab("GPU 2 · RTX 5090");
+            Report(sample);
+            SelectInspectionTab("WireView Pro II");
+            Click("Show pin current");
+            var livePin = page.GetVisualDescendants().OfType<PinBar>().First();
+            var updated = Pins(wire, "WireView 2", [9.56, 4, 4, 4, 4, 4]);
+            Report(sample with { Monitors = [updated, .. sample.Monitors!.Skip(1)] });
+            TestAssert.Equal($"{9.56:N2} A", livePin.Reading);
+            Report(sample with { Monitors = [.. sample.Monitors!.Skip(1)] });
+            TestAssert.False(page.GetVisualDescendants().OfType<PinBar>().Any(), "A missing WireView was silently replaced.");
+            Capture("disconnected-monitor");
+            Report(sample with { Monitors = null, Inspection = null, Gpus = [], Warnings = [] }, FleetPermissions.History);
+            TestAssert.True(page.InspectionLink is null, "Detail requested without monitoring permission.");
+            Capture("access-revoked");
+            TestAssert.False(page.GetVisualDescendants().OfType<PinBar>().Any(), "Pins shown after monitoring was revoked.");
+            Report(sample with { HasUnassignedMonitors = true });
+            Click("← Workstation overview");
+            TestAssert.True(page.InspectionLink is null, "Overview still requests detail.");
+            Click("Inspect GPU 2");
+            TestAssert.Equal("gpu2", page.InspectionGpuId);
+            SelectInspectionTab("Unassigned monitors");
+            TestAssert.True(page.InspectionLink == render.LinkId && page.InspectionGpuId is null, "Expected unassigned scope.");
+            Report(sample with
+            {
+                HasUnassignedMonitors = true, Inspection = new(null, []), Monitors = [updated with { GpuId = null }], Warnings = []
+            });
+            window.Height = 1310;
+            Capture("unassigned");
+            var unassigned = page.GetVisualDescendants().OfType<PinBar>().ToArray();
+            TestAssert.True(unassigned.Length == 6 && unassigned.All(p => p.Comparison is null), "Unassigned monitor compared with unrelated PSU.");
+            window.UpdateFleet(dashboard);
             Click("← Fleet");
+            TestAssert.True(page.InspectionLink is null, "Leaving inspection did not release detail.");
             window.Height = 960;
             Click("History");
             Capture("history");

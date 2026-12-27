@@ -25,8 +25,8 @@ internal static class FleetEndpoints
                 Results.Json(await service.GetHistoryAsync(linkId, before, token), AppJsonContext.Default.FleetHistoryPage));
 
         desktop.MapGet("/" + ServiceRoutes.FleetDashboard,
-            async (Guid? details, FleetService service, CancellationToken token) =>
-                Results.Json(await service.GetFleetDashboardAsync(details, token), AppJsonContext.Default.FleetDashboard));
+            async (Guid? details, string? gpuId, FleetService service, CancellationToken token) =>
+                Results.Json(await service.GetFleetDashboardAsync(details, token, gpuId), AppJsonContext.Default.FleetDashboard));
 
         desktop.MapGet("/" + ServiceRoutes.FleetStatus,
             async (FleetService service, CancellationToken token) => Results.Json(await service.GetFleetStatusAsync(token), AppJsonContext.Default.FleetStatus));

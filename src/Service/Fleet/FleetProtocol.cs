@@ -34,6 +34,7 @@ internal sealed record FleetSessionMessage(SessionMessageKind Kind, Guid Machine
     public WorkstationCommand? Command { get; init; }
     public WorkstationResult? Result { get; init; }
     public bool IncludeDetails { get; init; }
+    public string? InspectionGpuId { get; init; }
     public FleetTelemetry? Telemetry { get; init; }
     public FleetIncident[]? History { get; init; }
     public FleetStationState? Station { get; init; }

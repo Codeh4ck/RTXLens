@@ -17,8 +17,9 @@ public sealed partial class MonitoringApiClient
         return result?.Id == command.Id ? result : throw new InvalidDataException("Missing workstation response.");
     }
 
-    public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token) =>
-        GetAsync(details is { } id ? $"{ServiceRoutes.FleetDashboard}?details={id}" : ServiceRoutes.FleetDashboard,
+    public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token, string? gpuId = null) =>
+        GetAsync(details is { } id ? $"{ServiceRoutes.FleetDashboard}?details={id}" +
+                (gpuId is null ? "" : $"&gpuId={Uri.EscapeDataString(gpuId)}") : ServiceRoutes.FleetDashboard,
             ClientJsonContext.Default.FleetDashboard, token);
 
     public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
