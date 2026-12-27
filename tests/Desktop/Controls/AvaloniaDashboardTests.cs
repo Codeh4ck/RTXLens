@@ -397,6 +397,10 @@ internal static class AvaloniaDashboardTests
 
     public static void ShowsFleetDashboard(string? screenshots)
     {
+        var archive = new List<FleetArchiveEntry>();
+        FleetArchiveQuery? selection = null;
+        FleetGroup? saved = null;
+        Guid? deleted = null;
         var sent = new List<WorkstationCommand>();
         var options = new WorkstationOptions
         {
@@ -410,6 +414,30 @@ internal static class AvaloniaDashboardTests
         };
         using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(request =>
         {
+            if (request.Content is System.Net.Http.Json.JsonContent { Value: FleetGroup group })
+            {
+                saved = group.Id == Guid.Empty ? group with { Id = Guid.NewGuid() } : group;
+                return System.Text.Json.JsonSerializer.Serialize(saved, ClientJsonContext.Default.FleetGroup);
+            }
+            if (request.Method == HttpMethod.Delete && request.RequestUri?.AbsolutePath.StartsWith("/fleet/groups/") == true)
+            {
+                deleted = Guid.Parse(request.RequestUri.Segments[^1]);
+                return "{}";
+            }
+            if (request.Content is System.Net.Http.Json.JsonContent { Value: FleetArchiveQuery query })
+            {
+                selection = query;
+                var all = archive.Where(x => query.Links.Contains(x.LinkId) &&
+                        (query.Activity ? x.Incident?.EndedAt is not null || x.Incident is null : x.Incident is not null) &&
+                        (query.IncidentId is null || query.IncidentId == x.Incident?.Id) &&
+                        (query.Status is null || x.Incident?.Status == query.Status) &&
+                        (query.GpuNumber is null || x.Incident?.GpuDeviceId == $"slot{query.GpuNumber}") &&
+                        !(x.Cursor.Time < query.From || x.Cursor.Time >= query.Until))
+                    .OrderByDescending(x => x.Cursor.Time).ToList();
+                var start = query.Anchor is null ? 0 : all.FindIndex(x => x.Cursor == query.Anchor) + (query.Newer ? -FleetArchiveQuery.PageSize : 1);
+                var page = new FleetArchivePage([.. all.Skip(start).Take(FleetArchiveQuery.PageSize)], start, all.Count);
+                return System.Text.Json.JsonSerializer.Serialize(page, ClientJsonContext.Default.FleetArchivePage);
+            }
             if (request.Content is System.Net.Http.Json.JsonContent { Value: WorkstationCommand command })
             {
                 if (command.Action != WorkstationAction.ReadOptions)
@@ -558,7 +586,36 @@ internal static class AvaloniaDashboardTests
         };
         var dashboard = new FleetDashboard("BATTLESTATION", [render, studio, gaming, office, lab, editing],
             [new(render.LinkId, now.AddMinutes(-6), "GPU power limit applied · 300 W") { Category = "Protection" },
-                new(office.LinkId, now.AddHours(-2), "Disconnected"), new(render.LinkId, now.AddHours(-3), "Connected")]);
+                new(office.LinkId, now.AddHours(-2), "Disconnected"), new(render.LinkId, now.AddHours(-3), "Connected")])
+        {
+            Groups =
+            [
+                new(Guid.NewGuid(), "Rendering Farm", [render.LinkId, studio.LinkId, lab.LinkId]),
+                new(Guid.NewGuid(), "Design Studio", [studio.LinkId, editing.LinkId, office.LinkId]),
+                new(Guid.NewGuid(), "Test Bench", [gaming.LinkId, lab.LinkId])
+            ]
+        };
+        foreach (var item in render.History)
+        {
+            archive.Add(new(render.LinkId, new(item.StartedAt, item.Id.ToString()), Incident: item));
+        }
+        foreach (var pc in dashboard.Workstations)
+        {
+            foreach (var item in pc.Telemetry?.Warnings ?? [])
+            {
+                archive.Add(new(pc.LinkId, new(item.StartedAt, item.EpisodeId), Warning: item));
+            }
+        }
+        foreach (var item in dashboard.Activity)
+        {
+            archive.Add(new(item.LinkId, new(item.Timestamp, item.Description), Activity: item));
+        }
+        for (var i = 0; i < 16; i++)
+        {
+            var start = now.AddDays(-2 - i / 3).AddHours(-(i % 3));
+            var item = render.History[i % 2] with { Id = Guid.NewGuid(), StartedAt = start, EndedAt = start.AddMinutes(2) };
+            archive.Add(new(render.LinkId, new(start, item.Id.ToString()), Incident: item));
+        }
         var window = new ShellWindow(shell) { Width = 1340, Height = 920, RequestedThemeVariant = ThemeVariant.Dark };
         window.Show();
         try
@@ -873,21 +930,102 @@ internal static class AvaloniaDashboardTests
             window.UpdateFleet(dashboard);
             Click("← Fleet");
             TestAssert.True(page.InspectionLink is null, "Leaving inspection did not release detail.");
-            window.Height = 960;
+            window.Height = 1030;
+            Click("Groups");
+            Capture("groups");
+            TestAssert.True(Shows("Rendering Farm") && Shows($"{1181:N0} W") && Shows($"{1476:N0} W"), "Overlapping groups changed the fleet total.");
+            window.Width = 740;
+            window.Height = 1360;
+            Capture("compact-groups");
+            window.Width = 1340;
+            window.Height = 890;
+            Click("New group");
+            var editor = page.GetVisualDescendants().OfType<TextBox>().Single();
+            editor.Text = "Review team";
+            var members = page.GetVisualDescendants().OfType<CheckBox>().ToArray();
+            members[0].IsChecked = members[1].IsChecked = true;
+            Capture("group-create");
+            Click("Create group");
+            AvaloniaControlsTests.PumpUntil(() => saved?.Members.Length == 2);
+            window.UpdateLayout();
+            TestAssert.True(Shows("Review team"), "New group not displayed.");
+            Click("Delete Review team");
+            var prompt = window.OwnedWindows.Single(w => w.Title == "Delete group");
+            prompt.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            AvaloniaControlsTests.Capture(prompt, screenshots, "fleet-group-delete.png");
+            ClickShellAction(prompt, "Delete");
+            AvaloniaControlsTests.PumpUntil(() => deleted == saved!.Id);
+            window.UpdateLayout();
+            Click("Edit group");
+            Capture("group-edit");
+            Click("Save changes");
+            AvaloniaControlsTests.PumpUntil(() => saved?.Name == "Rendering Farm");
+            window.UpdateLayout();
+            window.Height = 920;
+            Click("Rendering Farm · Workstations");
+            Capture("group-workstations");
+            TestAssert.True(Shows($"{1181:N0} W") && Shows("RENDER-01") && !Shows("GAMING-PC"), "Workstation scope lost.");
+            Click("View warnings");
+            window.Height = 1220;
+            Capture("group-warnings");
+            TestAssert.Equal("Rendering Farm", FilterBy("Workstation group").SelectedItem);
+            window.Height = 1040;
             Click("History");
+            Capture("group-history");
+            TestAssert.Equal(3, selection!.Links.Length);
+            Click("Older");
+            window.Height = 1140;
+            Capture("history-older");
+            TestAssert.True(selection.Anchor is not null && !selection.Newer, "Missing older page cursor.");
+            Click("Newer");
+            TestAssert.True(selection.Newer, "Missing newer page cursor.");
+            FilterBy("Workstation").SelectedIndex = 1;
+            window.UpdateLayout();
+            FilterBy("GPU").SelectedIndex = 2;
+            window.UpdateLayout();
+            FilterBy("Status").SelectedIndex = 2;
+            window.UpdateLayout();
+            FilterBy("Date range").SelectedIndex = 5;
+            window.Height = 1150;
+            Capture("history-dates");
+            window.Width = 740;
+            window.Height = 1380;
+            Capture("compact-history");
+            window.Width = 1340;
+            window.Height = 1150;
+            TestAssert.True(selection is { Links.Length: 1, GpuNumber: 2, Status: "Cleared", From: not null, Until: not null, Anchor: null },
+                "Filter did not reset paging or select local dates.");
+            Click("Reset");
+            Click("Activity");
+            Capture("group-activity");
+            FilterBy("Workstation group").SelectedIndex = 0;
+            window.UpdateLayout();
+            Click("History");
+            window.Height = 1110;
             Capture("history");
             Click("Details");
+            window.Height = 1210;
             Capture("incident");
-            window.Height = 1130;
+            window.Height = 1010;
             Click("Activity");
             Capture("activity");
+            window.Height = 1180;
+            Click("Older");
+            Capture("activity-older");
             Click("View incident");
+            Capture("activity-incident");
             TestAssert.True(Shows(warning.Detail), "Activity did not open the correct incident.");
             Click("Activity");
             Click("View warning");
             Capture("activity-link");
             TestAssert.True(Shows(warning.Detail), "Warning event did not open the matching warning.");
             Click("Workstations");
+            FilterBy("Workstation group").SelectedIndex = 4;
+            Capture("ungrouped");
+            TestAssert.True(!Shows("RENDER-01") && !Shows("GAMING-PC"), "Grouped PCs appeared in Ungrouped.");
+            FilterBy("Workstation group").SelectedIndex = 0;
+            window.UpdateLayout();
             page.GetVisualDescendants().OfType<TextBox>().Single(box => box.PlaceholderText == "Search PC, IP or GPU").Text = "";
             Dispatcher.UIThread.RunJobs();
             window.Width = 740;

@@ -106,25 +106,45 @@ internal sealed partial class FleetDashboardPage
             body.Children.Add(Section("Permissions granted on " + pc.Name, FleetView.PermissionChecklist(pc.Permissions)));
         }
 
-        var live = Monitoring(pc);
-        if (!live)
+        if (!Inspecting)
         {
-            var reason = !pc.Permissions.HasFlag(FleetPermissions.Monitor) ? "Live monitoring is disabled on this workstation." :
-                pc.LastReading is { } last ? $"{health} · Last known readings from {last.ObservedAt.LocalDateTime:g}. Excluded from live totals." :
-                pc.LastSeen is { } seen ? $"{health} · Last seen {seen.LocalDateTime:g}" : "Waiting for fresh readings.";
+            var memberships = Flow(Caption("Groups"));
 
-            body.Children.Add(Band(Message(reason, "info")));
-
-            if (Cards(pc).Length == 0)
+            foreach (var group in _fleet!.Groups.Where(g => g.Members.Contains(pc.LinkId)))
             {
-                return;
+                memberships.Children.Add(IconChoice(group.Name, "Groups", false, () => NavigateTo(SectionTab.Workstations, group.Id)));
             }
+
+            if (memberships.Children.Count == 1)
+            {
+                memberships.Children.Add(Label("Ungrouped", 13));
+            }
+
+            body.Children.Add(Band(Pair(memberships, Choice("Manage groups", false, () => NavigateTo(SectionTab.Groups, null)))));
         }
 
-        if (live && Inspecting)
+        var live = Monitoring(pc);
+
+        switch (live)
         {
-            Inspection(pc, pc.Telemetry!);
-            return;
+            case false:
+                {
+                    var reason = !pc.Permissions.HasFlag(FleetPermissions.Monitor) ? "Live monitoring is disabled on this workstation." :
+                        pc.LastReading is { } last ? $"{health} · Last known readings from {last.ObservedAt.LocalDateTime:g}. Excluded from live totals." :
+                        pc.LastSeen is { } seen ? $"{health} · Last seen {seen.LocalDateTime:g}" : "Waiting for fresh readings.";
+
+                    body.Children.Add(Band(Message(reason, "info")));
+
+                    if (Cards(pc).Length == 0)
+                    {
+                        return;
+                    }
+
+                    break;
+                }
+            case true when Inspecting:
+                Inspection(pc, pc.Telemetry!);
+                return;
         }
 
         var total = Live(() => Format(Power(Cards(Current(pc.LinkId))), "W"), 23);

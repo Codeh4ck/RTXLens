@@ -21,8 +21,17 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     public Task<WorkstationResult> SendWorkstationCommandAsync(Guid linkId, WorkstationCommand command, CancellationToken token) =>
         WithControlAsync(() => Task.FromResult(Manager.SendCommandAsync(linkId, command, token)), token).Unwrap();
 
-    public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token, string? gpuId = null) =>
-        WithControlAsync(() => Task.FromResult(Manager.Dashboard(details, gpuId)), token);
+    public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token, string? gpuId, bool liveOnly) =>
+        WithControlAsync(() => Task.FromResult(Manager.Dashboard(details, gpuId, liveOnly)), token);
+
+    public Task<FleetGroup> SaveGroupAsync(FleetGroup group, CancellationToken token) =>
+        WithControlAsync(() => Task.FromResult(Manager.SaveGroup(group)), token);
+
+    public Task DeleteGroupAsync(Guid id, CancellationToken token) =>
+        WithControlAsync(() => { Manager.DeleteGroup(id); return Task.CompletedTask; }, token);
+
+    public Task<FleetArchivePage> BrowseArchiveAsync(FleetArchiveQuery query, CancellationToken token) =>
+        WithControlAsync(() => Task.FromResult(Manager.Browse(query, token)), token);
 
     public Task ClearStorageAsync(CancellationToken token) =>
         WithControlAsync(() => { Manager.ClearStorage(); return Task.CompletedTask; }, token);

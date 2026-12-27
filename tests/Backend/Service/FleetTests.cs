@@ -85,6 +85,54 @@ internal static class FleetTests
                 TestAssert.Equal(1, items.Count(i => i.Status == "Cleared"));
                 TestAssert.True(third.Next is null, "Unexpected extra page.");
                 TestAssert.Equal(100, archive.Recent(link).Length);
+                var other = Guid.NewGuid();
+                var group = archive.SaveGroup(new(Guid.Empty, " Studio ", [link, other, link]));
+                TestAssert.Equal(2, group.Members.Length);
+                TestAssert.Throws<ArgumentException>(() => archive.SaveGroup(new(Guid.Empty, "STUDIO", [])));
+                archive.SaveGroup(new(Guid.Empty, "Shared", [link]));
+                var shared = new FleetWorkstation(link, Guid.NewGuid(), "PC", "host", FleetConnection.Offline,
+                    FleetPermissions.All, now, null, [], []) { LastReading = archive.Reading(link) };
+                var secondPc = shared with { LinkId = other, LastReading = new(now, [new("gpu", "Card", 99, 65) { DeviceId = "slot" }]) };
+                var query = new FleetArchiveQuery(false, [link, other]);
+                FleetArchivePage Browse(FleetArchiveQuery selection) => archive.Browse(selection, [shared, secondPc], now.AddDays(-30), default);
+                var incident = new FleetIncident(Guid.NewGuid(), "Hot", "GPU", now.AddMinutes(-11), now, "Cleared")
+                {
+                    GpuDeviceId = "slot", Evidence = new(SensorUnit.Celsius, 80, 85, false, 0, false)
+                };
+                archive.SaveIncident(other, incident);
+                var all = Browse(query);
+                TestAssert.Equal(206, all.Total);
+                TestAssert.Equal(FleetArchiveQuery.PageSize, all.Items.Length);
+                var results = all.Items.ToList();
+                var older = Browse(query with { Anchor = all.Items[^1].Cursor });
+                var newer = Browse(query with { Anchor = older.Items[0].Cursor, Newer = true });
+                TestAssert.True(newer.Items.SequenceEqual(all.Items), "Paging backwards did not restore the initial page.");
+                while (results.Count < all.Total)
+                {
+                    var next = Browse(query with { Anchor = results[^1].Cursor });
+                    TestAssert.Equal(results.Count, next.Offset);
+                    TestAssert.True(next.Items.Length > 0, "Missing archive rows.");
+                    results.AddRange(next.Items);
+                }
+                TestAssert.Equal(206, results.Select(r => r.Incident!.Id).Distinct().Count());
+                TestAssert.Equal(incident.Id, results[^1].Incident!.Id);
+                TestAssert.Equal(incident.Id, Browse(query with { GpuNumber = 1, Category = "Temperature", Status = "Cleared" }).Items.Single().Incident!.Id);
+                TestAssert.Equal(0, Browse(query with { GpuNumber = 2 }).Total);
+                TestAssert.Equal(1, Browse(query with { Until = now.AddMinutes(-10) }).Total);
+                TestAssert.Equal(2, Browse(query with { Activity = true, Category = "Incident", From = now.AddMinutes(-1) }).Total);
+                TestAssert.Equal(0, archive.Browse(query, [shared with { Permissions = FleetPermissions.Monitor }], default, default).Total);
+                for (var i = 0; i < 215; i++)
+                {
+                    archive.SaveActivity(new(other, now, $"Event {i}"));
+                }
+                var events = Browse(query with { Activity = true, Category = "Connection" });
+                TestAssert.Equal(216, events.Total);
+                TestAssert.Equal(1, Browse(query with { Activity = true, Status = "Connected" }).Total);
+                TestAssert.Equal(1, Browse(query with { IncidentId = incident.Id }).Total);
+                archive.SaveActivity(new FleetActivity(other, now, "Limit power · Completed") { Category = "Command", GpuId = "gpu" });
+                TestAssert.Equal(1, Browse(query with { Activity = true, Status = "Completed", GpuNumber = 1 }).Total);
+                archive.Forget(other);
+                TestAssert.True(archive.Groups.All(g => g.Members.SequenceEqual([link])), "Unpaired PC remains in a group.");
                 archive.Forget(link, FleetPermissions.Monitor);
                 TestAssert.Equal(0, archive.History(link).Items.Length);
                 archive.SaveActivity(new(link, now, "Pending"));
@@ -94,6 +142,10 @@ internal static class FleetTests
             using (var archive = new FleetArchive(file, error => throw error))
             {
                 TestAssert.Equal(now, archive.ClearedAt);
+                TestAssert.Equal(2, archive.Groups.Length);
+                var group = archive.Groups.Single(g => g.Name == "Studio");
+                archive.DeleteGroup(group.Id);
+                TestAssert.Equal("Shared", archive.Groups.Single().Name);
                 TestAssert.True(archive.State(link) is null && archive.Reading(link) is null && archive.Activity().Count == 0,
                     "Clearing must discard queued writes and survive a restart.");
             }
@@ -443,6 +495,21 @@ internal static class FleetTests
         TestAssert.True(page.Items.Any(i => i.Evidence is not null), "The archived trigger lost its threshold.");
         TestAssert.Equal(25, (await main.Client.GetFromJsonAsync<FleetHistoryPage>($"{history}?before={page.Next}", token))!.Items.Length);
 
+        var group = await manager.SaveFleetGroupAsync(new(Guid.Empty, "Rendering", [link]), token);
+        var renamed = await manager.SaveFleetGroupAsync(group with { Name = "Rendering Farm" }, token);
+        TestAssert.Equal(group.Id, renamed.Id);
+        var liveOnly = await manager.GetFleetDashboardAsync(null, token, liveOnly: true);
+        TestAssert.Equal(0, liveOnly.Activity.Length);
+        TestAssert.Equal(0, liveOnly.Workstations.Single().History.Length);
+        TestAssert.Equal(group.Id, liveOnly.Groups.Single().Id);
+        var browse = new FleetArchiveQuery(false, [link, link]);
+        var archivePage = await manager.BrowseFleetArchiveAsync(browse, token);
+        TestAssert.Equal(125, archivePage.Total);
+        TestAssert.Equal(0, (await manager.BrowseFleetArchiveAsync(browse with { Links = [] }, token)).Total);
+        TestAssert.Equal(0, (await manager.BrowseFleetArchiveAsync(browse with { Links = [Guid.NewGuid()] }, token)).Total);
+        var nextPage = await manager.BrowseFleetArchiveAsync(browse with { Anchor = archivePage.Items[^1].Cursor }, token);
+        TestAssert.Equal(FleetArchiveQuery.PageSize, nextPage.Offset);
+        TestAssert.False(nextPage.Items.Intersect(archivePage.Items).Any(), "Equal timestamps caused duplicate items.");
         await Task.Delay(600, token);
         var db = Database(main);
         TestAssert.True(File.Exists(db), "Manager storage was not created.");
@@ -466,6 +533,9 @@ internal static class FleetTests
         }
 
         TestAssert.Equal(0, (await main.Client.GetFromJsonAsync<FleetHistoryPage>(history, token))!.Items.Length);
+        TestAssert.Equal("Rendering Farm", (await manager.GetFleetDashboardAsync(null, token)).Groups.Single().Name);
+        await manager.DeleteFleetGroupAsync(group.Id, token);
+        TestAssert.Equal(0, (await manager.GetFleetDashboardAsync(null, token)).Groups.Length);
         TestAssert.False((await manager.GetFleetDashboardAsync(link, token)).Activity.Any(a => a.Description.Contains("Simulated limit")),
             "Cleared events reappeared after reconnect.");
     }

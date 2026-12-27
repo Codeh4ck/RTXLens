@@ -126,6 +126,48 @@ internal sealed partial class FleetNode
         }
     }
 
+    public FleetGroup SaveGroup(FleetGroup group)
+    {
+        using (_fleetStateLock.EnterScope())
+        {
+            if (string.IsNullOrWhiteSpace(group.Name) || group.Members.IsDefault || group.Members.Any(id => Workstation(id).Connection == FleetConnection.Pending))
+            {
+                throw new ArgumentException("Choose a name and paired workstations.");
+            }
+
+            return Archive.SaveGroup(group);
+        }
+    }
+
+    public void DeleteGroup(Guid id)
+    {
+        using (_fleetStateLock.EnterScope())
+        {
+            Archive.DeleteGroup(id);
+        }
+    }
+
+    public FleetArchivePage Browse(FleetArchiveQuery query, CancellationToken token)
+    {
+        if (query.Links.IsDefault || query.GpuNumber is <= 0 or > 128 || query.From >= query.Until || query is { Newer: true, Anchor: null })
+        {
+            throw new ArgumentException("Invalid archive selection.");
+        }
+
+        FleetWorkstation[] stations;
+        DateTimeOffset cutoff;
+
+        using (_fleetStateLock.EnterScope())
+        {
+            var requested = query.Links.ToHashSet();
+
+            stations = [.. Dashboard(null, null, liveOnly: true).Workstations.Where(pc => requested.Contains(pc.LinkId))];
+            cutoff = Cutoff;
+        }
+
+        return Archive.Browse(query, stations, cutoff, token);
+    }
+
     public FleetActivityPage ReadActivity(Guid link, long? before)
     {
         using (_fleetStateLock.EnterScope())

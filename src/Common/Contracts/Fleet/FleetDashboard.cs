@@ -1,9 +1,52 @@
+using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 using RTXLens.Contracts.Enums;
 
 namespace RTXLens.Contracts.Fleet;
 
-public sealed record FleetDashboard(string Manager, FleetWorkstation[] Workstations, FleetActivity[] Activity);
+public sealed record FleetDashboard(string Manager, FleetWorkstation[] Workstations, FleetActivity[] Activity)
+{
+    public FleetGroup[] Groups { get; init; } = [];
+    public int RetentionDays { get; init; } = 30;
+    public long ArchiveChanges { get; init; }
+}
+
+public sealed record FleetGroup(Guid Id, string Name, ImmutableArray<Guid> Members)
+{
+    public const int MaxNameLength = 64;
+
+    public bool CanSaveName(IEnumerable<FleetGroup> groups) =>
+        !string.IsNullOrWhiteSpace(Name)
+        && Name.Length <= MaxNameLength
+        && !Name.Any(char.IsControl)
+        && !Name.Equals("All workstations", StringComparison.OrdinalIgnoreCase)
+        && !Name.Equals("Ungrouped", StringComparison.OrdinalIgnoreCase)
+        && !groups.Any(g => g.Id != Id && g.Name.Equals(Name, StringComparison.OrdinalIgnoreCase));
+}
+
+public sealed record FleetArchiveCursor(DateTimeOffset Time, string Key);
+
+public sealed record FleetArchiveQuery(bool Activity, ImmutableArray<Guid> Links)
+{
+    public DateTimeOffset? From { get; init; }
+    public DateTimeOffset? Until { get; init; }
+    public string? Category { get; init; }
+    public string? Status { get; init; }
+    public int? GpuNumber { get; init; }
+    public Guid? IncidentId { get; init; }
+    public FleetArchiveCursor? Anchor { get; init; }
+    public bool Newer { get; init; }
+    public const int PageSize = 5;
+}
+
+public sealed record FleetArchiveEntry(
+    Guid LinkId,
+    FleetArchiveCursor Cursor,
+    FleetIncident? Incident = null,
+    FleetActivity? Activity = null,
+    FleetWarning? Warning = null);
+
+public sealed record FleetArchivePage(FleetArchiveEntry[] Items, int Offset, int Total);
 
 public sealed record FleetWorkstation(
     Guid LinkId,
@@ -49,6 +92,7 @@ public sealed record FleetHistoryPage(FleetIncident[] Items, long? Next);
 public sealed record FleetActivity(Guid LinkId, DateTimeOffset Timestamp, string Description)
 {
     public string Category { get; init; } = "Connection";
+    public string? GpuId { get; init; }
 }
 
 public sealed record FleetTelemetry(FleetGpu[] Gpus, FleetWarning[] Warnings, FleetMonitor[]? Monitors)

@@ -432,7 +432,7 @@ internal sealed partial class ShellWindow : LensWindow
 
         PageHost.Content = page switch
         {
-            Page.Fleet => new FleetDashboardPage(_fleetDashboard, ManageFleet, _model.SendWorkstationCommandAsync),
+            Page.Fleet => new FleetDashboardPage(_fleetDashboard, ManageFleet, _model.SendWorkstationCommandAsync, _model.HistoryApi, _model.StopToken),
             Page.Configuration => new ConfigurationPage(_model),
             Page.Warnings => new WarningsPage(_model, ShowWireView),
             Page.Settings => new SettingsPage(_model),

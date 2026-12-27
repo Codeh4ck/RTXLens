@@ -26,9 +26,9 @@ internal sealed partial class FleetNode
         public DateTimeOffset LastPoint { get; set; }
     }
 
-    private void RecordActivity(Guid link, string description, string category = "Connection")
+    private void RecordActivity(Guid link, string description, string category = "Connection", string? gpuId = null)
     {
-        var item = new FleetActivity(link, DateTimeOffset.UtcNow, description) { Category = category };
+        var item = new FleetActivity(link, DateTimeOffset.UtcNow, description) { Category = category, GpuId = gpuId };
 
         _archive?.SaveActivity(item);
         AddActivity(item);
@@ -153,7 +153,7 @@ internal sealed partial class FleetNode
         }
     }
 
-    public FleetDashboard Dashboard(Guid? details, string? gpuId)
+    public FleetDashboard Dashboard(Guid? details, string? gpuId, bool liveOnly)
     {
         using (_fleetStateLock.EnterScope())
         {
@@ -181,14 +181,19 @@ internal sealed partial class FleetNode
 
                 rows.Add(new(peer.LinkId, peer.MachineId, peer.Name, peer.Host, peer.Connection,
                     peer.Permissions, peer.LastSeen, sample, sample is null || report is null ? [] : [.. report.Trend],
-                    peer.Permissions.HasFlag(FleetPermissions.History) ? report?.History ?? [] : [])
+                    !liveOnly && peer.Permissions.HasFlag(FleetPermissions.History) ? report?.History ?? [] : [])
                 {
                     State = report?.State,
                     LastReading = sample is null && peer.Permissions.HasFlag(FleetPermissions.Monitor) ? report?.LastReading : null
                 });
             }
 
-            return new(_name, [.. rows], [.. _activity]);
+            return new(_name, [.. rows], liveOnly ? [] : [.. _activity])
+            {
+                Groups = Archive.Groups,
+                RetentionDays = _options.RetentionDays,
+                ArchiveChanges = Archive.Changes
+            };
         }
     }
 }

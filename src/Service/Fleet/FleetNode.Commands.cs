@@ -14,6 +14,9 @@ internal sealed partial class FleetNode
         public TaskCompletionSource<WorkstationResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
+    private static string? CommandGpu(WorkstationCommand command) =>
+        command.Action is WorkstationAction.LimitPower or WorkstationAction.RestorePower ? command.Target : null;
+
     public async Task<WorkstationResult> SendCommandAsync(Guid link, WorkstationCommand command, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -39,7 +42,7 @@ internal sealed partial class FleetNode
 
             if (command.Action != WorkstationAction.ReadOptions)
             {
-                RecordActivity(link, $"Requested · {WorkstationActions.Describe(command)}", "Command");
+                RecordActivity(link, $"Requested · {WorkstationActions.Describe(command)}", "Command", CommandGpu(command));
                 _actions.Audit(peer, command, "Requested");
             }
         }
@@ -114,7 +117,7 @@ internal sealed partial class FleetNode
 
         if (command.Action != WorkstationAction.ReadOptions)
         {
-            RecordActivity(link, $"{WorkstationActions.Describe(command)} · {result.Outcome}", "Command");
+            RecordActivity(link, $"{WorkstationActions.Describe(command)} · {result.Outcome}", "Command", CommandGpu(command));
             _actions.Audit(Workstation(link), command, result.Outcome.ToString());
         }
 

@@ -13,6 +13,17 @@ internal static class FleetEndpoints
             async (Guid linkId, WorkstationCommand command, FleetService service, CancellationToken token) =>
                 Results.Json(await service.SendWorkstationCommandAsync(linkId, command, token), AppJsonContext.Default.WorkstationResult));
 
+        desktop.MapPut("/" + ServiceRoutes.FleetGroups,
+            async (FleetGroup group, FleetService service, CancellationToken token) =>
+                Results.Json(await service.SaveGroupAsync(group, token), AppJsonContext.Default.FleetGroup));
+
+        desktop.MapDelete("/" + ServiceRoutes.FleetGroups + "/{id:guid}",
+            (Guid id, FleetService service, CancellationToken token) => service.DeleteGroupAsync(id, token));
+
+        desktop.MapPost("/" + ServiceRoutes.FleetArchive,
+            async (FleetArchiveQuery query, FleetService service, CancellationToken token) =>
+                Results.Json(await service.BrowseArchiveAsync(query, token), AppJsonContext.Default.FleetArchivePage));
+
         desktop.MapDelete("/" + ServiceRoutes.FleetStorage,
             (FleetService service, CancellationToken token) => service.ClearStorageAsync(token));
 
@@ -25,8 +36,8 @@ internal static class FleetEndpoints
                 Results.Json(await service.GetHistoryAsync(linkId, before, token), AppJsonContext.Default.FleetHistoryPage));
 
         desktop.MapGet("/" + ServiceRoutes.FleetDashboard,
-            async (Guid? details, string? gpuId, FleetService service, CancellationToken token) =>
-                Results.Json(await service.GetFleetDashboardAsync(details, token, gpuId), AppJsonContext.Default.FleetDashboard));
+            async (Guid? details, string? gpuId, bool? liveOnly, FleetService service, CancellationToken token) =>
+                Results.Json(await service.GetFleetDashboardAsync(details, token, gpuId, liveOnly == true), AppJsonContext.Default.FleetDashboard));
 
         desktop.MapGet("/" + ServiceRoutes.FleetStatus,
             async (FleetService service, CancellationToken token) => Results.Json(await service.GetFleetStatusAsync(token), AppJsonContext.Default.FleetStatus));

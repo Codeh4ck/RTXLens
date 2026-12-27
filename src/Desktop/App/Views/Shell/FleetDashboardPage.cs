@@ -6,6 +6,7 @@ using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using RTXLens.App.Views.Configuration;
+using RTXLens.Client.Http;
 using RTXLens.Contracts.Fleet;
 using static RTXLens.App.Views.Shell.DesktopControls;
 using static RTXLens.App.Views.Configuration.WarningsConfigurationView;
@@ -14,8 +15,17 @@ namespace RTXLens.App.Views.Shell;
 
 internal sealed partial class FleetDashboardPage : UserControl
 {
-    private enum SectionTab { Workstations, Warnings, History, Activity }
+    private enum SectionTab
+    {
+        Workstations,
+        Groups,
+        Warnings,
+        History,
+        Activity
+    }
 
+    private readonly MonitoringApiClient _api;
+    private readonly CancellationToken _stopToken;
     private readonly Action _manage;
     private readonly Func<Guid, WorkstationCommand, CancellationToken, Task<WorkstationResult>> _send;
     private readonly StackPanel _body = new() { Spacing = 10, Margin = new Thickness(0, 0, 8, 8) };
@@ -37,8 +47,12 @@ internal sealed partial class FleetDashboardPage : UserControl
 
     public string? InspectionGpuId => InspectionLink.HasValue ? _gpu : null;
 
-    public FleetDashboardPage(FleetDashboard? dashboard, Action manage, Func<Guid, WorkstationCommand, CancellationToken, Task<WorkstationResult>> send)
+    public FleetDashboardPage(FleetDashboard? dashboard, Action manage,
+        Func<Guid, WorkstationCommand, CancellationToken, Task<WorkstationResult>> send, MonitoringApiClient api, CancellationToken stopToken)
     {
+        _api = api;
+        _stopToken = stopToken;
+        DetachedFromVisualTree += (_, _) => CancelArchiveRequest();
         _manage = manage;
         _send = send;
 
@@ -56,9 +70,11 @@ internal sealed partial class FleetDashboardPage : UserControl
 
     public void Unavailable()
     {
-        _dashboard = null;
+        CancelArchiveRequest();
 
+        _fleet = _dashboard = null;
         _results = null;
+
         _refresh.Clear();
         _body.Children.Clear();
 
@@ -68,6 +84,21 @@ internal sealed partial class FleetDashboardPage : UserControl
     private IEnumerable<object?> Layout(FleetDashboard dashboard)
     {
         yield return dashboard.Manager;
+
+        foreach (var group in dashboard.Groups)
+        {
+            yield return (group.Id, group.Name);
+
+            foreach (var id in group.Members)
+            {
+                yield return id;
+            }
+        }
+
+        if (BrowsingArchive)
+        {
+            yield return (dashboard.ArchiveChanges, dashboard.RetentionDays);
+        }
 
         foreach (var pc in dashboard.Workstations)
         {
@@ -80,7 +111,7 @@ internal sealed partial class FleetDashboardPage : UserControl
 
             foreach (var warning in pc.Telemetry?.Warnings ?? [])
             {
-                if (_tab is SectionTab.Warnings or SectionTab.Activity || SelectedLink == pc.LinkId)
+                if (_tab == SectionTab.Warnings || SelectedLink == pc.LinkId)
                 {
                     yield return warning;
                 }
@@ -116,28 +147,26 @@ internal sealed partial class FleetDashboardPage : UserControl
                     yield return (device.Source, device.GpuId, device.Name);
                 }
             }
-
-            if (_tab is SectionTab.History or SectionTab.Activity)
-            {
-                foreach (var incident in pc.History)
-                {
-                    yield return incident;
-                }
-            }
-        }
-
-        if (_tab == SectionTab.Activity)
-        {
-            foreach (var change in dashboard.Activity)
-            {
-                yield return change;
-            }
         }
     }
 
     public void Update(FleetDashboard dashboard)
     {
-        var redraw = _dashboard is null || !Layout(_dashboard).SequenceEqual(Layout(dashboard));
+        _fleet = dashboard;
+
+        if (_groupId is { } id && id != Guid.Empty && dashboard.Groups.All(g => g.Id != id))
+        {
+            _groupId = null;
+
+            ResetFilters();
+        }
+
+        dashboard = ScopedDashboard();
+
+        var redraw = _dashboard is null
+                     || (BrowsingArchive && !SelectedLink.HasValue && _archiveDay != DateTime.Today)
+                     || !Layout(_dashboard).SequenceEqual(Layout(dashboard));
+
         _dashboard = dashboard;
 
         if (redraw)
@@ -163,6 +192,8 @@ internal sealed partial class FleetDashboardPage : UserControl
 
     private void Render()
     {
+        CancelArchiveRequest();
+
         var focusSearch = _searchBox?.IsFocused == true;
         var caret = _searchBox?.CaretIndex ?? 0;
 
@@ -180,6 +211,8 @@ internal sealed partial class FleetDashboardPage : UserControl
         if (selected is null)
         {
             SelectedLink = null;
+            _gpu = null;
+            _unassigned = false;
         }
 
         if (selected is not null && Inspecting)
@@ -190,11 +223,22 @@ internal sealed partial class FleetDashboardPage : UserControl
 
         var count = dashboard.Workstations.Length;
 
-        _body.Children
-            .Add(Pair(Tight(Label("Fleet", 22), Caption($"{dashboard.Manager}   ·   Manager   ·   {count} paired {(count == 1 ? "PC" : "PCs")}")),
-                ActionButton("Manage PCs", "display-action", _manage)));
+        var controls = Flow();
+        controls.HorizontalAlignment = HorizontalAlignment.Right;
 
-        if (count == 0)
+        if (_tab != SectionTab.Groups && selected is null)
+        {
+            controls.Children.Add(GroupSelector(dashboard.Groups));
+        }
+
+        controls.Children.Add(ActionButton("Manage PCs", "display-action", _manage));
+
+        var heading = Pair(Tight(Label("Fleet", 22), Caption($"{dashboard.Manager}   ·   Manager   ·   {Pcs(count)}")), controls);
+        StackAtNarrowWidth(heading, 600, 0.65);
+
+        _body.Children.Add(heading);
+
+        if (_fleet!.Workstations.Length == 0 && dashboard.Groups.Length == 0)
         {
             _body.Children.Add(Message("No paired PCs. Open Manage PCs to add a workstation.", "info"));
             return;
@@ -241,7 +285,7 @@ internal sealed partial class FleetDashboardPage : UserControl
                 .Take(3)
                 .Select(group => $"{group.First().Pc.Name} · {AffectedGpus(group.First().Pc)}");
 
-            var review = Choice("View warnings", false, ShowWarnings);
+            var review = Choice("View warnings", false, () => NavigateTo(SectionTab.Warnings, _groupId));
 
             review[!BorderBrushProperty] = new DynamicResourceExtension("ErrorBrush");
             review.Content = Cells("Auto,Auto", Label("View warnings", 13, "ErrorBrush"), Marker("Next", "ErrorBrush"));
@@ -269,9 +313,7 @@ internal sealed partial class FleetDashboardPage : UserControl
         {
             var button = Choice(tab.ToString(), _tab == tab, () =>
             {
-                _tab = tab;
-                ResetFilters();
-                Render();
+                NavigateTo(tab, tab == SectionTab.Groups ? null : _groupId);
             });
 
             AutomationProperties.SetName(button, tab.ToString());
@@ -307,17 +349,24 @@ internal sealed partial class FleetDashboardPage : UserControl
             tabs.Children.Add(button);
         }
 
-        var filters = _tab == SectionTab.Workstations ? SearchControls() : EventFilters(dashboard);
-        filters.HorizontalAlignment = HorizontalAlignment.Right;
+        Control toolbar = tabs;
 
-        var toolbar = Pair(tabs, filters);
+        if (_tab is SectionTab.Workstations or SectionTab.Warnings)
+        {
+            var filters = _tab == SectionTab.Workstations ? SearchControls() : EventFilters(dashboard);
+            filters.HorizontalAlignment = HorizontalAlignment.Right;
+
+            var pair = Pair(tabs, filters);
+            StackAtNarrowWidth(pair, 1020, 1.04);
+
+            toolbar = pair;
+        }
+
         toolbar.Margin = new Thickness(12, 10);
-
-        StackAtNarrowWidth(toolbar, 905, 1.04);
 
         _results = new StackPanel();
 
-        var panel = Surface(Tight(toolbar, _results));
+        var panel = Surface(BrowsingArchive ? Tight(toolbar, ArchiveFilters(dashboard), _results) : Tight(toolbar, _results));
         panel.Padding = new Thickness(0);
         panel.ClipToBounds = true;
 
@@ -341,10 +390,12 @@ internal sealed partial class FleetDashboardPage : UserControl
 
     private static bool Reporting(FleetWorkstation pc) => Monitoring(pc) && pc.Telemetry!.Gpus.Length > 0;
 
-    private string TotalPower()
+    private string TotalPower() => TotalPower(_dashboard!.Workstations);
+
+    private static string TotalPower(IEnumerable<FleetWorkstation> workstations)
     {
         double? total = null;
-        foreach (var pc in _dashboard!.Workstations.Where(Reporting))
+        foreach (var pc in workstations.Where(Reporting))
         {
             if (pc.Telemetry!.BoardPower is not { } watts)
             {
@@ -369,6 +420,7 @@ internal sealed partial class FleetDashboardPage : UserControl
     {
         var panel = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
         panel.Children.AddRange(controls);
+
         return panel;
     }
 
@@ -398,6 +450,10 @@ internal sealed partial class FleetDashboardPage : UserControl
 
         var path = icon switch
         {
+            "Groups" => "M2,5 H9 L12,8 H22 V20 H2 Z M2,11 H22",
+            "Edit" => "M3,16 L16,3 L21,8 L8,21 H3 Z M13,6 L18,11",
+            "Add" => "M2,12 H22 M12,2 V22",
+            "Previous" => "M16,4 L8,12 L16,20",
             "Reporting PCs" or "Workstations" => "M2,3 H22 V17 H2 Z M12,17 V21 M7,21 H17",
             "Reporting GPUs" => "M5,5 H19 V19 H5 Z M9,9 H15 V15 H9 Z M9,2 V5 M15,2 V5 M9,19 V22 M15,19 V22 M2,9 H5 M2,15 H5 M19,9 H22 M19,15 H22",
             "Power" or "Voltage" => "M14,2 L4,14 H11 L10,22 L20,9 H13 Z",
@@ -440,13 +496,27 @@ internal sealed partial class FleetDashboardPage : UserControl
         _results.Children.Clear();
         _refresh.RemoveRange(_summaryBindings, _refresh.Count - _summaryBindings);
 
-        if (_tab == SectionTab.Workstations)
+        switch (_tab)
         {
-            Workstations(dashboard, _results);
-        }
-        else
-        {
-            Events(dashboard, _results);
+            case SectionTab.Workstations:
+                Workstations(dashboard, _results);
+                break;
+            case SectionTab.Groups:
+                Groups(dashboard, _results);
+                break;
+            default:
+                {
+                    if (BrowsingArchive)
+                    {
+                        LoadArchive(dashboard, _results);
+                    }
+                    else
+                    {
+                        Warnings([.. dashboard.Workstations.Where(pc => !_filterLink.HasValue || pc.LinkId == _filterLink)], _results);
+                    }
+
+                    break;
+                }
         }
     }
 
@@ -474,14 +544,7 @@ internal sealed partial class FleetDashboardPage : UserControl
         Render();
     }
 
-    internal void ShowWarnings()
-    {
-        SelectedLink = null;
-        _tab = SectionTab.Warnings;
-
-        ResetFilters();
-        Render();
-    }
+    internal void ShowWarnings() => NavigateTo(SectionTab.Warnings, null);
 
     private static Grid Pair(Control left, Control right, string widths = "*,Auto")
     {

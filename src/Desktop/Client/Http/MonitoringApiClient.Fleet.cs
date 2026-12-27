@@ -17,13 +17,40 @@ public sealed partial class MonitoringApiClient
         return result?.Id == command.Id ? result : throw new InvalidDataException("Missing workstation response.");
     }
 
-    public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token, string? gpuId = null) =>
-        GetAsync(details is { } id ? $"{ServiceRoutes.FleetDashboard}?details={id}" +
-                (gpuId is null ? "" : $"&gpuId={Uri.EscapeDataString(gpuId)}") : ServiceRoutes.FleetDashboard,
-            ClientJsonContext.Default.FleetDashboard, token);
+    public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token, string? gpuId = null, bool liveOnly = false)
+    {
+        var route = ServiceRoutes.FleetDashboard + $"?liveOnly={liveOnly}";
+
+        if (details is { } id)
+        {
+            route += $"&details={id}" + (gpuId is null ? "" : $"&gpuId={Uri.EscapeDataString(gpuId)}");
+        }
+
+        return GetAsync(route, ClientJsonContext.Default.FleetDashboard, token);
+    }
 
     public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
         GetAsync(ServiceRoutes.FleetStatus, ClientJsonContext.Default.FleetStatus, token);
+
+    public async Task<FleetGroup> SaveFleetGroupAsync(FleetGroup group, CancellationToken token)
+    {
+        using var response = await http.PutAsJsonAsync(ServiceRoutes.FleetGroups, group, ClientJsonContext.Default.FleetGroup, token);
+        await EnsureSuccessAsync(response, token);
+
+        return await response.Content.ReadFromJsonAsync(ClientJsonContext.Default.FleetGroup, token)
+            ?? throw new InvalidDataException("Missing workstation group.");
+    }
+
+    public Task DeleteFleetGroupAsync(Guid id, CancellationToken token) => DeleteAsync($"{ServiceRoutes.FleetGroups}/{id}", token);
+
+    public async Task<FleetArchivePage> BrowseFleetArchiveAsync(FleetArchiveQuery query, CancellationToken token)
+    {
+        using var response = await http.PostAsJsonAsync(ServiceRoutes.FleetArchive, query, ClientJsonContext.Default.FleetArchiveQuery, token);
+        await EnsureSuccessAsync(response, token);
+
+        return await response.Content.ReadFromJsonAsync(ClientJsonContext.Default.FleetArchivePage, token)
+            ?? throw new InvalidDataException("Missing archive page.");
+    }
 
     public Task ClearFleetStorageAsync(CancellationToken token) => DeleteAsync(ServiceRoutes.FleetStorage, token);
 

@@ -57,7 +57,7 @@ internal sealed partial class ShellViewModel : ObservableObject, IDisposable
         _liveApi.SendWorkstationCommandAsync(link, command, token);
 
     internal Task<Contracts.Fleet.FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token, string? gpuId = null) =>
-        _liveApi.GetFleetDashboardAsync(details, token, gpuId);
+        _liveApi.GetFleetDashboardAsync(details, token, gpuId, liveOnly: true);
 
     internal MonitoringApiClient HistoryApi => _liveApi;
 

@@ -5,7 +5,7 @@ using RTXLens.Contracts.Fleet;
 
 namespace RTXLens.Service.Fleet;
 
-internal sealed class FleetArchive : IDisposable
+internal sealed partial class FleetArchive : IDisposable
 {
     internal static readonly TimeSpan CheckpointInterval = TimeSpan.FromHours(6);
     private readonly Lock _storageLock = new();
@@ -41,6 +41,10 @@ internal sealed class FleetArchive : IDisposable
 
             _database.Query("SELECT stamp, '' FROM clear_time", (stamp, _) => ClearedAt = new(stamp, TimeSpan.Zero));
 
+            _database.Execute("CREATE TABLE IF NOT EXISTS workstation_groups (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
+
+            _database.Query("SELECT 0,body FROM workstation_groups ORDER BY rowid", (_, body) => _groups.Add(JsonSerializer.Deserialize(body, Json.FleetGroup)!));
+
             _flushTimer = new Timer(_ => FlushPending());
         }
         catch
@@ -50,7 +54,7 @@ internal sealed class FleetArchive : IDisposable
         }
     }
 
-    private void Queue(Action write)
+    private void Queue(Action write, bool eventRecord)
     {
         using (_storageLock.EnterScope())
         {
@@ -60,6 +64,10 @@ internal sealed class FleetArchive : IDisposable
             }
 
             _pending.Add(write);
+            if (eventRecord)
+            {
+                Changes++;
+            }
 
             if (_pending.Count == 1)
             {
@@ -130,7 +138,7 @@ internal sealed class FleetArchive : IDisposable
                                        WHERE excluded.stamp >= records.stamp AND
                                          (excluded.body <> records.body OR
                                           (records.kind='state' AND excluded.stamp - records.stamp >= {CheckpointInterval.Ticks}))
-                                       """, Key(link), kind, id, Number(time.UtcTicks), JsonSerializer.Serialize(data, type)));
+                                       """, Key(link), kind, id, Number(time.UtcTicks), JsonSerializer.Serialize(data, type)), kind is "incident" or "activity" or "reaction");
 
     public void SaveActivity(FleetActivity item) =>
         Save(item.LinkId, "activity", Guid.NewGuid().ToString("N"), item.Timestamp, item, Json.FleetActivity);
@@ -256,6 +264,11 @@ internal sealed class FleetArchive : IDisposable
 
             if (remaining is null)
             {
+                foreach (var group in _groups.Where(g => g.Members.Contains(link)).ToArray())
+                {
+                    SaveGroup(group with { Members = [.. group.Members.Where(id => id != link)] });
+                }
+
                 _database.Execute("DELETE FROM records WHERE link=?", Key(link));
                 return;
             }
@@ -277,7 +290,9 @@ internal sealed class FleetArchive : IDisposable
         using (_storageLock.EnterScope())
         {
             Flush();
+
             _database.Execute("DELETE FROM records WHERE stamp < ?", Number(cutoff.UtcTicks));
+            Changes++;
         }
     }
 
@@ -293,6 +308,8 @@ internal sealed class FleetArchive : IDisposable
             });
 
             _pending.Clear();
+
+            Changes++;
 
             ClearedAt = now;
             _database.Execute("VACUUM");
