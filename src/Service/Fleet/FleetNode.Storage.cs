@@ -40,6 +40,11 @@ internal sealed partial class FleetNode
                     LastReaction = _archive.LatestStamp(link, "reaction")
                 };
 
+                if (report.State is not null)
+                {
+                    report.StateReportedAt = _archive.LatestStamp(link, "state");
+                }
+
                 _reports[link] = report;
 
                 if (report.LastReading is { } reading)
@@ -114,6 +119,7 @@ internal sealed partial class FleetNode
                 if (!_sessions.ContainsKey(link) && _archive.LatestStamp(link, "state") < cutoff)
                 {
                     report.State = null;
+                    report.StateReportedAt = null;
                 }
             }
 
@@ -151,8 +157,30 @@ internal sealed partial class FleetNode
                 if (!_sessions.ContainsKey(link))
                 {
                     report.State = null;
+                    report.StateReportedAt = null;
                 }
             }
+        }
+    }
+
+    public FleetPolicy SavePolicy(FleetPolicy policy)
+    {
+        using (_fleetStateLock.EnterScope())
+        {
+            if (policy.LinkId is { } link && Workstation(link).Connection == FleetConnection.Pending)
+            {
+                throw new ArgumentException("Choose an enrolled workstation.");
+            }
+
+            return Archive.SavePolicy(policy);
+        }
+    }
+
+    public void DeletePolicy(Guid id)
+    {
+        using (_fleetStateLock.EnterScope())
+        {
+            Archive.DeletePolicy(id);
         }
     }
 
@@ -246,12 +274,26 @@ internal sealed partial class FleetNode
         if (message.Station is { } state)
         {
             if (!peer.Permissions.HasFlag(FleetPermissions.Monitor)
-                || state is not { Plugins.Length: <= 256, Devices.Length: <= 512, UnavailablePlugins.Length: <= 128, Protection.Length: <= 48, HeldLimits.Length: <= 128 }
+                || state is not
+                {
+                    Plugins.Length: <= 256, Devices.Length: <= 512, UnavailablePlugins.Length: <= 128, Protection.Length: <= 48,
+                    HeldLimits.Length: <= 128
+                }
+                || state.PolicyTargets is not { Length: <= 512 }
+                || state.PolicyTargets.Any(t => t is not { Name.Length: > 0 and <= 512 } || t.Values.IsDefault ||
+                                                t.Owner is { Length: > 512 } || t.ApprovedAction is { Length: > 512 } ||
+                                                t.Values.Length > PolicyField.Fields.Length ||
+                                                t.Values.DistinctBy(v => v.Key).Count() != t.Values.Length ||
+                                                t.Values.Any(v =>
+                                                    !Enum.IsDefined(v.Key) || !double.IsFinite(v.Value) ||
+                                                    !FleetPolicyPreview.Supports(t, PolicyField.For(v.Key))))
                 || state.Protection.Any(p => p is not { Profile.Length: > 0 })
                 || state.Devices.Any(d => d is not { Name.Length: > 0, Plugin.Length: > 0, Id.Length: > 0, Connectors.Length: <= 128 }))
             {
                 throw new InvalidDataException("Invalid fleet inventory.");
             }
+
+            report.StateReportedAt = now;
 
             if (report.State is null || !FleetTelemetrySource.SameState(report.State, state))
             {

@@ -16,8 +16,8 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
     public DeviceWarningEvaluation Evaluate(SensorSnapshot snapshot, ServiceConfiguration configuration, DeviceWarningProfile[] profiles,
         SettingsProfile? automatic, IReadOnlyDictionary<string, ConnectorWarningLimits>? deviceDefaults = null)
     {
-        var preset = automatic?.GpuModel == "5080" ? SettingsProfile.Rtx5080 : SettingsProfile.Rtx5090;
-        return Evaluate(snapshot, configuration, profiles, ConnectorWarningLimits.From(preset), ConnectorWarningLimits.From(automatic ?? preset), deviceDefaults);
+        var (standard, astral) = ConnectorWarningLimits.Defaults(automatic);
+        return Evaluate(snapshot, configuration, profiles, standard, astral, deviceDefaults);
     }
 
     public DeviceWarningEvaluation Evaluate(SensorSnapshot snapshot, ServiceConfiguration configuration, DeviceWarningProfile[] profiles,

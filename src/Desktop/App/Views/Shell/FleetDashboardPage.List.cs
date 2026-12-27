@@ -301,6 +301,12 @@ internal sealed partial class FleetDashboardPage
 
         identity.ColumnSpacing = 9;
 
+        var conflicts = _policyPreview.Decisions.Count(d => d.LinkId == pc.LinkId && d.Conflict);
+        if (conflicts > 0 && identity.Children[1] is StackPanel details)
+        {
+            details.Children.Add(IconTitle("Warning", $"Policy conflicts · {conflicts}", "WarningBrush", 12));
+        }
+
         var state = Message(warning
             ? $"{pc.Telemetry!.Warnings.Length} active"
             : health, health switch { "Warning" => "error", "Healthy" => "success", "Stale" or "Attention" => "warning", _ => "info" }, true);

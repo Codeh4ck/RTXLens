@@ -401,6 +401,7 @@ internal static class AvaloniaDashboardTests
         FleetArchiveQuery? selection = null;
         string? acknowledged = null;
         FleetGroup? saved = null;
+        FleetPolicy? savedPolicy = null;
         Guid? deleted = null;
         var sent = new List<WorkstationCommand>();
         var options = new WorkstationOptions
@@ -420,12 +421,18 @@ internal static class AvaloniaDashboardTests
                 acknowledged = request.RequestUri.Query;
                 return "{}";
             }
+            if (request.Content is System.Net.Http.Json.JsonContent { Value: FleetPolicy policy })
+            {
+                savedPolicy = policy.Id == Guid.Empty ? policy with { Id = Guid.NewGuid() } : policy;
+                return System.Text.Json.JsonSerializer.Serialize(savedPolicy, ClientJsonContext.Default.FleetPolicy);
+            }
             if (request.Content is System.Net.Http.Json.JsonContent { Value: FleetGroup group })
             {
                 saved = group.Id == Guid.Empty ? group with { Id = Guid.NewGuid() } : group;
                 return System.Text.Json.JsonSerializer.Serialize(saved, ClientJsonContext.Default.FleetGroup);
             }
-            if (request.Method == HttpMethod.Delete && request.RequestUri?.AbsolutePath.StartsWith("/fleet/groups/") == true)
+            if (request.Method == HttpMethod.Delete && (request.RequestUri?.AbsolutePath.StartsWith("/fleet/groups/") == true ||
+                request.RequestUri?.AbsolutePath.StartsWith("/fleet/policies/") == true))
             {
                 deleted = Guid.Parse(request.RequestUri.Segments[^1]);
                 return "{}";
@@ -727,7 +734,7 @@ internal static class AvaloniaDashboardTests
             TestAssert.Equal(3, page.GetVisualDescendants().OfType<Button>().Count(b => AutomationProperties.GetName(b) == "Remote actions"));
             Click("Permissions");
             Capture("warning-permissions");
-            TestAssert.Equal(9, page.GetVisualDescendants().OfType<CheckBox>().Count(c => !c.IsEnabled));
+            TestAssert.Equal(15, page.GetVisualDescendants().OfType<CheckBox>().Count(c => !c.IsEnabled));
             Click("Permissions");
             Capture("auto-before");
             Click("Remote actions");
@@ -891,7 +898,7 @@ internal static class AvaloniaDashboardTests
             Click("Permissions");
             window.Height = 1410;
             Capture("workstation-permissions");
-            TestAssert.Equal(9, page.GetVisualDescendants().OfType<CheckBox>().Count(c => !c.IsEnabled));
+            TestAssert.Equal(15, page.GetVisualDescendants().OfType<CheckBox>().Count(c => !c.IsEnabled));
             window.UpdateFleet(dashboard with { Workstations = [render with { Telemetry = null }, studio, gaming, office] });
             window.UpdateLayout();
             TestAssert.False(page.GetVisualDescendants().OfType<PinBar>().Any(), "Stale pins remain visible.");
@@ -1142,6 +1149,137 @@ internal static class AvaloniaDashboardTests
                 Telemetry = sample with { Warnings = [warning with { EpisodeId = "different", Notify = true }] }
             }] });
             TestAssert.True(window.FleetWarningPopup is null, "Acknowledged episode produced a popup.");
+            window.Width = 1340;
+            window.Height = 1150;
+            var rendering = new FleetGroup(Guid.NewGuid(), "Rendering Farm", [render.LinkId]);
+            var overnight = new FleetGroup(Guid.NewGuid(), "Night Rendering", [render.LinkId]);
+            var defaults = new FleetPolicy { Name = "Fleet temperature limits", Id = Guid.NewGuid(),
+                Mode = PolicyMode.Managed, Settings = [new(PolicySetting.Core, 85, true), new(PolicySetting.Memory, 90, true)] };
+            var groupPolicy = defaults with { Name = "Render protection", Id = Guid.NewGuid(), GroupId = rendering.Id,
+                Mode = PolicyMode.Enforced, Model = "RTX 5090", Settings = [new(PolicySetting.Core, 80)] };
+            var nightPolicy = groupPolicy with { Name = "Overnight limits", Id = Guid.NewGuid(), GroupId = overnight.Id,
+                Settings = [new(PolicySetting.Core, 75)] };
+            var connectorPolicy = groupPolicy with { Name = "Connector protection", Id = Guid.NewGuid(),
+                Hardware = PolicyHardware.WireView, Settings = [new(PolicySetting.Current, 9.2), new(PolicySetting.ReducePower, 1),
+                    new(PolicySetting.PowerWatts, 300), new(PolicySetting.AutoRestore, 1)] };
+            var policyFleet = dashboard with
+            {
+                Groups = [rendering, overnight],
+                Policies = [defaults, groupPolicy, nightPolicy, connectorPolicy],
+                Workstations = [render with { State = render.State! with { PolicyTargets =
+                [
+                    new(null, null, null, null, "Workstation", null, false, [new(PolicySetting.LogDays, 7)]),
+                    new("generic-nvidia", "gpu1", null, "gpu1", "ROG Astral RTX 5090", "RTX 5090", true,
+                        [new(PolicySetting.Core, 85), new(PolicySetting.Memory, 90)]) { Owner = "Local GPU defaults" },
+                    new("generic-nvidia", "gpu2", null, "gpu2", "Gigabyte RTX 5090", "RTX 5090", false,
+                        [new(PolicySetting.Core, 82), new(PolicySetting.Memory, 90)]) { Owner = "Local GPU override" },
+                    new("wireview-pro2", "meter", null, "gpu2", "WireView Pro II · WW-02", "RTX 5090", false,
+                        [new(PolicySetting.Current, 9), new(PolicySetting.ReducePower, 0)]) { Owner = "WireView profile" }
+                ] } }]
+            };
+            window.UpdateFleet(policyFleet);
+            Click("Workstations");
+            Capture("policy-workstations");
+            Click("Warnings");
+            Click("Details");
+            Click("Inspect GPU");
+            window.Height = 1580;
+            Capture("policy-gpu-inspection");
+            Click("← Workstation overview");
+            Click("← Fleet");
+            Click("Workstations");
+            Click("View RENDER-01 · Warning");
+            window.Height = 1500;
+            Capture("policy-pc");
+            Click("Review policies");
+            window.Height = 1700;
+            Capture("policy-effective");
+            Click("Next");
+            window.Height = 1150;
+            Capture("policy-effective-reactions");
+            Click("Previous");
+            Click("Conflicts only");
+            window.Height = 1150;
+            Capture("policy-conflicts");
+            TestAssert.True(Shows("Unresolved") && Shows("82 °C") && Shows("Overridden"), "Missing conflict or current value.");
+            Click("Edit Overnight limits");
+            Capture("policy-field-conflict");
+            page.GetVisualDescendants().OfType<NumericUpDown>().First().Value = 80;
+            Click("Preview");
+            Capture("policy-resolved");
+            TestAssert.False(Shows("Unresolved"), "Equal proposed values still conflict.");
+            Click("Back to editor");
+            Click("Save policy");
+            Dispatcher.UIThread.RunJobs();
+            TestAssert.True(savedPolicy is { Settings: [{ Value: 80 }] }, "Edited policy did not save.");
+            Capture("policy-saved");
+            Click("Delete Overnight limits");
+            var deletePolicy = window.OwnedWindows.Single(w => w.Title == "Delete policy");
+            deletePolicy.UpdateLayout();
+            Dispatcher.UIThread.RunJobs();
+            AvaloniaControlsTests.Capture(deletePolicy, screenshots, "fleet-policy-delete.png");
+            ClickShellAction(deletePolicy, "Delete");
+            AvaloniaControlsTests.PumpUntil(() => deleted == nightPolicy.Id);
+            Dispatcher.UIThread.RunJobs();
+            Click("Workstations");
+            window.UpdateFleet(policyFleet);
+            Click("Policies");
+            Capture("policies");
+            Click("Conflicts only");
+            Capture("policy-filter");
+            Click("Show all");
+            Click("Create policy");
+            Capture("policy-new");
+            page.GetVisualDescendants().OfType<TextBox>().Single(b => b.PlaceholderText == "Policy name").Text = "GPU protection";
+            FilterBy("Management mode").SelectedIndex = 2;
+            Click("Use RTX Lens defaults");
+            Capture("policy-general");
+            Click("Assignments");
+            FilterBy("Assignment").SelectedIndex = 3;
+            Capture("policy-assignment");
+            foreach (var section in new[] { "Connector warnings", "GPU temperatures", "Notifications", "Reactions", "Monitoring", "Retention" })
+            {
+                Click(section);
+                Capture("policy-" + section.Split(' ')[0].ToLowerInvariant());
+            }
+            Click("Cancel");
+            Click("Create policy");
+            FilterBy("Copy settings from workstation").SelectedIndex = 1;
+            Click("Save policy");
+            TestAssert.True(Shows("Enter a policy name of up to 64 characters and a description of up to 256."), "Blank name accepted.");
+            Click("Cancel");
+            Click("Duplicate");
+            Capture("policy-copy");
+            Click("Cancel");
+            var station = policyFleet.Workstations.Single();
+            window.UpdateFleet(policyFleet with { Policies = [groupPolicy], Workstations = [station with { Permissions = FleetPermissions.Monitor }] });
+            Click("Review settings");
+            TestAssert.True(Shows("Enforcement permission required"), "Missing agent guard.");
+            Capture("policy-blocked");
+            window.UpdateFleet(policyFleet with { Policies = [groupPolicy with { Mode = PolicyMode.MonitorOnly },
+                connectorPolicy with { Hardware = PolicyHardware.Msi, Connector = "2" }] });
+            Capture("policy-unmatched");
+            TestAssert.True(Shows("Differs"), "Monitor only did not compare the two settings.");
+            window.UpdateFleet(policyFleet with { Policies = [defaults], Workstations = [station with { Connection = FleetConnection.Offline, Telemetry = null, StateReportedAt = now }] });
+            window.UpdateLayout();
+            TestAssert.True(Shows("Awaiting live confirmation"), "Offline PC appeared current.");
+            window.Height = 1450;
+            Capture("policy-offline");
+            window.UpdateFleet(policyFleet with { Policies = [defaults] });
+            window.UpdateLayout();
+            page.GetVisualDescendants().OfType<CheckBox>().First(c => Equals(c.Content, "Simulate a local override")).IsChecked = true;
+            window.UpdateLayout();
+            page.GetVisualDescendants().OfType<NumericUpDown>().First(n => n.IsVisible).Value = 72;
+            TestAssert.True(Shows("Local override · 72 °C"), "Permitted override did not take precedence.");
+            Capture("policy-override");
+            window.UpdateFleet(policyFleet with { Policies = [defaults with { Settings = [new(PolicySetting.Core, 85)], Mode = PolicyMode.CopyOnce }] });
+            Capture("policy-once");
+            Click("Back to policies");
+            window.UpdateFleet(policyFleet);
+            window.Width = 740;
+            window.Height = 1480;
+            Capture("policy-compact");
+            window.Width = 1340;
             ClickShellAction(window, "Manage PCs");
             window.UpdateLayout();
             TestAssert.True(window.GetVisualDescendants().OfType<FleetView>().Any(), "Manage PCs did not open Fleet configuration.");
@@ -1280,7 +1418,7 @@ internal static class AvaloniaDashboardTests
                 if (status.Manager?.Connection == FleetConnection.Connected)
                 {
                     var controls = All<ToggleSwitch>().Where(t => AutomationProperties.GetName(t) != "Allow LAN discovery during pairing").ToArray();
-                    TestAssert.Equal(9, controls.Length);
+                    TestAssert.Equal(15, controls.Length);
                     TestAssert.Equal("View live readings", AutomationProperties.GetName(controls.Single(t => t.IsChecked == true)));
                     TestAssert.False(Ready("Save permissions"), "Unchanged permissions can be saved.");
                 }
@@ -1313,7 +1451,7 @@ internal static class AvaloniaDashboardTests
                     permissions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Dispatcher.UIThread.RunJobs();
                     var rights = All<CheckBox>().ToArray();
-                    TestAssert.Equal(9, rights.Length);
+                    TestAssert.Equal(15, rights.Length);
                     TestAssert.Equal(3, rights.Count(t => t.IsChecked == true));
                     TestAssert.True(rights.All(t => !t.IsEffectivelyEnabled), "A manager can change agent permissions.");
                 }

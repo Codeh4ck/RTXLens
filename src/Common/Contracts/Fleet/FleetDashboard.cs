@@ -6,6 +6,7 @@ namespace RTXLens.Contracts.Fleet;
 
 public sealed record FleetDashboard(string Manager, FleetWorkstation[] Workstations, FleetActivity[] Activity)
 {
+    public FleetPolicy[] Policies { get; init; } = [];
     public FleetGroup[] Groups { get; init; } = [];
     public int RetentionDays { get; init; } = 30;
     public long ArchiveChanges { get; init; }
@@ -65,6 +66,7 @@ public sealed record FleetWorkstation(
     public string[] AcknowledgedEpisodes { get; init; } = [];
     public FleetActivity? UnconfirmedCommand { get; init; }
     public FleetStationState? State { get; init; }
+    public DateTimeOffset? StateReportedAt { get; init; }
     public FleetLastReading? LastReading { get; init; }
 }
 
@@ -85,6 +87,7 @@ public sealed record FleetStationState(
     Configuration.HeldGpuLimit[] HeldLimits,
     DateTimeOffset? ShutdownAt)
 {
+    public PolicyTarget[] PolicyTargets { get; init; } = [];
     public bool WarningStateUnavailable { get; init; }
     public FleetPlugin[] Plugins { get; init; } = [];
     public int? StreamIntervalMs { get; init; }

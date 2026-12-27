@@ -41,7 +41,7 @@ internal sealed partial class FleetDashboardPage
 
         actions.IsEnabled = pc.Connection == FleetConnection.Connected && (Monitoring(pc) || !pc.Permissions.HasFlag(FleetPermissions.Monitor));
 
-        var canAct = (pc.Permissions & (FleetPermissions.All & ~(FleetPermissions.Monitor | FleetPermissions.History | FleetPermissions.Notifications))) != 0;
+        var canAct = (pc.Permissions & (FleetPermissions.EditProfiles | FleetPermissions.LimitPower | FleetPermissions.RestorePower | FleetPermissions.ClearFaults | FleetPermissions.Shutdown | FleetPermissions.ApprovedActions)) != 0;
 
         var body = new StackPanel();
 
@@ -115,6 +115,11 @@ internal sealed partial class FleetDashboardPage
         StackAtNarrowWidth(headingRow, 750, 1);
 
         body.Children.Add(Band(headingRow, 14));
+
+        if (_dashboard!.Policies.Any(p => p.Includes(pc.LinkId, _dashboard.Groups)))
+        {
+            body.Children.Add(Band(PolicySummary(pc, _gpu)));
+        }
 
         if (!Inspecting)
         {

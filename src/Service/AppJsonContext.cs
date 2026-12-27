@@ -17,6 +17,8 @@ namespace RTXLens.Service;
 [JsonSerializable(typeof(Contracts.Fleet.WorkstationResult))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetDashboard))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetGroup))]
+[JsonSerializable(typeof(Contracts.Fleet.FleetPolicy))]
+[JsonSerializable(typeof(Plugins.GenericNvidia.Contracts.Configuration.GenericNvidiaOptions))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetArchiveQuery))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetArchivePage))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetHistoryPage))]

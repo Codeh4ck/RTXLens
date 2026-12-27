@@ -30,6 +30,12 @@ public sealed record ConnectorWarningLimits(double OvercurrentAmperes, int Overc
     int ImbalanceActivationAmperes, int ImbalancePercentage, int ImbalanceMilliseconds,
     double LowPinVoltage, double HighPinVoltage)
 {
+    public static (ConnectorWarningLimits Standard, ConnectorWarningLimits Astral) Defaults(SettingsProfile? automatic)
+    {
+        var preset = automatic?.GpuModel == "5080" ? SettingsProfile.Rtx5080 : SettingsProfile.Rtx5090;
+        return (From(preset), From(automatic ?? preset));
+    }
+
     public static ConnectorWarningLimits From(SettingsProfile profile) => new(profile.OvercurrentAmperes,
         profile.OvercurrentMilliseconds, profile.ImbalanceActivationAmperes, profile.ImbalancePercentage,
         profile.ImbalanceMilliseconds, profile.LowPinVoltage, profile.HighPinVoltage);

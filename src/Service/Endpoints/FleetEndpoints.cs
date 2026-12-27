@@ -17,6 +17,13 @@ internal static class FleetEndpoints
             (Guid linkId, string episode, FleetService service, CancellationToken token) =>
                 service.AcknowledgeWarningAsync(linkId, episode, token));
 
+        desktop.MapPut("/" + ServiceRoutes.FleetPolicies,
+            async (FleetPolicy policy, FleetService service, CancellationToken token) =>
+                Results.Json(await service.SavePolicyAsync(policy, token), AppJsonContext.Default.FleetPolicy));
+
+        desktop.MapDelete("/" + ServiceRoutes.FleetPolicies + "/{id:guid}",
+            (Guid id, FleetService service, CancellationToken token) => service.DeletePolicyAsync(id, token));
+
         desktop.MapPut("/" + ServiceRoutes.FleetGroups,
             async (FleetGroup group, FleetService service, CancellationToken token) =>
                 Results.Json(await service.SaveGroupAsync(group, token), AppJsonContext.Default.FleetGroup));

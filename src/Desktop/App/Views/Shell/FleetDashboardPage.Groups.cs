@@ -50,6 +50,11 @@ internal sealed partial class FleetDashboardPage
             _health = 0;
         }
 
+        if (tab != SectionTab.Policies)
+        {
+            ResetPolicies();
+        }
+
         _tab = tab;
         _groupId = group;
 

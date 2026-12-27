@@ -6,19 +6,21 @@ using RTXLens.Contracts.Sensors;
 using RTXLens.Contracts.Warnings;
 using RTXLens.Core.Configuration;
 using RTXLens.Core.Utilities;
+using RTXLens.Service.Configuration;
 using RTXLens.Service.Diagnostics;
 using RTXLens.Service.Mobile;
 using RTXLens.Service.Services;
 
 namespace RTXLens.Service.Fleet;
 
-internal sealed class FleetTelemetrySource(
+internal sealed partial class FleetTelemetrySource(
     ILogger<FleetTelemetrySource> logger,
     IWarningHardware hardware,
     TimeProvider clock,
     MobileHistoryEndpoints? history = null,
     ServiceLogJournal? journal = null,
-    IRuntimeConfiguration? configuration = null)
+    IRuntimeConfiguration? configuration = null,
+    SettingsProfileResolver? resolver = null)
 {
     private readonly AsyncSignal _warningChanged = new();
     private readonly HashSet<(string Plugin, string Device)> _reporting = [];
@@ -53,29 +55,44 @@ internal sealed class FleetTelemetrySource(
 
     public Task WaitForUpdateAsync(CancellationToken token) => _warningChanged.WaitAsync(1000, token);
 
-    public ReportSession OpenReports(FleetPermissions permissions)
+    public ReportSession OpenReports(FleetPermissions permissions, ApprovedSafeguard[]? approved = null)
     {
         if (permissions.HasFlag(FleetPermissions.Monitor))
         {
             _nextDiscovery = default;
         }
 
-        return new ReportSession(this, history, journal, permissions);
+        return new ReportSession(this, history, journal, permissions, approved ?? []);
     }
 
-    private readonly record struct StationInputs(HardwareInventory? Inventory, DeviceWarningProfile[] Profiles,
-        HeldGpuLimit[] Limits, long ShutdownTicks, long Revision, bool? Notifications, ServiceConfiguration? Settings);
+    internal readonly record struct StationInputs(
+        AssociationOverview? Overview,
+        string? AutomaticMsi,
+        bool AutomaticWireView,
+        DeviceWarningProfile[] Profiles,
+        HeldGpuLimit[] Limits,
+        long ShutdownTicks,
+        long Revision,
+        bool? Notifications,
+        ServiceConfiguration? Settings,
+        SettingsProfile? Automatic = null,
+        IReadOnlyDictionary<string, ConnectorWarningLimits>? AstralDefaults = null);
 
     private StationInputs Inputs()
     {
         var snapshot = _latest;
-        return new(hardware.Latest?.Inventory, _profiles, _limits, Interlocked.Read(ref _shutdownTicks),
-            snapshot?.ConfigurationRevision ?? 0, snapshot?.Warnings?.NotificationsEnabled, configuration?.Current.Configuration);
+        var overview = hardware.Latest;
+        var automatic = overview?.AutomaticSources(snapshot, clock.GetUtcNow());
+
+        return new(overview, automatic?.FirstOrDefault(s => s.PluginId == "msi-psu")?.ConnectorId,
+            automatic?.Any(s => s.PluginId == "wireview-pro2") == true, _profiles, _limits, Interlocked.Read(ref _shutdownTicks),
+            snapshot?.ConfigurationRevision ?? 0, snapshot?.Warnings?.NotificationsEnabled, configuration?.Current.Configuration,
+            resolver?.Automatic, resolver?.AstralDefaultsByDevice);
     }
 
-    private static FleetStationState Station(StationInputs inputs)
+    private static FleetStationState Station(StationInputs inputs, ApprovedSafeguard[] approved)
     {
-        var inventory = inputs.Inventory;
+        var inventory = inputs.Overview?.Inventory;
 
         return new FleetStationState(
             [.. (inventory?.Devices ?? []).Select(d => new FleetDevice(d.PluginId, d.HardwareId ?? d.DeviceId, d.Name, d.Connectors))],
@@ -83,6 +100,7 @@ internal sealed class FleetTelemetrySource(
             [.. inputs.Profiles.Select(p => new FleetProtection(p.Id, p.Enabled, p.ShutdownAfterSeconds, p.PowerReduction?.TargetMilliwatts))],
             inputs.Limits, inputs.ShutdownTicks == 0 ? null : new DateTimeOffset(inputs.ShutdownTicks, TimeSpan.Zero))
         {
+            PolicyTargets = PolicyTargets(inputs, approved),
             WarningStateUnavailable = inputs.Notifications is null,
             StreamIntervalMs = inputs.Settings?.Monitoring.StreamIntervalMs,
             Plugins = inputs.Settings is { } settings
@@ -96,17 +114,21 @@ internal sealed class FleetTelemetrySource(
         private readonly FleetTelemetrySource _source;
         private readonly MobileHistoryEndpoints? _history;
         private readonly ServiceLogJournal? _journal;
+        private readonly ApprovedSafeguard[] _approved;
         private readonly bool _monitor;
+
         private long _sequence;
         private long _changes = -1;
         private (DateTimeOffset Time, Guid Id) _cursor;
         private StationInputs? _inputs;
         private FleetStationState? _station;
         private DateTimeOffset _pulse;
+
         public bool More { get; private set; }
 
-        public ReportSession(FleetTelemetrySource source, MobileHistoryEndpoints? history, ServiceLogJournal? journal, FleetPermissions permissions)
+        public ReportSession(FleetTelemetrySource source, MobileHistoryEndpoints? history, ServiceLogJournal? journal, FleetPermissions permissions, ApprovedSafeguard[] approved)
         {
+            _approved = approved;
             _source = source;
             _monitor = permissions.HasFlag(FleetPermissions.Monitor);
             _history = permissions.HasFlag(FleetPermissions.History) ? history : null;
@@ -156,7 +178,7 @@ internal sealed class FleetTelemetrySource(
                 if (inputs != _inputs)
                 {
                     _inputs = inputs;
-                    var current = Station(inputs);
+                    var current = Station(inputs, _approved);
 
                     if (_station is null || !SameState(_station, current))
                     {
@@ -264,6 +286,9 @@ internal sealed class FleetTelemetrySource(
 
     internal static bool SameState(FleetStationState a, FleetStationState b) =>
         a.StreamIntervalMs == b.StreamIntervalMs
+        && a.PolicyTargets.Length == b.PolicyTargets.Length
+        && a.PolicyTargets.Zip(b.PolicyTargets).All(pair => (pair.First with { Values = pair.Second.Values }) == pair.Second
+                                                            && pair.First.Values.SequenceEqual(pair.Second.Values))
         && a.Plugins.SequenceEqual(b.Plugins)
         && a.ConfigurationRevision == b.ConfigurationRevision
         && a.WarningStateUnavailable == b.WarningStateUnavailable

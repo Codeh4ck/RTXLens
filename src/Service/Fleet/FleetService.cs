@@ -27,6 +27,12 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token, string? gpuId, bool liveOnly) =>
         WithControlAsync(() => Task.FromResult(Manager.Dashboard(details, gpuId, liveOnly)), token);
 
+    public Task<FleetPolicy> SavePolicyAsync(FleetPolicy policy, CancellationToken token) =>
+        WithControlAsync(() => Task.FromResult(Manager.SavePolicy(policy)), token);
+
+    public Task DeletePolicyAsync(Guid id, CancellationToken token) =>
+        WithControlAsync(() => { Manager.DeletePolicy(id); return Task.CompletedTask; }, token);
+
     public Task<FleetGroup> SaveGroupAsync(FleetGroup group, CancellationToken token) =>
         WithControlAsync(() => Task.FromResult(Manager.SaveGroup(group)), token);
 

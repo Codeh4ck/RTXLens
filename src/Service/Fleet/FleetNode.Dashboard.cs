@@ -22,6 +22,7 @@ internal sealed partial class FleetNode
         public string? InspectionGpuId { get; set; }
         public FleetTelemetry? Latest { get; set; }
         public FleetStationState? State { get; set; }
+        public DateTimeOffset? StateReportedAt { get; set; }
         public FleetLastReading? LastReading { get; set; }
         public DateTimeOffset LastPulse { get; set; }
         public DateTimeOffset LastReaction { get; set; }
@@ -76,6 +77,7 @@ internal sealed partial class FleetNode
             {
                 report.Missing = previous.Missing;
                 report.State = previous.State;
+                report.StateReportedAt = previous.StateReportedAt;
                 report.LastReading = previous.LastReading;
                 report.LastReaction = previous.LastReaction;
             }
@@ -280,6 +282,7 @@ internal sealed partial class FleetNode
                     MissingDevices = sample is not null && report is not null && peer.Permissions.HasFlag(FleetPermissions.Monitor) ? [.. report.Missing.Values] : [],
                     UnconfirmedCommand = report?.Unconfirmed,
                     State = report?.State,
+                    StateReportedAt = report?.StateReportedAt,
                     LastReading = sample is null && peer.Permissions.HasFlag(FleetPermissions.Monitor) ? report?.LastReading : null
                 });
             }
@@ -287,6 +290,7 @@ internal sealed partial class FleetNode
             return new(_name, [.. rows], liveOnly ? [] : [.. _activity])
             {
                 Groups = Archive.Groups,
+                Policies = Archive.Policies,
                 RetentionDays = _options.RetentionDays,
                 ArchiveChanges = Archive.Changes
             };

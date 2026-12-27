@@ -28,6 +28,7 @@ if (args.Contains("--verify-msi-curve-hardware"))
 using var profileServices = TestHardwareCatalog.Services;
 runner.Run(FleetTests.BoundsAndClearsFleetArchive);
 runner.Run(FleetTests.ProjectsAuthorizedFleetTelemetry);
+runner.Run(FleetTests.ResolvesFleetPolicies);
 await runner.RunAsync(WarningPowerTests.ChangesOnlyReviewedGpuAsync);
 await runner.RunAsync(FleetTests.EnforcesAgentActionsAsync);
 await runner.RunAsync(FleetTests.PairsOverLanAndByAddressAsync);

@@ -19,6 +19,7 @@ internal sealed partial class FleetDashboardPage : UserControl
     {
         Workstations,
         Groups,
+        Policies,
         Warnings,
         History,
         Activity
@@ -85,6 +86,16 @@ internal sealed partial class FleetDashboardPage : UserControl
     {
         yield return dashboard.Manager;
 
+        foreach (var policy in dashboard.Policies)
+        {
+            yield return policy with { Settings = [] };
+
+            foreach (var setting in policy.Settings)
+            {
+                yield return setting;
+            }
+        }
+
         foreach (var group in dashboard.Groups)
         {
             yield return (group.Id, group.Name);
@@ -104,9 +115,22 @@ internal sealed partial class FleetDashboardPage : UserControl
         {
             yield return (pc.LinkId, pc.Name, pc.Host, pc.Permissions, pc.Connection, pc.Telemetry is null, Health(pc));
 
+            if (dashboard.Policies.Length > 0 || _tab == SectionTab.Policies)
+            {
+                foreach (var target in pc.State?.PolicyTargets ?? [])
+                {
+                    yield return target with { Values = [] };
+
+                    foreach (var value in target.Values)
+                    {
+                        yield return value;
+                    }
+                }
+            }
+
             if (pc.Telemetry is null)
             {
-                yield return (pc.LastSeen, pc.LastReading?.ObservedAt);
+                yield return (pc.LastSeen, pc.LastReading?.ObservedAt, pc.StateReportedAt);
             }
 
             foreach (var warning in pc.Telemetry?.Warnings ?? [])
@@ -204,6 +228,8 @@ internal sealed partial class FleetDashboardPage : UserControl
     private void Render()
     {
         CancelArchiveRequest();
+        _policyPreview = _dashboard is { Policies.Length: > 0 } snapshot
+            ? FleetPolicyPreview.Evaluate(snapshot) : new([], []);
 
         var focusSearch = _searchBox?.IsFocused == true;
         var caret = _searchBox?.CaretIndex ?? 0;
@@ -237,7 +263,7 @@ internal sealed partial class FleetDashboardPage : UserControl
         var controls = Flow();
         controls.HorizontalAlignment = HorizontalAlignment.Right;
 
-        if (_tab != SectionTab.Groups && selected is null)
+        if (_tab is not (SectionTab.Groups or SectionTab.Policies) && selected is null)
         {
             controls.Children.Add(GroupSelector(dashboard.Groups));
         }
@@ -252,7 +278,6 @@ internal sealed partial class FleetDashboardPage : UserControl
         if (_fleet!.Workstations.Length == 0 && dashboard.Groups.Length == 0)
         {
             _body.Children.Add(Message("No paired PCs. Open Manage PCs to add a workstation.", "info"));
-            return;
         }
 
         var warnings = dashboard.Workstations
@@ -324,7 +349,7 @@ internal sealed partial class FleetDashboardPage : UserControl
         {
             var button = Choice(tab.ToString(), _tab == tab, () =>
             {
-                NavigateTo(tab, tab == SectionTab.Groups ? null : _groupId);
+                NavigateTo(tab, tab is SectionTab.Groups or SectionTab.Policies ? null : _groupId);
             });
 
             AutomationProperties.SetName(button, tab.ToString());
@@ -332,14 +357,21 @@ internal sealed partial class FleetDashboardPage : UserControl
             var active = _tab == tab;
             var label = IconTitle(tab.ToString(), tab.ToString(), active ? "PrimaryBrush" : "TextBrush", 13);
 
-            if (tab == SectionTab.Warnings && warnings.Length > 0)
+            var countBadge = tab switch
+            {
+                SectionTab.Warnings => warnings.Length,
+                SectionTab.Policies => _policyPreview.Decisions.Count(d => d.Conflict),
+                _ => 0
+            };
+
+            if (countBadge > 0)
             {
                 label.Children.Add(new Border
                 {
                     CornerRadius = new CornerRadius(5),
                     Padding = new Thickness(4, 0),
                     [!Border.BackgroundProperty] = new DynamicResourceExtension("ErrorBrush"),
-                    Child = Label(warnings.Length.ToString(), 12, "WindowBackgroundBrush")
+                    Child = Label(countBadge.ToString(), 12, "WindowBackgroundBrush")
                 });
             }
 
@@ -368,7 +400,7 @@ internal sealed partial class FleetDashboardPage : UserControl
             filters.HorizontalAlignment = HorizontalAlignment.Right;
 
             var pair = Pair(tabs, filters);
-            StackAtNarrowWidth(pair, 1020, 1.04);
+            StackAtNarrowWidth(pair, 1140, 1.04);
 
             toolbar = pair;
         }
@@ -461,6 +493,7 @@ internal sealed partial class FleetDashboardPage : UserControl
 
         var path = icon switch
         {
+            "Policies" => "M5,3 H19 V21 H5 Z M8,8 H16 M8,12 H16 M8,16 H13",
             "Groups" => "M2,5 H9 L12,8 H22 V20 H2 Z M2,11 H22",
             "Edit" => "M3,16 L16,3 L21,8 L8,21 H3 Z M13,6 L18,11",
             "Add" => "M2,12 H22 M12,2 V22",
@@ -512,6 +545,9 @@ internal sealed partial class FleetDashboardPage : UserControl
         {
             case SectionTab.Workstations:
                 Workstations(dashboard, _results);
+                break;
+            case SectionTab.Policies:
+                Policies(dashboard, _results);
                 break;
             case SectionTab.Groups:
                 Groups(dashboard, _results);

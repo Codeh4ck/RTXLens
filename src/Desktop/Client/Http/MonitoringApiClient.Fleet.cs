@@ -40,6 +40,16 @@ public sealed partial class MonitoringApiClient
     public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
         GetAsync(ServiceRoutes.FleetStatus, ClientJsonContext.Default.FleetStatus, token);
 
+    public async Task<FleetPolicy> SaveFleetPolicyAsync(FleetPolicy policy, CancellationToken token)
+    {
+        using var response = await http.PutAsJsonAsync(ServiceRoutes.FleetPolicies, policy, ClientJsonContext.Default.FleetPolicy, token);
+        await EnsureSuccessAsync(response, token);
+
+        return await response.Content.ReadFromJsonAsync(ClientJsonContext.Default.FleetPolicy, token) ?? throw new InvalidDataException("Missing fleet policy.");
+    }
+
+    public Task DeleteFleetPolicyAsync(Guid id, CancellationToken token) => DeleteAsync($"{ServiceRoutes.FleetPolicies}/{id}", token);
+
     public async Task<FleetGroup> SaveFleetGroupAsync(FleetGroup group, CancellationToken token)
     {
         using var response = await http.PutAsJsonAsync(ServiceRoutes.FleetGroups, group, ClientJsonContext.Default.FleetGroup, token);

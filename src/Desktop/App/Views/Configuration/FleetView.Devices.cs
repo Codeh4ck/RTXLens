@@ -23,7 +23,13 @@ internal sealed partial class FleetView
         (FleetPermissions.LimitPower, "Limit GPU power"),
         (FleetPermissions.RestorePower, "Restore GPU power"),
         (FleetPermissions.ClearFaults, "Clear device faults"),
-        (FleetPermissions.Shutdown, "Shut down this PC")
+        (FleetPermissions.Shutdown, "Shut down this PC"),
+        (FleetPermissions.ManageMonitoring, "Manage monitoring settings"),
+        (FleetPermissions.ManageNotifications, "Manage notifications"),
+        (FleetPermissions.ManageRetention, "Manage event log retention"),
+        (FleetPermissions.ConfigurePower, "Configure automatic power limits"),
+        (FleetPermissions.ConfigureShutdown, "Configure automatic shutdown"),
+        (FleetPermissions.EnforcePolicies, "Enforce policies")
     ];
 
     private readonly ContentControl _permissionsAlert = Alert();

@@ -156,7 +156,15 @@ internal sealed partial class FleetNode
 
                     await using var stream = await FleetProtocol.ConnectAsync(client, _identity, manager.Host, manager.Port, manager.Fingerprint, timeout.Token);
 
-                    using var reports = _telemetry.OpenReports(manager.Permissions);
+                    var approved = manager.Permissions.HasFlag(FleetPermissions.Monitor | FleetPermissions.ApprovedActions)
+                                   && manager.ApprovedBindings.Length > 0
+                        ? _actions.Safeguards()
+                            .Where(a => manager.ApprovedBindings.Contains(a.Id)
+                                        && (a.Simulation || manager.Permissions.HasFlag(FleetPermissions.Shutdown | FleetPermissions.LimitPower)))
+                            .ToArray()
+                        : [];
+
+                    using var reports = _telemetry.OpenReports(manager.Permissions, approved);
                     var message = new FleetSessionMessage(SessionMessageKind.OpenSession, _id, _name, manager.LinkId, manager.Permissions);
 
                     while (true)

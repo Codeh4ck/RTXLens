@@ -15,7 +15,14 @@ public enum FleetPermissions
     ApprovedActions = 64,
     ClearFaults = 128,
     Shutdown = 256,
+    ManageMonitoring = 512,
+    ManageNotifications = 1024,
+    ManageRetention = 2048,
+    ConfigurePower = 4096,
+    ConfigureShutdown = 8192,
+    EnforcePolicies = 16384,
     All = Monitor | History | Notifications | EditProfiles | LimitPower | RestorePower | ApprovedActions | ClearFaults | Shutdown
+          | ManageMonitoring | ManageNotifications | ManageRetention | ConfigurePower | ConfigureShutdown | EnforcePolicies
 }
 
 public sealed record EnrollmentRequest(string? Host, int Port, string? Invitation)

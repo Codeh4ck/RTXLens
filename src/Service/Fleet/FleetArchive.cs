@@ -40,10 +40,12 @@ internal sealed partial class FleetArchive : IDisposable
             _database.Execute("CREATE TABLE IF NOT EXISTS clear_time (stamp INTEGER NOT NULL)");
 
             _database.Query("SELECT stamp, '' FROM clear_time", (stamp, _) => ClearedAt = new(stamp, TimeSpan.Zero));
-
             _database.Execute("CREATE TABLE IF NOT EXISTS workstation_groups (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
 
             _database.Query("SELECT 0,body FROM workstation_groups ORDER BY rowid", (_, body) => _groups.Add(JsonSerializer.Deserialize(body, Json.FleetGroup)!));
+
+            _database.Execute("CREATE TABLE IF NOT EXISTS policies (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
+            _database.Query("SELECT 0,body FROM policies ORDER BY rowid", (_, body) => _policies.Add(JsonSerializer.Deserialize(body, Json.FleetPolicy)!));
 
             _flushTimer = new Timer(_ => FlushPending());
         }

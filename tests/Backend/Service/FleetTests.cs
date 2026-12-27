@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using System.Net.Http.Json;
 using Microsoft.Extensions.Logging;
 using RTXLens.Core.Diagnostics;
@@ -156,17 +157,110 @@ internal static class FleetTests
         }
     }
 
+    public static void ResolvesFleetPolicies()
+    {
+        var permissionJson = RTXLens.Service.AppJsonContext.Default.FleetPermissions;
+        var fullAccess = JsonSerializer.Deserialize("\"All\"", permissionJson);
+        TestAssert.True(Enum.GetValues<FleetPermissions>().All(grant => fullAccess.HasFlag(grant)), "All must include policy permissions.");
+        TestAssert.Equal(FleetPermissions.Monitor | FleetPermissions.Shutdown, JsonSerializer.Deserialize("\"Monitor, Shutdown\"", permissionJson));
+        var link = Guid.NewGuid();
+        var gpu = new PolicyTarget("generic-nvidia", "GPU-A", null, "GPU-A", "Card A", "NVIDIA GeForce RTX 5090", true,
+            [new(PolicySetting.Core, 85)]);
+        var wire = new PolicyTarget("wireview-pro2", "WW", null, "GPU-B", "WireView", "Gigabyte RTX 5090", false, []);
+        var psu = new PolicyTarget("msi-psu", "PSU", "2", "GPU-A", "MSI", gpu.Model, true, []);
+        var pc = new FleetWorkstation(link, Guid.NewGuid(), "Render", "host", FleetConnection.Connected,
+            FleetPermissions.All, DateTimeOffset.UtcNow, new([], [], null), [], [])
+        {
+            State = new([], [], 1, true, [], [], null) { PolicyTargets = [gpu, wire, psu] }
+        };
+        FleetGroup a = new(Guid.NewGuid(), "A", [link]), b = new(Guid.NewGuid(), "B", [link]);
+        var fleet = new FleetDashboard("Manager", [pc], []) { Groups = [a, b] };
+        var baseline = new FleetPolicy { Name = "Fleet", Id = Guid.NewGuid(), Mode = PolicyMode.Enforced,
+            Settings = [new(PolicySetting.Core, 84)] };
+        var first = baseline with { Name = "A", Id = Guid.NewGuid(), GroupId = a.Id, Settings = [new(PolicySetting.Core, 80)] };
+        var second = first with { Name = "B", Id = Guid.NewGuid(), GroupId = b.Id, Settings = [new(PolicySetting.Core, 75)] };
+        var local = baseline with { Name = "GPU", Id = Guid.NewGuid(), LinkId = link, GpuId = "GPU-A",
+            Mode = PolicyMode.Managed, Settings = [new(PolicySetting.Core, 72, true)] };
+        FleetPolicyPreview Preview(params FleetPolicy[] policies) => FleetPolicyPreview.Evaluate(fleet with { Policies = policies });
+        var conflict = Preview(baseline, first, second);
+        var row = conflict.Decisions.Single();
+        TestAssert.True(conflict.Blocked(link) && row.Conflict && row.Current?.Value == 85 && row.Proposed() is null,
+            "Equal-priority settings must block the PC and preserve the current reading.");
+        TestAssert.True(Preview(second, first, baseline).Decisions.Single().Conflict, "Order chose a winner.");
+        TestAssert.False(Preview(second with { Settings = first.Settings }, first).Decisions.Single().Conflict, "Equal values conflicted.");
+        TestAssert.Equal("Overridden", row.Status(row.Candidates.First()));
+        var resolved = Preview(first, second, baseline, local).Decisions.Single();
+        TestAssert.True(resolved.Proposed() == 72 && resolved.Proposed(70) == 70 && resolved.Proposed(200) == 72, "Local override handling failed.");
+        TestAssert.True(Preview(first, baseline).Decisions.Single().Proposed(65) == 80, "Overrode enforced policy.");
+        TestAssert.True(Preview(first with { Mode = PolicyMode.MonitorOnly }).Decisions.Single().Proposed() is null, "Monitor-only wrote a value.");
+        var pins = baseline with { Hardware = PolicyHardware.PerPin, Model = "RTX 5090", Settings = [new(PolicySetting.Current, 9.4)] };
+        TestAssert.Equal(2, Preview(pins).Decisions.Length);
+        TestAssert.Equal(psu, Preview(pins with { Hardware = PolicyHardware.Astral }).Decisions.Single().Target);
+        TestAssert.Equal(wire, Preview(pins with { Hardware = PolicyHardware.WireView }).Decisions.Single().Target);
+        TestAssert.Equal(1, Preview(pins with { Hardware = PolicyHardware.Msi, Connector = "1" }).Unmatched.Length);
+        TestAssert.Equal(0, Preview(pins with { Model = "509" }).Decisions.Length);
+        TestAssert.Throws<ArgumentException>(() => (pins with { Settings = [new(PolicySetting.StreamInterval, 500)] }).Validate());
+        TestAssert.Throws<ArgumentException>(() => (pins with { Settings = [new(PolicySetting.Current, double.NaN)] }).Validate());
+        TestAssert.Throws<ArgumentException>(() => (pins with { Settings = [new(PolicySetting.ShutdownEnabled, 1)] }).Validate());
+        foreach (var field in PolicyField.Fields)
+        {
+            TestAssert.Equal(field, PolicyField.For(field.Key));
+            TestAssert.True(field.Valid(field.Default), "Invalid policy default.");
+        }
+        var reaction = pins with { Hardware = PolicyHardware.WireView, Model = null,
+            Settings = [new(PolicySetting.ShutdownEnabled, 1), new(PolicySetting.ShutdownDelay, 30)] };
+        reaction.Validate();
+        var json = RTXLens.Service.AppJsonContext.Default.FleetPolicy;
+        var template = JsonSerializer.Deserialize(JsonSerializer.Serialize(local.AsTemplate(), json), json)!;
+        template.Validate();
+        TestAssert.True(template.Id == Guid.Empty && template.LinkId is null && template.GpuId is null &&
+            template.Mode == PolicyMode.Managed && template.Settings.SequenceEqual(local.Settings), "Template lost overrides or retained local IDs.");
+        var safeguard = pins with { Hardware = PolicyHardware.Msi, Connector = "2", Settings = [new(PolicySetting.Safeguard, 1)] };
+        TestAssert.True(Preview(safeguard).Blocked(link), "Unapproved Safeguard+ action allowed.");
+        fleet = fleet with { Workstations = [pc with { State = pc.State with { PolicyTargets = [psu with { ApprovedAction = "Protect" }] } }] };
+        TestAssert.False(Preview(safeguard).Blocked(link), "Approved Safeguard+ action did not match.");
+        fleet = fleet with { Workstations = [pc with { Permissions = FleetPermissions.Monitor | FleetPermissions.Shutdown | FleetPermissions.EnforcePolicies }] };
+        TestAssert.True(Preview(reaction).Blocked(link), "Immediate shutdown permission authorized a persistent reaction.");
+        fleet = fleet with { Workstations = [pc with { Telemetry = null }] };
+        TestAssert.True(Preview(local).Blocked(link), "Stale PC appeared live.");
+        fleet = fleet with { Workstations = [pc with { State = pc.State with { PolicyTargets = [wire with { GpuId = null }] } }] };
+        TestAssert.True(Preview(reaction).Blocked(link), "Unassociated source allowed a reaction.");
+    }
+
     public static void ProjectsAuthorizedFleetTelemetry()
     {
         var now = DateTimeOffset.UtcNow;
         var sample = Sample(now);
         var machine = Guid.NewGuid();
         var inventory = new HardwareInventory(machine, "pc", [
-            new("generic-nvidia", "card1", "Astral", "A", []), new("generic-nvidia", "card2", "Astral", "B", []),
-            new("wireview-pro2", "wire", "WireView", "W", []), new("msi-psu", "psu", "MSI", "P", [])], []);
+            new("generic-nvidia", "card1", "Astral", "A", []) { AdditionalPlugins = ["asus-astral"] }, new("generic-nvidia", "card2", "Astral", "B", []),
+            new("wireview-pro2", "wire", "WireView", "W", []), new("msi-psu", "psu", "MSI", "P", []) { Connectors = ["1", "2"] }], []);
         var overview = new AssociationOverview(inventory, new(machine, 1, [
             new(new("wireview-pro2", "W", null), "B", "Manual", now),
             new(new("msi-psu", "P", "2"), "A", "Manual", now)], [new("B", "Render")]), []);
+        var inputs = new FleetTelemetrySource.StationInputs(overview, null, false, [], [], 0, 1, true, new ServiceConfiguration());
+        var action = new ApprovedSafeguard(Guid.NewGuid(), "Protect", 2, 0, false);
+        inputs = inputs with
+        {
+            Profiles = [
+                new() { Id = "automatic-msi", Name = "Default", PluginId = "msi-psu" },
+                new() { Id = "output", Name = "Specific", PluginId = "msi-psu", ConnectorId = "2" },
+                new() { Id = "astral", Name = "Card", PluginId = "asus-astral" }
+            ],
+            AstralDefaults = new Dictionary<string, ConnectorWarningLimits> { ["card1"] = ConnectorWarningLimits.From(SettingsProfile.Rtx5080) }
+        };
+        var targets = FleetTelemetrySource.PolicyTargets(inputs, [action]);
+        TestAssert.True(targets.Single(t => t.Connector == "2") is { Owner: "Specific", Ambiguous: false } output &&
+            output.Values.Single(v => v.Key == PolicySetting.Current).Value == 9.2 &&
+            targets.Single(t => t.Connector == "1").Owner == "Default" &&
+            targets.Single(t => t.Plugin == "asus-astral").Values.Single(v => v.Key == PolicySetting.Current).Value == 6,
+            "Agent did not resolve inherited thresholds per output and model.");
+        TestAssert.True(targets.Single(t => t.Plugin == "asus-astral").GpuId == "A" &&
+            targets.Single(t => t.Plugin == "wireview-pro2").GpuId == "B" &&
+            targets.Single(t => t.Connector == "2") is { GpuId: "A", ApprovedAction: "Protect" } &&
+            targets.Single(t => t.Connector == "1") is { GpuId: null, ApprovedAction: null }, "Agent mixed GPU or PSU assignments.");
+        TestAssert.True(FleetTelemetrySource.PolicyTargets(inputs, [action, action with { Id = Guid.NewGuid() }])
+            .All(t => t.ApprovedAction is null), "Agent chose between multiple approved actions.");
         var data = FleetTelemetrySource.Project(sample, overview, FleetPermissions.All, true, now, "B")!;
         var first = FleetTelemetrySource.Project(sample, overview, FleetPermissions.Monitor, true, now, "A")!;
         TestAssert.True(first.Inspection is { GpuId: "A" } inspection &&
@@ -602,7 +696,17 @@ internal static class FleetTests
         var group = await manager.SaveFleetGroupAsync(new(Guid.Empty, "Rendering", [link]), token);
         var renamed = await manager.SaveFleetGroupAsync(group with { Name = "Rendering Farm" }, token);
         TestAssert.Equal(group.Id, renamed.Id);
+        var savedPolicy = await manager.SaveFleetPolicyAsync(new FleetPolicy
+        {
+            Name = "Managed reporting", GroupId = group.Id, Mode = PolicyMode.Managed,
+            Settings = [new(PolicySetting.StreamInterval, 1000, true)]
+        }, token);
+        var revised = await manager.SaveFleetPolicyAsync(savedPolicy with { Name = "Reporting" }, token);
+        TestAssert.Equal(savedPolicy.Id, revised.Id);
         var liveOnly = await manager.GetFleetDashboardAsync(null, token, liveOnly: true);
+        TestAssert.Equal("Reporting", liveOnly.Policies.Single().Name);
+        TestAssert.True(liveOnly.Workstations.Single() is { StateReportedAt: not null, State: { } state } && state.PolicyTargets.Any(t => t.Plugin is null),
+            "The agent did not report workstation settings.");
         TestAssert.Equal(0, liveOnly.Activity.Length);
         TestAssert.Equal(0, liveOnly.Workstations.Single().History.Length);
         TestAssert.Equal(group.Id, liveOnly.Groups.Single().Id);
@@ -661,6 +765,11 @@ internal static class FleetTests
 
         TestAssert.Equal(0, (await main.Client.GetFromJsonAsync<FleetHistoryPage>(history, token))!.Items.Length);
         TestAssert.Equal("Rendering Farm", (await manager.GetFleetDashboardAsync(null, token)).Groups.Single().Name);
+        var reloaded = (await manager.GetFleetDashboardAsync(null, token)).Policies.Single();
+        TestAssert.True(reloaded.Id == savedPolicy.Id && reloaded.Settings.Single().AllowOverride,
+            "Clearing history or restarting removed a policy.");
+        await manager.DeleteFleetPolicyAsync(savedPolicy.Id, token);
+        TestAssert.Equal(0, (await manager.GetFleetDashboardAsync(null, token)).Policies.Length);
         await manager.DeleteFleetGroupAsync(group.Id, token);
         TestAssert.Equal(0, (await manager.GetFleetDashboardAsync(null, token)).Groups.Length);
         TestAssert.False((await manager.GetFleetDashboardAsync(link, token)).Activity.Any(a => a.Description.Contains("Simulated limit")),
