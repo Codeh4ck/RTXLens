@@ -637,9 +637,22 @@ internal static class AvaloniaDashboardTests
 
         void Capture(FleetStatus status, string file)
         {
+            var clears = 0;
+            var unpaired = new List<string>();
             var invitation = new EnrollmentInvitation("preview", DateTimeOffset.UtcNow.AddMinutes(10));
             using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(request =>
             {
+                if (request.Method == HttpMethod.Delete && request.RequestUri?.AbsolutePath is { } path &&
+                    path.StartsWith("/fleet/workstations/", StringComparison.Ordinal))
+                {
+                    unpaired.Add(path);
+                    return "";
+                }
+                if (request.RequestUri?.AbsolutePath == "/fleet/storage" && request.Method == HttpMethod.Delete)
+                {
+                    clears++;
+                    return "";
+                }
                 if (request.RequestUri?.AbsolutePath == "/fleet/roles")
                 {
                     var options = (FleetManagementOptions)((System.Net.Http.Json.JsonContent)request.Content!).Value!;
@@ -686,6 +699,21 @@ internal static class AvaloniaDashboardTests
                 void Screenshot(string name)
                 {
                     Dispatcher.UIThread.RunJobs();
+                    foreach (var button in All<Button>().Where(b => AutomationProperties.GetName(b) is
+                        "Unpair" or "Decline" or "Cancel request" or "Clear permanently"))
+                    {
+                        TestAssert.Equal(AutomationProperties.GetName(button), button.Content as string);
+                        CheckBrush("ErrorBrush", button.BorderBrush);
+                        CheckBrush("InsetBrush", button.Background);
+                        CheckBrush("TextBrush", button.Foreground);
+                    }
+
+                    void CheckBrush(string key, IBrush? actual)
+                    {
+                        Application.Current!.TryGetResource(key, window.ActualThemeVariant, out var expected);
+                        TestAssert.Equal(((ISolidColorBrush)expected!).Color, ((ISolidColorBrush)actual!).Color);
+                    }
+
                     var last = All<SectionPanel>().Last();
                     window.Height = Math.Ceiling(last.TranslatePoint(new Point(), window)!.Value.Y + last.Bounds.Height + 20);
                     Dispatcher.UIThread.RunJobs();
@@ -703,8 +731,31 @@ internal static class AvaloniaDashboardTests
                 }
                 if (file == "fleet-manager.png")
                 {
-                    All<Button>().Where(b => AutomationProperties.GetName(b) == "Permissions").ElementAt(1)
-                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    var remove = Action("Unpair RENDER-01");
+                    var permissions = All<Button>().Where(b => AutomationProperties.GetName(b) == "Permissions").ElementAt(1);
+                    foreach (var button in new[] { remove, Action("Clear storage") })
+                    {
+                        TestAssert.True(button.Content is PathIcon, "Fleet removal actions must be icon-only buttons.");
+                        TestAssert.Equal(permissions.CornerRadius, button.CornerRadius);
+                        TestAssert.Equal(button.Bounds.Height, button.Bounds.Width);
+                        TestAssert.Equal(permissions.Bounds.Height, button.Bounds.Height);
+                        TestAssert.True(button.Classes.Contains("error-action"), "The trash icon must use the error theme.");
+                    }
+
+                    TestAssert.True(permissions.Parent is Panel row && row.Children.IndexOf(remove) == row.Children.IndexOf(permissions) + 1,
+                        "Unpair should follow Permissions on the same row.");
+                    Screenshot("fleet-manager-collapsed.png");
+                    remove.Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => window.OwnedWindows.Count == 1);
+                    var prompt = window.OwnedWindows.OfType<Window>().Single();
+                    TestAssert.True(prompt.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("RENDER-01") == true),
+                        "Confirmation did not identify the workstation.");
+                    TestAssert.Equal(0, unpaired.Count);
+                    AvaloniaControlsTests.Capture(prompt, screenshots, "fleet-unpair.png");
+                    AvaloniaControlsTests.InvokeButton(prompt.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Cancel"));
+                    AvaloniaControlsTests.PumpUntil(() => window.OwnedWindows.Count == 0);
+                    TestAssert.Equal(0, unpaired.Count);
+                    permissions.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Dispatcher.UIThread.RunJobs();
                     var rights = All<CheckBox>().ToArray();
                     TestAssert.Equal(9, rights.Length);
@@ -741,6 +792,27 @@ internal static class AvaloniaDashboardTests
                 }
                 if (file == "fleet-manager.png")
                 {
+                    TestAssert.False(Ready("Save retention"), "Unchanged retention was dirty.");
+                    var days = All<SectionPanel>().Single(panel => Equals(panel.Header, "Fleet storage"))
+                        .GetVisualDescendants().OfType<NumericUpDown>().Single();
+                    days.Value = 14;
+                    TestAssert.True(Ready("Save retention"), "Storage change was ignored.");
+                    Screenshot("fleet-retention.png");
+                    Action("Save retention").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => HasFeedback("Fleet storage", "Fleet retention saved."));
+                    TestAssert.Equal(14, status.Options.RetentionDays);
+                    Screenshot("fleet-retention-saved.png");
+                    Action("Clear storage").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => Ready("Clear permanently"));
+                    Screenshot("fleet-storage-confirm.png");
+                    Action("Cancel").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    TestAssert.Equal(0, clears);
+                    Action("Clear storage").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => Ready("Clear permanently"));
+                    Action("Clear permanently").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => HasFeedback("Fleet storage", "Fleet storage cleared."));
+                    TestAssert.Equal(1, clears);
+                    Screenshot("fleet-storage-cleared.png");
                     Action("Hide permissions").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                     Dispatcher.UIThread.RunJobs();
                     Action("Add a PC").Command!.Execute(null);
@@ -756,6 +828,12 @@ internal static class AvaloniaDashboardTests
                     AvaloniaControlsTests.PumpUntil(() => HasFeedback("Connect to a manager", "Paste a complete"));
                     TestAssert.True(HasFeedback("Managed workstations", "Invitation copied."), "Agent errors replaced the manager feedback.");
                     Screenshot("fleet-alerts.png");
+                    Action("Unpair OFFICE-PC").Command!.Execute(null);
+                    AvaloniaControlsTests.PumpUntil(() => window.OwnedWindows.Count == 1);
+                    var confirm = window.OwnedWindows.OfType<Window>().Single();
+                    AvaloniaControlsTests.InvokeButton(confirm.GetVisualDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Unpair"));
+                    AvaloniaControlsTests.PumpUntil(() => unpaired.Count != 0);
+                    TestAssert.Equal($"/fleet/workstations/{manager.Agents[2].LinkId}", unpaired.Single());
                 }
             }
             finally

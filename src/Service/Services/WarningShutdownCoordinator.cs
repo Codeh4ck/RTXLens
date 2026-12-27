@@ -49,13 +49,19 @@ internal sealed class WindowsWarningShutdown : IWarningShutdown
     }
 }
 
-internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile configurationFile, TimeProvider clock, IWarningShutdown shutdown, ILogger<WarningShutdownCoordinator> logger)
+internal sealed class WarningShutdownCoordinator(
+    ILogger<WarningShutdownCoordinator> logger,
+    RuntimeConfigurationFile configurationFile,
+    TimeProvider clock,
+    IWarningShutdown shutdown)
 {
     private readonly Lock _shutdownLock = new();
     private readonly Dictionary<string, Countdown> _countdowns = new(StringComparer.Ordinal);
     private readonly DateTimeOffset _boot = clock.GetUtcNow() - TimeSpan.FromMilliseconds(Environment.TickCount64);
 
     private volatile bool _requested;
+
+    public DateTimeOffset? ShutdownAt { get; private set; }
 
     private bool _rejected;
     private DateTimeOffset _retryAfter;
@@ -104,8 +110,9 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
 
             var deadline = timer.Start.AddSeconds(warning.Profile.ShutdownAfterSeconds!.Value);
 
-            if (!_rejected && warning.ObservedAt >= _retryAfter && warning.ObservedAt >= deadline
-                && (deadline < earliest || (deadline == earliest && string.CompareOrdinal(warning.Key, due?.Key) < 0)))
+            if (!_rejected && warning.ObservedAt >= _retryAfter
+                           && warning.ObservedAt >= deadline
+                           && (deadline < earliest || (deadline == earliest && string.CompareOrdinal(warning.Key, due?.Key) < 0)))
             {
                 earliest = deadline;
                 due = warning;
@@ -121,6 +128,8 @@ internal sealed class WarningShutdownCoordinator(RuntimeConfigurationFile config
                 "Shutdown countdown ended because the warning is no longer confirmed.");
         }
 
+        ShutdownAt = _countdowns.Count == 0 ? null : _countdowns.Values.Min(timer => timer.Start.AddSeconds(timer.Profile.ShutdownAfterSeconds!.Value));
+        
         if (due is null)
         {
             return;

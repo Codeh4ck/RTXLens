@@ -13,6 +13,8 @@ internal sealed class MobileHistoryEndpoints(MobileWarningHistory warnings, Safe
     public const int MaximumReportBytes = 512 * 1024;
     private const int PageSize = 25;
 
+    internal long WarningChanges => warnings.Changes;
+
     public static JsonSerializerOptions Json { get; } = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() }
@@ -20,8 +22,10 @@ internal sealed class MobileHistoryEndpoints(MobileWarningHistory warnings, Safe
 
     public static void MapDesktop(IEndpointRouteBuilder endpoints)
     {
-        var history = endpoints.MapGroup("/" + ServiceRoutes.WarningHistory)
+        var history = endpoints
+            .MapGroup("/" + ServiceRoutes.WarningHistory)
             .WithMetadata(new Microsoft.AspNetCore.Cors.DisableCorsAttribute());
+
         history.AddEndpointFilter(async (context, next) =>
         {
             if (!ServiceLogEndpoints.IsLocalClient(context.HttpContext))
@@ -32,6 +36,7 @@ internal sealed class MobileHistoryEndpoints(MobileWarningHistory warnings, Safe
             context.HttpContext.Response.Headers.CacheControl = "no-store";
             return await next(context);
         });
+
         history.MapGet("", (MobileHistoryEndpoints incidents) => Results.Json(incidents.Summaries(), Json));
         history.MapDelete("", (MobileHistoryEndpoints incidents) => incidents.ClearCompleted());
         history.MapGet("/{kind}/{id:guid}", (string kind, Guid id, MobileHistoryEndpoints incidents) => incidents.Detail(kind, id));
@@ -54,16 +59,19 @@ internal sealed class MobileHistoryEndpoints(MobileWarningHistory warnings, Safe
     public IResult List(string? before)
     {
         DateTimeOffset? timestamp = null;
-        Guid id = Guid.Empty;
+        var id = Guid.Empty;
 
         string? kind = null;
         if (before is not null)
         {
             var parts = before.Split('.');
 
-            if (parts.Length != 3 || !long.TryParse(parts[0], out var ticks) || ticks < 0
+            if (parts.Length != 3
+                || !long.TryParse(parts[0], out var ticks)
+                || ticks < 0
                 || ticks > DateTimeOffset.MaxValue.Ticks
-                || !Guid.TryParseExact(parts[1], "N", out id) || parts[2] is not ("warning" or "safeguard"))
+                || !Guid.TryParseExact(parts[1], "N", out id)
+                || parts[2] is not ("warning" or "safeguard"))
             {
                 return Results.BadRequest();
             }
@@ -81,6 +89,8 @@ internal sealed class MobileHistoryEndpoints(MobileWarningHistory warnings, Safe
 
         return Results.Json(new { items = page.Take(PageSize), next = page.Length > PageSize ? Cursor(page[PageSize - 1]) : null }, Json);
     }
+
+    internal WarningIncident[] WarningSummaries() => warnings.Summaries(Cutoff());
 
     public IEnumerable<WarningIncident> Summaries() => warnings.Summaries(Cutoff()).Concat((safeguard.Notices ?? []).Select(notice =>
         new WarningIncident(notice.Id, "safeguard", notice.Script, "Safeguard+", notice.StartedAt, null, notice.Status)

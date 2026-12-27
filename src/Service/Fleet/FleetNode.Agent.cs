@@ -156,7 +156,7 @@ internal sealed partial class FleetNode
 
                     await using var stream = await FleetProtocol.ConnectAsync(client, _identity, manager.Host, manager.Port, manager.Fingerprint, timeout.Token);
 
-                    var nextHistory = DateTimeOffset.MinValue;
+                    using var reports = _telemetry.OpenReports(manager.Permissions);
                     var message = new FleetSessionMessage(SessionMessageKind.OpenSession, _id, _name, manager.LinkId, manager.Permissions);
 
                     while (true)
@@ -215,26 +215,12 @@ internal sealed partial class FleetNode
 
                             resultMessage = await _actions.ExecuteAsync(manager, command, deadline.Token);
                         }
-                        else if (message.Kind == SessionMessageKind.Heartbeat)
+                        else if (message.Kind == SessionMessageKind.Heartbeat && !reports.More)
                         {
                             await _telemetry.WaitForUpdateAsync(timeout.Token);
                         }
 
-                        var permissions = manager.Permissions;
-                        var sample = _telemetry.Read(permissions, reply.IncludeDetails, timeout.Token);
-
-                        FleetIncident[]? history = null;
-
-                        if (permissions.HasFlag(FleetPermissions.History) && (DateTimeOffset.UtcNow >= nextHistory ||
-                            !(message.Telemetry?.Warnings ?? []).Select(w => w.EpisodeId)
-                                .SequenceEqual((sample?.Warnings ?? []).Select(w => w.EpisodeId))))
-                        {
-                            history = _telemetry.ReadHistory();
-                            nextHistory = DateTimeOffset.UtcNow.AddSeconds(15);
-                        }
-
-                        timeout.Token.ThrowIfCancellationRequested();
-                        message = message with { Kind = SessionMessageKind.Heartbeat, Telemetry = sample, History = history, Challenge = Guid.NewGuid(), Result = resultMessage };
+                        message = reports.Next(message, reply, resultMessage, timeout.Token);
                     }
                 }
                 catch (Exception error) when (ConnectionError(error) || error is UnauthorizedAccessException)

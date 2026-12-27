@@ -1,0 +1,249 @@
+using RTXLens.Contracts.Fleet;
+
+namespace RTXLens.Service.Fleet;
+
+internal sealed partial class FleetNode
+{
+    private FleetArchive? _archive;
+    private FleetArchive Archive => _archive ?? throw new InvalidOperationException("Enable fleet manager storage first.");
+    private DateTimeOffset _nextPrune;
+
+    private DateTimeOffset Cutoff
+    {
+        get
+        {
+            var expiry = DateTimeOffset.UtcNow.AddDays(-_options.RetentionDays);
+            return _archive is { } archive && archive.ClearedAt > expiry ? archive.ClearedAt : expiry;
+        }
+    }
+
+    private void InitializeArchive(string path)
+    {
+        try
+        {
+            _archive = new FleetArchive(path, _ => _issue = "Fleet storage could not be updated. Check disk space and permissions.");
+
+            PruneStorage();
+
+            foreach (var peer in State.Agents.Where(p => p.Connection != FleetConnection.Pending))
+            {
+                var link = peer.LinkId;
+                _archive.Forget(link, peer.Permissions);
+
+                var report = new WorkstationReport
+                {
+                    State = _archive.State(link),
+                    LastReading = _archive.Reading(link),
+                    History = _archive.Recent(link),
+                    LastIncident = _archive.LatestStamp(link, "incident"),
+                    LastReaction = _archive.LatestStamp(link, "reaction")
+                };
+
+                _reports[link] = report;
+
+                if (report.LastReading is { } reading)
+                {
+                    _lastSeen[link] = reading.ObservedAt;
+                }
+            }
+
+            _activity.AddRange(_archive.Activity().Where(item => _reports.ContainsKey(item.LinkId)));
+        }
+        catch
+        {
+            _archive?.Dispose();
+            _identity.Dispose();
+
+            throw;
+        }
+    }
+
+    public void PruneStorage(int? retentionDays = null)
+    {
+        using (_fleetStateLock.EnterScope())
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (_archive is null || (retentionDays is null && now < _nextPrune))
+            {
+                return;
+            }
+
+            _options = _options with { RetentionDays = retentionDays ?? _options.RetentionDays };
+
+            var cutoff = Cutoff;
+
+            _archive.Prune(cutoff);
+            _activity.RemoveAll(item => item.Timestamp < cutoff);
+
+            foreach (var (link, report) in _reports)
+            {
+                report.History = [.. report.History.Where(i => (i.EndedAt ?? i.StartedAt) >= cutoff)];
+                if (_lastSeen.TryGetValue(link, out var seen) && seen < cutoff)
+                {
+                    _lastSeen.Remove(link);
+                }
+
+                if (report.LastReading?.ObservedAt < cutoff)
+                {
+                    report.LastReading = null;
+                }
+
+                if (!_sessions.ContainsKey(link) && _archive.LatestStamp(link, "state") < cutoff)
+                {
+                    report.State = null;
+                }
+            }
+
+            _nextPrune = now.AddHours(1);
+        }
+    }
+
+    public void ClearStorage()
+    {
+        using (_fleetStateLock.EnterScope())
+        {
+            var now = DateTimeOffset.UtcNow;
+
+            Archive.Clear(now);
+            _activity.Clear();
+            _lastSeen.Clear();
+
+            foreach (var (link, report) in _reports)
+            {
+                report.History = [];
+                report.LastIncident = default;
+                report.LastReaction = default;
+                report.LastReading = null;
+                report.LastSaved = now;
+
+                report.Trend.Clear();
+
+                if (!_sessions.ContainsKey(link))
+                {
+                    report.State = null;
+                }
+            }
+        }
+    }
+
+    public FleetActivityPage ReadActivity(Guid link, long? before)
+    {
+        using (_fleetStateLock.EnterScope())
+        {
+            return Workstation(link).Connection == FleetConnection.Pending
+                ? throw new ArgumentException("Finish pairing before requesting activity.")
+                : Archive.Activities(link, before);
+        }
+    }
+
+    public FleetHistoryPage ReadHistory(Guid link, long? before)
+    {
+        using (_fleetStateLock.EnterScope())
+        {
+            var peer = Workstation(link);
+
+            if (!peer.Permissions.HasFlag(FleetPermissions.History) || peer.Connection == FleetConnection.Pending)
+            {
+                throw new ArgumentException("This workstation does not share history.");
+            }
+
+            return Archive.History(link, before);
+        }
+    }
+
+    private void SaveCheckpoint(Guid link, WorkstationReport report, DateTimeOffset now)
+    {
+        if (report.LastReading is { } latest && latest.ObservedAt > report.LastSaved)
+        {
+            Archive.SaveReading(link, latest);
+        }
+
+        if (report.State is { } state && report.ReceivedAt > Cutoff)
+        {
+            Archive.SaveState(link, now, state);
+        }
+
+        report.LastSaved = now;
+    }
+
+    private void AcceptChanges(FleetPeer peer, WorkstationReport report, FleetSessionMessage message, DateTimeOffset now)
+    {
+        var link = peer.LinkId;
+        var cutoff = Cutoff;
+
+        if (message.Station is { } state)
+        {
+            if (!peer.Permissions.HasFlag(FleetPermissions.Monitor)
+                || state is not { Plugins.Length: <= 256, Devices.Length: <= 512, UnavailablePlugins.Length: <= 128, Protection.Length: <= 48, HeldLimits.Length: <= 128 }
+                || state.Devices.Any(d => d is not { Name.Length: > 0, Plugin.Length: > 0, Id.Length: > 0, Connectors.Length: <= 128 }))
+            {
+                throw new InvalidDataException("Invalid fleet inventory.");
+            }
+
+            if (report.State is null || !FleetTelemetrySource.SameState(report.State, state))
+            {
+                report.State = state;
+                Archive.SaveState(link, now, state);
+            }
+        }
+
+        if (message.Reactions is { } reactions)
+        {
+            if (!peer.Permissions.HasFlag(FleetPermissions.Monitor)
+                || reactions.Length > 24
+                || reactions.Any(r => r is not { Description.Length: > 0 and <= 640 } || r.Timestamp > now.AddMinutes(5)))
+            {
+                throw new InvalidDataException("Invalid protection event.");
+            }
+
+            foreach (var reaction in reactions)
+            {
+                if (reaction.Timestamp <= cutoff || reaction.Timestamp < report.LastReaction)
+                {
+                    continue;
+                }
+
+                var item = new FleetActivity(link, reaction.Timestamp, reaction.Description);
+                if (reaction.Timestamp == report.LastReaction && _activity.Contains(item))
+                {
+                    continue;
+                }
+
+                report.LastReaction = reaction.Timestamp;
+
+                Archive.SaveReaction(item);
+                AddActivity(item);
+            }
+        }
+
+        if (message.History is not { Length: > 0 } page)
+        {
+            return;
+        }
+
+        var recent = report.History.ToDictionary(i => i.Id);
+        foreach (var item in page)
+        {
+            var stamp = item.EndedAt ?? item.StartedAt;
+            if (item.Id == Guid.Empty || stamp < item.StartedAt || stamp > now.AddMinutes(5))
+            {
+                throw new InvalidDataException("Invalid fleet incident.");
+            }
+
+            if (stamp <= cutoff || (recent.TryGetValue(item.Id, out var saved) && (saved == item || (saved.EndedAt is not null && item.EndedAt is null))))
+            {
+                continue;
+            }
+
+            recent[item.Id] = item;
+            Archive.SaveIncident(link, item);
+
+            if (stamp > report.LastIncident)
+            {
+                report.LastIncident = stamp;
+            }
+        }
+
+        report.History = [.. recent.Values.OrderByDescending(i => i.EndedAt ?? i.StartedAt).Take(100)];
+    }
+}

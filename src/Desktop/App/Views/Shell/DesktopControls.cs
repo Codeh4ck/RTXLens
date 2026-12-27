@@ -32,7 +32,9 @@ internal static class DesktopControls
             apply();
             source.PropertyChanged += OnPropertyChanged;
         };
+
         control.DetachedFromVisualTree += (_, _) => source.PropertyChanged -= OnPropertyChanged;
+
         return;
 
         void OnPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
@@ -50,11 +52,21 @@ internal static class DesktopControls
         {
             var assembly = typeof(DesktopControls).Assembly.GetName().Name;
             var path = $"avares://{assembly}/Assets/Icons/{name}.svg";
+
             image = new SvgImage { Source = SvgSource.Load(path, null) };
+
             Icons.Add(name, image);
         }
 
         return image;
+    }
+
+    public static Button ActionButton(string text, Func<Task> action)
+    {
+        var button = new Button { Content = text };
+        Avalonia.Automation.AutomationProperties.SetName(button, text);
+
+        return WithCommand(button, text, action);
     }
 
     public static Button ActionButton(string text, string icon, Action action) =>
@@ -98,6 +110,8 @@ internal static class DesktopControls
     }
 
     public static Button IconButton(string name, string icon, Action action) => OnClick(CreateIconButton(name, icon), action);
+
+    public static Button IconButton(string name, Control icon, Func<Task> action) => WithCommand(CreateIconButton(name, icon), name, action);
 
     public static Button IconButton(string name, string icon, Func<Task> action) => WithCommand(CreateIconButton(name, icon), name, action);
 

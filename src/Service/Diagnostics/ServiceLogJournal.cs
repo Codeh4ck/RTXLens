@@ -8,12 +8,18 @@ using RTXLens.Service.Configuration;
 
 namespace RTXLens.Service.Diagnostics;
 
-internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeConfigurationFile configurationFile,
-    IRuntimeConfiguration configuration, TimeProvider clock, ILogger<ServiceLogJournal> logger,
+internal sealed class ServiceLogJournal(
+    ILogger<ServiceLogJournal> logger,
+    IRuntimeConfiguration configuration,
+    ActivityLoggerProvider input,
+    RuntimeConfigurationFile configurationFile,
+    TimeProvider clock,
     ActivityEventLogProvider? eventViewer = null) : BackgroundService
 {
     private const int PageSize = 250;
+
     private static readonly Encoding Utf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+
     private readonly Lock _journalStateLock = new();
     private readonly Lock _journalWriteLock = new();
     private readonly LinkedList<StoredEntry> _entries = new();
@@ -34,6 +40,61 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
     {
         Load(cancellationToken);
         return base.StartAsync(cancellationToken);
+    }
+
+    internal event Action? ReactionPublished;
+
+    private static bool IsReaction(string code) =>
+        code.StartsWith("power.", StringComparison.Ordinal)
+        || code.StartsWith("protection.shutdown-", StringComparison.Ordinal)
+        || code is "safeguard.triggered" or "safeguard.simulated" or "safeguard.shutdown-requested" or "safeguard.action-failed";
+
+    internal long LatestSequence
+    {
+        get
+        {
+            using (_journalStateLock.EnterScope())
+            {
+                return _sequence;
+            }
+        }
+    }
+
+    internal ServiceLogEntry[] ReactionsAfter(ref long sequence, DateTimeOffset since, int limit)
+    {
+        using (_journalStateLock.EnterScope())
+        {
+            if (_sequence == sequence)
+            {
+                return [];
+            }
+
+            var entries = new List<ServiceLogEntry>();
+            var first = _entries.Last;
+
+            while (first?.Previous is { } previous && previous.Value.Entry.Sequence > sequence)
+            {
+                first = previous;
+            }
+
+            for (var node = first; node is not null; node = node.Next)
+            {
+                var item = node.Value.Entry;
+                if (item.Sequence > sequence && item.Timestamp > since && IsReaction(item.Code))
+                {
+                    entries.Add(item);
+                }
+
+                sequence = item.Sequence;
+                if (entries.Count == limit)
+                {
+                    return [.. entries];
+                }
+            }
+
+            sequence = _sequence;
+            return [.. entries];
+        }
     }
 
     public ServiceLogPage ReadHistory(long before, int limit)
@@ -89,10 +150,8 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
                 }
                 catch (DirectoryNotFoundException)
                 {
-                    // There is no saved history if the log directory does not exist.
                 }
 
-                // Drop the records already queued at the time of the clear.
                 var pending = input.Reader.Count;
                 while (pending-- > 0 && input.Reader.TryRead(out var record))
                 {
@@ -104,10 +163,12 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
 
                 input.TakeDroppedCount();
                 _entries.Clear();
+
                 _bytes = 0;
                 _needsRewrite = false;
                 _diskUnavailable = false;
                 _nextWrite = default;
+
                 SignalChange();
                 page = Page([]);
             }
@@ -121,12 +182,12 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
         }
     }
 
-    private ServiceLogPage Page(ServiceLogEntry[] entries) =>
-        new(_instanceId, _entries.First?.Value.Entry.Sequence ?? _sequence + 1, _sequence, entries);
+    private ServiceLogPage Page(ServiceLogEntry[] entries) => new(_instanceId, _entries.First?.Value.Entry.Sequence ?? _sequence + 1, _sequence, entries);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+
         try
         {
             while (await timer.WaitForNextTickAsync(stoppingToken))
@@ -155,6 +216,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
             if (new FileInfo(_path).Length > MonitoringOptions.MaxLogStorageMb * 1024L * 1024L)
             {
                 _needsRewrite = true;
+
                 logger.LogWarning("RTX Lens event history exceeded its maximum size and will be replaced");
                 return;
             }
@@ -203,6 +265,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
         var additions = new List<StoredEntry>();
         var windowsEvents = new List<ActivityRecord>();
         var sequence = _sequence;
+
         while (additions.Count < 1024 && input.Reader.TryRead(out var record))
         {
             additions.Add(Serialize(record.Entry with { Sequence = ++sequence }));
@@ -214,6 +277,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
 
         var now = clock.GetUtcNow();
         var dropped = input.TakeDroppedCount();
+
         if (dropped > 0)
         {
             additions.Add(Serialize(new ServiceLogEntry(++sequence, now, ServiceLogLevel.Warning,
@@ -237,6 +301,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
             {
                 _retentionDays = settings.EventLogRetentionDays;
                 _nextExpiry = now.AddMinutes(1);
+
                 var cutoff = now.AddDays(-_retentionDays);
 
                 for (var node = _entries.First; node is not null;)
@@ -253,14 +318,15 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
             }
 
             var capacity = settings.EventLogStorageMb * 1024L * 1024L;
+
             if (current.Revision > 0 && _bytes > capacity)
             {
-                // Compact to 90% so the next small append does not rewrite the retained file again.
                 var target = capacity - (capacity / 10);
                 while (_bytes > target && _entries.First is { } first)
                 {
                     Remove(first);
                 }
+
                 removed = true;
             }
 
@@ -275,7 +341,13 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
             WriteWindowsEvents(eventViewer, windowsEvents);
         }
 
+        if (ReactionPublished is { } signal && additions.Any(item => IsReaction(item.Entry.Code)))
+        {
+            signal();
+        }
+
         _needsRewrite |= removed;
+
         if (!flush && now < _nextWrite)
         {
             _needsRewrite |= additions.Count > 0;
@@ -299,7 +371,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
                 _eventViewerUnavailable = false;
             }
             catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception
-                or UnauthorizedAccessException or System.Security.SecurityException)
+                                              or UnauthorizedAccessException or System.Security.SecurityException)
             {
                 if (!_eventViewerUnavailable)
                 {
@@ -314,6 +386,7 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
     {
         var changed = _changed;
         _changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         changed.TrySetResult();
     }
 
@@ -338,8 +411,10 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
             if (_needsRewrite)
             {
                 var temporary = _path + ".tmp";
+
                 File.WriteAllLines(temporary, _entries.Select(entry => entry.Line), Utf8);
                 File.Move(temporary, _path, overwrite: true);
+
                 _needsRewrite = false;
             }
             else
@@ -353,23 +428,27 @@ internal sealed class ServiceLogJournal(ActivityLoggerProvider input, RuntimeCon
         {
             _needsRewrite = true;
             _nextWrite = now.AddSeconds(30);
+
             ReportDiskError(error);
         }
     }
 
     private void ReportDiskError(Exception error)
     {
-        if (!_diskUnavailable)
+        if (_diskUnavailable)
         {
-            _diskUnavailable = true;
-            logger.LogWarning(error, "Could not access RTX Lens event history on disk. Recent activity is still available in memory");
-            logger.LogActivity(LogLevel.Warning, "logs.storage-unavailable", "Service",
-                "Event history could not be saved. Recent activity is available in memory.");
+            return;
         }
+
+        _diskUnavailable = true;
+
+        logger.LogWarning(error, "Could not access RTX Lens event history on disk. Recent activity is still available in memory");
+
+        logger.LogActivity(LogLevel.Warning, "logs.storage-unavailable", "Service",
+            "Event history could not be saved. Recent activity is available in memory.");
     }
 
-    private static StoredEntry Serialize(ServiceLogEntry entry) =>
-        new(entry, JsonSerializer.Serialize(entry, AppJsonContext.Default.ServiceLogEntry));
+    private static StoredEntry Serialize(ServiceLogEntry entry) => new(entry, JsonSerializer.Serialize(entry, AppJsonContext.Default.ServiceLogEntry));
 
     private sealed record StoredEntry(ServiceLogEntry Entry, string Line)
     {

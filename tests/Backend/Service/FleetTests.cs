@@ -1,4 +1,7 @@
 using System.Net;
+using System.Net.Http.Json;
+using Microsoft.Extensions.Logging;
+using RTXLens.Core.Diagnostics;
 using System.Net.Sockets;
 using RTXLens.Client.Http;
 using RTXLens.Contracts.Configuration;
@@ -31,6 +34,69 @@ internal static class FleetTests
                 [new("id", "wireview-pro2", "wire", "pin", "Pin current", "P1", WarningPhase.Active, "11111111111111111111111111111111", now, new(), 1, now)]),
             AdditionalSensors = [new(new("msi-psu", "psu", SensorComponent.PsuPin, SensorMetric.Current, 1, "2"), SensorUnit.Amperes, 5, now)]
         };
+    }
+
+    public static void BoundsAndClearsFleetArchive()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        TestAssert.Throws<ArgumentException>(() => new FleetManagementOptions { RetentionDays = 0 }.ValidateNetwork());
+        TestAssert.Throws<ArgumentException>(() => new FleetManagementOptions { RetentionDays = 366 }.ValidateNetwork());
+        var file = Path.Combine(Path.GetTempPath(), $"rtxlens-{Guid.NewGuid():N}.sqlite");
+        var link = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var state = new FleetStationState([new("gpu", "one", "Astral", [])], [], 42, true, [], [], null);
+        try
+        {
+            using (var archive = new FleetArchive(file, error => throw error))
+            {
+                archive.SaveState(link, now, state);
+                archive.SaveReading(link, new(now, [new("one", "Astral", 50, 37)]));
+                archive.SaveActivity(new(link, now, "Connected"));
+                archive.SaveActivity(new(link, now.AddDays(-31), "Old"));
+                var active = new FleetIncident(Guid.NewGuid(), "Hot", "GPU", now.AddMinutes(-2), null, "Active");
+                archive.SaveIncident(link, active);
+                archive.SaveIncident(link, active with { EndedAt = now, Status = "Cleared" });
+                for (var i = 0; i < 204; i++)
+                {
+                    archive.SaveIncident(link, active with { Id = Guid.NewGuid(), StartedAt = now.AddSeconds(-i) });
+                }
+            }
+
+            using (var archive = new FleetArchive(file, error => throw error))
+            {
+                archive.Prune(now.AddDays(-30));
+                TestAssert.Equal("Connected", archive.Activity().Single().Description);
+                TestAssert.True(FleetTelemetrySource.SameState(state, archive.State(link)!), "Lost inventory after restart.");
+                TestAssert.Equal(50d, archive.Reading(link)!.Gpus.Single().Watts!.Value);
+                var first = archive.History(link);
+                var second = archive.History(link, first.Next);
+                var third = archive.History(link, second.Next);
+                var items = first.Items.Concat(second.Items).Concat(third.Items).ToArray();
+                TestAssert.Equal(205, items.Select(i => i.Id).Distinct().Count());
+                TestAssert.Equal(1, items.Count(i => i.Status == "Cleared"));
+                TestAssert.True(third.Next is null, "Unexpected extra page.");
+                TestAssert.Equal(100, archive.Recent(link).Length);
+                archive.Forget(link, FleetPermissions.Monitor);
+                TestAssert.Equal(0, archive.History(link).Items.Length);
+                archive.SaveActivity(new(link, now, "Pending"));
+                archive.Clear(now);
+            }
+
+            using (var archive = new FleetArchive(file, error => throw error))
+            {
+                TestAssert.Equal(now, archive.ClearedAt);
+                TestAssert.True(archive.State(link) is null && archive.Reading(link) is null && archive.Activity().Count == 0,
+                    "Clearing must discard queued writes and survive a restart.");
+            }
+        }
+        finally
+        {
+            File.Delete(file);
+        }
     }
 
     public static void ProjectsAuthorizedFleetTelemetry()
@@ -288,6 +354,96 @@ internal static class FleetTests
         return ((IPEndPoint)probe.LocalEndpoint).Port;
     }
 
+    public static async Task ReconcilesFleetStorageAsync()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        await using var main = await MonitoringTestHost.StartWithoutPluginsAsync();
+        await using var remote = await MonitoringTestHost.StartFleetAgentAsync();
+        await remote.StopSnapshotBroadcastAsync();
+        var manager = new MonitoringApiClient(main.Client);
+        var agent = new MonitoringApiClient(remote.Client);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        var token = timeout.Token;
+        var options = new FleetManagementOptions(true, true, Port: FreePort())
+        {
+            AddressMode = ManagerAddressMode.Custom, AdvertisedHost = "127.0.0.1"
+        };
+
+        string Database(MonitoringTestHost host) => Path.Combine(Path.GetDirectoryName(host.ConfigurationPath)!, "fleet.sqlite");
+        TestAssert.False(File.Exists(Database(main)), "Disabled fleet created an archive.");
+        await manager.ConfigureFleetRolesAsync(options, token);
+        await agent.ConfigureFleetRolesAsync(new(true, AgentEnabled: true), token);
+        TestAssert.False(File.Exists(Database(remote)), "Agent-only installation created an archive.");
+        var invitation = await manager.CreateEnrollmentInvitationAsync(token);
+        await agent.RequestFleetEnrollmentAsync(new(null, 0, invitation.Code), token);
+        var link = (await manager.GetFleetStatusAsync(token)).Agents.Single().LinkId;
+        await manager.ApproveWorkstationAsync(link, token);
+        while ((await agent.GetFleetStatusAsync(token)).Manager?.Connection != FleetConnection.Connected)
+        {
+            await Task.Delay(100, token);
+        }
+
+        await agent.SetManagerPermissionsAsync(link, FleetPermissions.Monitor | FleetPermissions.History, token);
+        await manager.ConfigureFleetRolesAsync(new(), token);
+        var now = DateTimeOffset.UtcNow;
+        var frame = Sample(now);
+        var states = Enumerable.Range(0, 125).Select(i => frame.Warnings!.States[0] with
+        {
+            EpisodeId = Guid.NewGuid().ToString("N"), Title = $"Warning {i}"
+        }).ToArray();
+        remote.WarningHistory.Observe(frame with { Warnings = new("test", 2, true, states) }, 7);
+        remote.CreateLogger("Test protection").LogActivity(LogLevel.Warning, "power.reduced", "GPU protection", "Simulated limit");
+        remote.FleetTelemetry.Observe(frame with { ConfigurationRevision = 42 }, limits: [new("card1", 500000, 300000)]);
+
+        await manager.ConfigureFleetRolesAsync(options, token);
+        var history = $"/fleet/workstations/{link}/history";
+        FleetDashboard dashboard;
+        do
+        {
+            await Task.Delay(100, token);
+            dashboard = await manager.GetFleetDashboardAsync(link, token);
+        } while (dashboard.Workstations.Single().History.Length < 100 ||
+                 !dashboard.Activity.Any(item => item.Description.Contains("Simulated limit")));
+
+        TestAssert.True(dashboard.Workstations.Single().State is { ConfigurationRevision: 42, HeldLimits.Length: 1 },
+            "Reconnection lost the protection and configuration snapshot.");
+        var activity = (await main.Client.GetFromJsonAsync<FleetActivityPage>($"/fleet/workstations/{link}/activity", token))!;
+        TestAssert.True(activity.Items.Any(a => a.Description.Contains("Simulated limit")), "Protection event was not archived.");
+        var page = (await main.Client.GetFromJsonAsync<FleetHistoryPage>(history, token))!;
+        TestAssert.Equal(100, page.Items.Length);
+        TestAssert.Equal(25, (await main.Client.GetFromJsonAsync<FleetHistoryPage>($"{history}?before={page.Next}", token))!.Items.Length);
+
+        await Task.Delay(600, token);
+        var db = Database(main);
+        TestAssert.True(File.Exists(db), "Manager storage was not created.");
+        var written = File.GetLastWriteTimeUtc(db);
+        for (var i = 0; i < 7; i++)
+        {
+            remote.FleetTelemetry.Observe(Sample(DateTimeOffset.UtcNow) with { ConfigurationRevision = 42 },
+                limits: [new("card1", 500000, 300000)]);
+            await Task.Delay(1000, token);
+        }
+
+        TestAssert.Equal(written, File.GetLastWriteTimeUtc(db));
+        TestAssert.True((await manager.GetFleetDashboardAsync(link, token)).Workstations.Single().PowerTrend.Length >= 5,
+            "Expected live updates while the database was idle.");
+        await manager.ClearFleetStorageAsync(token);
+        await manager.ConfigureFleetRolesAsync(new(), token);
+        await manager.ConfigureFleetRolesAsync(options, token);
+        while ((await manager.GetFleetDashboardAsync(link, token)).Workstations.Single().State is null)
+        {
+            await Task.Delay(100, token);
+        }
+
+        TestAssert.Equal(0, (await main.Client.GetFromJsonAsync<FleetHistoryPage>(history, token))!.Items.Length);
+        TestAssert.False((await manager.GetFleetDashboardAsync(link, token)).Activity.Any(a => a.Description.Contains("Simulated limit")),
+            "Cleared events reappeared after reconnect.");
+    }
+
     public static async Task EnrollsAndRevokesWorkstationsAsync()
     {
         if (!OperatingSystem.IsWindows())
@@ -324,6 +480,9 @@ internal static class FleetTests
         await RejectAsync(new EnrollmentRequest(null, 0, canceled.Code));
         var invitation = await manager.CreateEnrollmentInvitationAsync(token);
         var code = invitation.Code;
+        enable = enable with { RetentionDays = 14 };
+        await manager.ConfigureFleetRolesAsync(enable, token);
+        TestAssert.Equal(invitation.Expires, (await manager.GetFleetStatusAsync(token)).InvitationExpires);
         foreach (var enabled in new[] { false, true })
         {
             await manager.ConfigureFleetRolesAsync(enable with { AgentEnabled = enabled }, token);
@@ -418,6 +577,9 @@ internal static class FleetTests
             await Task.Delay(100, token);
         }
 
+        await manager.ClearFleetStorageAsync(token);
+        TestAssert.Equal(0, (await manager.GetFleetDashboardAsync(null, token)).Workstations.Single().History.Length);
+        TestAssert.Equal(FleetConnection.Connected, (await manager.GetFleetStatusAsync(token)).Agents.Single().Connection);
         await agent.SetManagerPermissionsAsync(peer.LinkId, FleetPermissions.Notifications, token);
         remote.FleetTelemetry.Observe(Sample(DateTimeOffset.UtcNow));
         FleetWorkstation alerts;

@@ -12,7 +12,36 @@ public sealed record FleetWorkstation(
     DateTimeOffset? LastSeen,
     FleetTelemetry? Telemetry,
     double[] PowerTrend,
-    FleetIncident[] History);
+    FleetIncident[] History)
+{
+    public FleetStationState? State { get; init; }
+    public FleetLastReading? LastReading { get; init; }
+}
+
+public sealed record FleetLastReading(DateTimeOffset ObservedAt, FleetGpu[] Gpus);
+
+public sealed record FleetDevice(string Plugin, string Id, string Name, string[] Connectors);
+
+public sealed record FleetPlugin(string Id, bool Enabled, int PollIntervalMs, int StaleAfterMs);
+
+public sealed record FleetProtection(string Profile, bool Enabled, int? ShutdownSeconds, uint? LimitMilliwatts);
+
+public sealed record FleetStationState(
+    FleetDevice[] Devices,
+    string[] UnavailablePlugins,
+    long ConfigurationRevision,
+    bool NotificationsEnabled,
+    FleetProtection[] Protection,
+    Configuration.HeldGpuLimit[] HeldLimits,
+    DateTimeOffset? ShutdownAt)
+{
+    public FleetPlugin[] Plugins { get; init; } = [];
+    public int? StreamIntervalMs { get; init; }
+}
+
+public sealed record FleetActivityPage(FleetActivity[] Items, long? Next);
+
+public sealed record FleetHistoryPage(FleetIncident[] Items, long? Next);
 
 public sealed record FleetActivity(Guid LinkId, DateTimeOffset Timestamp, string Description);
 

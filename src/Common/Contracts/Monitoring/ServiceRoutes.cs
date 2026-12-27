@@ -4,6 +4,7 @@ public static class ServiceRoutes
 {
     public const string FleetDashboard = "fleet/dashboard";
     public const string FleetStatus = "fleet/status";
+    public const string FleetStorage = "fleet/storage";
     public const string FleetRoles = "fleet/roles";
     public const string EnrollmentInvitation = "fleet/invitation";
     public const string ManagerDiscovery = "fleet/discovery";

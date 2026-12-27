@@ -24,6 +24,15 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token) =>
         WithControlAsync(() => Task.FromResult(Manager.Dashboard(details)), token);
 
+    public Task ClearStorageAsync(CancellationToken token) =>
+        WithControlAsync(() => { Manager.ClearStorage(); return Task.CompletedTask; }, token);
+
+    public Task<FleetActivityPage> GetActivityAsync(Guid linkId, long? before, CancellationToken token) =>
+        WithControlAsync(() => Task.FromResult(Manager.ReadActivity(linkId, before)), token);
+
+    public Task<FleetHistoryPage> GetHistoryAsync(Guid linkId, long? before, CancellationToken token) =>
+        WithControlAsync(() => Task.FromResult(Manager.ReadHistory(linkId, before)), token);
+
     public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
         WithControlAsync(() =>
         {
@@ -107,6 +116,14 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
             return;
         }
 
+        if (!force && _node is not null && _active is { ManagerEnabled: true } active &&
+            (active with { RetentionDays = options.RetentionDays }) == options && DateTimeOffset.UtcNow < _renew)
+        {
+            _node.PruneStorage(options.RetentionDays);
+            _active = options;
+            return;
+        }
+
         if (_node is not null && _active is { Enabled: true, ManagerEnabled: true } current
             && current.AgentEnabled != options.AgentEnabled && (current with { AgentEnabled = options.AgentEnabled }) == options
             && DateTimeOffset.UtcNow < _renew)
@@ -160,6 +177,20 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
                     if (_node is not null)
                     {
                         var remaining = _renew - DateTimeOffset.UtcNow;
+                        if (_active is { ManagerEnabled: true })
+                        {
+                            try
+                            {
+                                _node.PruneStorage();
+                            }
+                            catch (IOException error)
+                            {
+                                logger.LogError(error, "Fleet storage cleanup failed");
+                            }
+
+                            remaining = TimeSpan.FromHours(Math.Min(1, remaining.TotalHours));
+                        }
+
                         wake.CancelAfter(TimeSpan.FromDays(Math.Clamp(remaining.TotalDays, 0, 30)));
                     }
                 }

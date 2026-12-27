@@ -38,10 +38,21 @@ internal sealed partial class FleetView
         Message(peer.Connection == FleetConnection.Pending ? "Awaiting approval" : peer.Connection.ToString(),
             peer.Connection == FleetConnection.Connected ? "success" : "warning", true);
 
+    private static readonly Geometry TrashIcon = Geometry.Parse("M8 3H16V5H21V7H3V5H8Z M5 9H19L18 21H6Z M9 11L9.5 19H11L10.5 11Z M13.5 11L13 19H14.5L15 11Z");
+
+    private static Button TrashButton(string label, Func<Task> click)
+    {
+        var icon = new PathIcon { Data = TrashIcon, Width = 16, Height = 16 };
+        var button = IconButton(label, icon, click);
+
+        button.Classes.Add("error-action");
+        return button;
+    }
+
     private static Button RemoveButton(string label, Func<Task> click)
     {
-        var button = ActionButton(label, "cancel-action", click);
-        button.Classes.Add("error-action");
+        var button = ActionButton(label, click);
+        button[!BorderBrushProperty] = new DynamicResourceExtension("ErrorBrush");
 
         return button;
     }
@@ -101,8 +112,6 @@ internal sealed partial class FleetView
         {
             var pending = peer.Connection == FleetConnection.Pending;
             var expanded = _inspected == peer.LinkId;
-            var key = pending ? "Decline" : "Unpair";
-            var remove = RemoveButton(key, () => RemovePeerAsync(peer, key));
             var name = Actions(Computer(true, 80), Stack(Title(peer.Name), Caption(peer.Host)));
             var info = Stack(Badge(peer));
 
@@ -124,7 +133,7 @@ internal sealed partial class FleetView
 
             if (pending)
             {
-                actions.Children.Add(remove);
+                actions.Children.Add(RemoveButton("Decline", () => RemovePeerAsync(peer, "Decline")));
                 if (peer.ComparisonCode is { } code)
                 {
                     contents.Children.Add(CompareCode(peer, code, true));
@@ -143,10 +152,12 @@ internal sealed partial class FleetView
                     Render(_status!);
                 }));
 
+                actions.Children.Add(TrashButton($"Unpair {peer.Name}", () => RemovePeerAsync(peer, "Unpair")));
+
                 if (expanded)
                 {
                     contents.Children.Add(Actions(Title($"{peer.Name} permissions", size: 14),
-                        Caption("Read-only · Edit on the agent PC"), remove));
+                        Caption("Read-only · Edit on the agent PC")));
 
                     contents.Children.Add(PermissionChecklist(peer.Permissions));
                 }
@@ -189,8 +200,11 @@ internal sealed partial class FleetView
 
     private async Task RemovePeerAsync(FleetPeer peer, string action)
     {
-        if (TopLevel.GetTopLevel(this) is Window window && await ConfirmAsync(window, $"{action} workstation",
-            $"Remove {peer.Name} from this manager? Rejoining requires a new pairing.", action))
+        var message = peer.Connection == FleetConnection.Pending
+            ? $"Decline the pairing request from {peer.Name} ({peer.Host})?"
+            : $"Unpair {peer.Name} ({peer.Host})? This removes its saved Fleet data from this manager. To reconnect, pair the PC again.";
+
+        if (TopLevel.GetTopLevel(this) is Window window && await ConfirmAsync(window, $"{action} workstation", message, action))
         {
             await RunAsync(_workstationAlert, async api =>
             {

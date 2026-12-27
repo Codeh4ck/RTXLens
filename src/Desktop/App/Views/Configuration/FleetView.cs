@@ -24,6 +24,7 @@ internal sealed partial class FleetView : ProfileRequestView
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly Button _refresh;
     private readonly SectionPanel _network;
+    private readonly SectionPanel _storage;
     private readonly SectionPanel _top;
     private readonly SectionPanel _join;
     private readonly StackPanel _connections = new() { Spacing = 12 };
@@ -40,6 +41,15 @@ internal sealed partial class FleetView : ProfileRequestView
         _refresh = ActionButton("Refresh", "refresh", () => RunAsync(RefreshAsync));
         _saveNetwork = CommitButton("Save settings", SaveNetworkAsync);
         _network = NetworkSettings();
+        _saveRetention = CommitButton("Save retention", SaveRetentionAsync);
+
+        _clearStorage = TrashButton("Clear storage", () =>
+        {
+            ReviewClear(true);
+            return Task.CompletedTask;
+        });
+
+        _storage = StorageSettings();
 
         _code.TextChanged += (_, _) => PreviewInvitation();
 
@@ -167,6 +177,10 @@ internal sealed partial class FleetView : ProfileRequestView
         var status = await api.GetFleetStatusAsync(Shell.StopToken);
 
         LoadNetwork(status.Options, status.Name);
+
+        _retention.Value = status.Options.RetentionDays;
+
+        ReviewClear(false);
         Render(status);
         Report(null);
     }
@@ -255,6 +269,12 @@ internal sealed partial class FleetView : ProfileRequestView
     {
         var previous = _status;
         _status = status;
+
+        if (previous?.Options.RetentionDays != status.Options.RetentionDays)
+        {
+            _retention.Value = status.Options.RetentionDays;
+            RefreshRetention();
+        }
 
         if (status.InvitationExpires != _invitation?.Expires)
         {
@@ -367,6 +387,15 @@ internal sealed partial class FleetView : ProfileRequestView
         if (manager || !active)
         {
             _content.Children.Add(_network);
+        }
+
+        if (manager)
+        {
+            _content.Children.Add(_storage);
+        }
+        else
+        {
+            ReviewClear(false);
         }
 
         NetworkChanged();

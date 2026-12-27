@@ -16,6 +16,7 @@ public sealed record ServiceConfiguration
 
 public sealed record FleetManagementOptions(bool Enabled = false, bool ManagerEnabled = false, bool AgentEnabled = false, bool DiscoveryEnabled = false, int Port = 59277)
 {
+    public int RetentionDays { get; init; } = 30;
     public ManagerAddressMode AddressMode { get; init; }
     public string? AdvertisedHost { get; init; }
     public int? ExternalPort { get; init; }
@@ -25,6 +26,11 @@ public sealed record FleetManagementOptions(bool Enabled = false, bool ManagerEn
 
     public void ValidateNetwork()
     {
+        if (RetentionDays is < 1 or > 365)
+        {
+            throw new ArgumentException("Choose a fleet retention period from 1 to 365 days.");
+        }
+
         if (Port is < 1 or > 65535 || ExternalPort is < 1 or > 65535 || !Enum.IsDefined(AddressMode))
         {
             throw new ArgumentException("Choose a connection mode and TCP ports between 1 and 65535.");

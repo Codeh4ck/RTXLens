@@ -26,10 +26,12 @@ if (args.Contains("--verify-msi-curve-hardware"))
 }
 
 using var profileServices = TestHardwareCatalog.Services;
+runner.Run(FleetTests.BoundsAndClearsFleetArchive);
 runner.Run(FleetTests.ProjectsAuthorizedFleetTelemetry);
 await runner.RunAsync(WarningPowerTests.ChangesOnlyReviewedGpuAsync);
 await runner.RunAsync(FleetTests.EnforcesAgentActionsAsync);
 await runner.RunAsync(FleetTests.PairsOverLanAndByAddressAsync);
+await runner.RunAsync(FleetTests.ReconcilesFleetStorageAsync);
 await runner.RunAsync(FleetTests.EnrollsAndRevokesWorkstationsAsync);
 await runner.RunAsync(FleetTests.ManagesWorkstationsWhileEnrolledAsync);
 if (args is ["--verify-fleet"])

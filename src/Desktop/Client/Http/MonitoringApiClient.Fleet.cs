@@ -24,6 +24,8 @@ public sealed partial class MonitoringApiClient
     public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
         GetAsync(ServiceRoutes.FleetStatus, ClientJsonContext.Default.FleetStatus, token);
 
+    public Task ClearFleetStorageAsync(CancellationToken token) => DeleteAsync(ServiceRoutes.FleetStorage, token);
+
     public async Task ConfigureFleetRolesAsync(FleetManagementOptions options, CancellationToken token)
     {
         using var response = await http.PutAsJsonAsync(ServiceRoutes.FleetRoles, options, ClientJsonContext.Default.FleetManagementOptions, token);

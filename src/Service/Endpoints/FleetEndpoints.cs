@@ -13,6 +13,17 @@ internal static class FleetEndpoints
             async (Guid linkId, WorkstationCommand command, FleetService service, CancellationToken token) =>
                 Results.Json(await service.SendWorkstationCommandAsync(linkId, command, token), AppJsonContext.Default.WorkstationResult));
 
+        desktop.MapDelete("/" + ServiceRoutes.FleetStorage,
+            (FleetService service, CancellationToken token) => service.ClearStorageAsync(token));
+
+        desktop.MapGet("/" + ServiceRoutes.FleetWorkstations + "/{linkId:guid}/activity",
+            async (Guid linkId, long? before, FleetService service, CancellationToken token) =>
+                Results.Json(await service.GetActivityAsync(linkId, before, token), AppJsonContext.Default.FleetActivityPage));
+
+        desktop.MapGet("/" + ServiceRoutes.FleetWorkstations + "/{linkId:guid}/history",
+            async (Guid linkId, long? before, FleetService service, CancellationToken token) =>
+                Results.Json(await service.GetHistoryAsync(linkId, before, token), AppJsonContext.Default.FleetHistoryPage));
+
         desktop.MapGet("/" + ServiceRoutes.FleetDashboard,
             async (Guid? details, FleetService service, CancellationToken token) =>
                 Results.Json(await service.GetFleetDashboardAsync(details, token), AppJsonContext.Default.FleetDashboard));

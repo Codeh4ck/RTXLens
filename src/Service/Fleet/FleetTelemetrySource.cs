@@ -1,30 +1,51 @@
+using RTXLens.Contracts.Configuration;
 using RTXLens.Contracts.Discovery;
 using RTXLens.Contracts.Enums;
 using RTXLens.Contracts.Fleet;
 using RTXLens.Contracts.Sensors;
 using RTXLens.Contracts.Warnings;
+using RTXLens.Core.Configuration;
 using RTXLens.Core.Utilities;
+using RTXLens.Service.Diagnostics;
 using RTXLens.Service.Mobile;
 using RTXLens.Service.Services;
 
 namespace RTXLens.Service.Fleet;
 
-internal sealed class FleetTelemetrySource(ILogger<FleetTelemetrySource> logger, IWarningHardware hardware, TimeProvider clock, MobileHistoryEndpoints? history = null)
+internal sealed class FleetTelemetrySource(
+    ILogger<FleetTelemetrySource> logger,
+    IWarningHardware hardware,
+    TimeProvider clock,
+    MobileHistoryEndpoints? history = null,
+    ServiceLogJournal? journal = null,
+    IRuntimeConfiguration? configuration = null)
 {
     private readonly AsyncSignal _warningChanged = new();
+    private readonly HashSet<(string Plugin, string Device)> _reporting = [];
+    private readonly HashSet<(string Plugin, string Device)> _previous = [];
 
     private volatile SensorSnapshot? _latest;
+    private volatile DeviceWarningProfile[] _profiles = [];
+    private volatile HeldGpuLimit[] _limits = [];
+    private long _shutdownTicks;
     private DateTimeOffset _nextDiscovery;
 
-    public void Observe(SensorSnapshot snapshot)
+    public void Observe(SensorSnapshot snapshot, DeviceWarningProfile[]? profiles = null, HeldGpuLimit[]? limits = null,
+        DateTimeOffset? shutdownAt = null)
     {
         var previous = _latest?.Warnings;
+
+        _profiles = profiles ?? [];
+        _limits = limits ?? [];
+
+        Interlocked.Exchange(ref _shutdownTicks, shutdownAt?.UtcTicks ?? 0);
+
         _latest = snapshot;
 
-        if (snapshot.Warnings is { } current && (previous?.Sequence != current.Sequence
-                                                 || previous.States.Length != current.States.Length
-                                                 || !previous.States.Select(w => (w.EpisodeId, w.Phase))
-                                                     .SequenceEqual(current.States.Select(w => (w.EpisodeId, w.Phase)))))
+        if (snapshot.Warnings is { } current
+            && (previous?.Sequence != current.Sequence
+                || previous.States.Length != current.States.Length
+                || !previous.States.Select(w => (w.EpisodeId, w.Phase)).SequenceEqual(current.States.Select(w => (w.EpisodeId, w.Phase)))))
         {
             _warningChanged.Set();
         }
@@ -32,16 +53,182 @@ internal sealed class FleetTelemetrySource(ILogger<FleetTelemetrySource> logger,
 
     public Task WaitForUpdateAsync(CancellationToken token) => _warningChanged.WaitAsync(1000, token);
 
-    public FleetIncident[] ReadHistory() => history is null
-        ? []
-        :
-        [
-            .. history.Summaries()
-                .Where(item => item.Kind == "warning")
-                .OrderByDescending(item => item.StartedAt)
-                .Take(100)
-                .Select(item => new FleetIncident(item.Id, item.Title, item.Source, item.StartedAt, item.EndedAt, item.Status))
-        ];
+    public ReportSession OpenReports(FleetPermissions permissions)
+    {
+        if (permissions.HasFlag(FleetPermissions.Monitor))
+        {
+            _nextDiscovery = default;
+        }
+
+        return new ReportSession(this, history, journal, permissions);
+    }
+
+    private readonly record struct StationInputs(HardwareInventory? Inventory, DeviceWarningProfile[] Profiles,
+        HeldGpuLimit[] Limits, long ShutdownTicks, long Revision, bool Notifications, ServiceConfiguration? Settings);
+
+    private StationInputs Inputs()
+    {
+        var snapshot = _latest;
+        return new(hardware.Latest?.Inventory, _profiles, _limits, Interlocked.Read(ref _shutdownTicks),
+            snapshot?.ConfigurationRevision ?? 0, snapshot?.Warnings?.NotificationsEnabled == true, configuration?.Current.Configuration);
+    }
+
+    private static FleetStationState Station(StationInputs inputs)
+    {
+        var inventory = inputs.Inventory;
+
+        return new FleetStationState(
+            [.. (inventory?.Devices ?? []).Select(d => new FleetDevice(d.PluginId, d.HardwareId ?? d.DeviceId, d.Name, d.Connectors))],
+            inventory?.UnavailablePlugins ?? [], inputs.Revision, inputs.Notifications,
+            [.. inputs.Profiles.Select(p => new FleetProtection(p.Id, p.Enabled, p.ShutdownAfterSeconds, p.PowerReduction?.TargetMilliwatts))],
+            inputs.Limits, inputs.ShutdownTicks == 0 ? null : new DateTimeOffset(inputs.ShutdownTicks, TimeSpan.Zero))
+        {
+            StreamIntervalMs = inputs.Settings?.Monitoring.StreamIntervalMs,
+            Plugins = inputs.Settings is { } settings
+                ? [.. settings.Plugins.Select(p => new FleetPlugin(p.Key, p.Value.Enabled, p.Value.PollIntervalMs, p.Value.StaleAfterMs))]
+                : []
+        };
+    }
+
+    internal sealed class ReportSession : IDisposable
+    {
+        private readonly FleetTelemetrySource _source;
+        private readonly MobileHistoryEndpoints? _history;
+        private readonly ServiceLogJournal? _journal;
+        private readonly bool _monitor;
+        private long _sequence;
+        private long _changes = -1;
+        private (DateTimeOffset Time, Guid Id) _cursor;
+        private StationInputs? _inputs;
+        private FleetStationState? _station;
+        private DateTimeOffset _pulse;
+        public bool More { get; private set; }
+
+        public ReportSession(FleetTelemetrySource source, MobileHistoryEndpoints? history, ServiceLogJournal? journal, FleetPermissions permissions)
+        {
+            _source = source;
+            _monitor = permissions.HasFlag(FleetPermissions.Monitor);
+            _history = permissions.HasFlag(FleetPermissions.History) ? history : null;
+
+            _journal = _monitor ? journal : null;
+
+            if (_journal is not null)
+            {
+                _journal.ReactionPublished += source._warningChanged.Set;
+                if (!permissions.HasFlag(FleetPermissions.History))
+                {
+                    _sequence = _journal.LatestSequence;
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_journal is not null)
+            {
+                _journal.ReactionPublished -= _source._warningChanged.Set;
+            }
+        }
+
+        public FleetSessionMessage Next(FleetSessionMessage message, FleetSessionMessage reply, WorkstationResult? result, CancellationToken token)
+        {
+            More = false;
+
+            var now = DateTimeOffset.UtcNow;
+            var pulse = now >= _pulse;
+
+            if (pulse)
+            {
+                _pulse = now.AddSeconds(5);
+            }
+
+            var reactions = _journal?.ReactionsAfter(ref _sequence, reply.ReactionsSince, 24) ?? [];
+            More = reactions.Length == 24;
+
+            var sample = _source.Read(message.Permissions, reply.IncludeDetails, token);
+            FleetStationState? station = null;
+
+            if (_monitor)
+            {
+                var inputs = _source.Inputs();
+
+                if (inputs != _inputs)
+                {
+                    _inputs = inputs;
+                    var current = Station(inputs);
+
+                    if (_station is null || !SameState(_station, current))
+                    {
+                        station = _station = current;
+                    }
+                }
+            }
+
+            token.ThrowIfCancellationRequested();
+
+            return message with
+            {
+                Kind = SessionMessageKind.Heartbeat,
+                Pulse = pulse,
+                Telemetry = sample,
+                Station = station,
+                Reactions = reactions.Length == 0 ? null : [.. reactions.Select(r => new FleetReaction(r.Timestamp, $"{r.Code} · {r.Message}"))],
+                History = ReadPage(reply.HistorySince),
+                Challenge = Guid.NewGuid(),
+                Result = result
+            };
+        }
+
+        private FleetIncident[]? ReadPage(DateTimeOffset since)
+        {
+            if (_history is null || _history.WarningChanges == _changes)
+            {
+                return null;
+            }
+
+            var changes = _history.WarningChanges;
+
+            var page = _history.WarningSummaries()
+                .Where(i => (i.EndedAt ?? i.StartedAt) >= since && (i.EndedAt ?? i.StartedAt, i.Id).CompareTo(_cursor) > 0)
+                .OrderBy(i => i.EndedAt ?? i.StartedAt).ThenBy(i => i.Id)
+                .Take(32)
+                .Select(i => new FleetIncident(i.Id, i.Title, i.Source, i.StartedAt, i.EndedAt, i.Status))
+                .ToArray();
+
+            if (page.Length < 32)
+            {
+                _changes = changes;
+            }
+            else
+            {
+                More = true;
+            }
+
+            if (page.Length == 0)
+            {
+                return null;
+            }
+
+            var last = page[^1];
+            _cursor = (last.EndedAt ?? last.StartedAt, last.Id);
+
+            return page;
+        }
+    }
+
+    internal static bool SameState(FleetStationState a, FleetStationState b) =>
+        a.StreamIntervalMs == b.StreamIntervalMs
+        && a.Plugins.SequenceEqual(b.Plugins)
+        && a.ConfigurationRevision == b.ConfigurationRevision
+        && a.NotificationsEnabled == b.NotificationsEnabled
+        && a.ShutdownAt == b.ShutdownAt
+        && a.HeldLimits.SequenceEqual(b.HeldLimits)
+        && a.Protection.SequenceEqual(b.Protection)
+        && a.UnavailablePlugins.SequenceEqual(b.UnavailablePlugins)
+        && a.Devices.Length == b.Devices.Length
+        && a.Devices.Zip(b.Devices).All(pair =>
+            pair.First.Plugin == pair.Second.Plugin && pair.First.Id == pair.Second.Id && pair.First.Name == pair.Second.Name &&
+            pair.First.Connectors.SequenceEqual(pair.Second.Connectors));
 
     public FleetTelemetry? Read(FleetPermissions permissions, bool details, CancellationToken token)
     {
@@ -51,9 +238,10 @@ internal sealed class FleetTelemetrySource(ILogger<FleetTelemetrySource> logger,
             return null;
         }
 
-        if (permissions.HasFlag(FleetPermissions.Monitor) && now >= _nextDiscovery)
+        if (permissions.HasFlag(FleetPermissions.Monitor) && InventoryChanged(_latest, now))
         {
             _nextDiscovery = now.AddMinutes(1);
+
             try
             {
                 hardware.Read(token);
@@ -65,6 +253,30 @@ internal sealed class FleetTelemetrySource(ILogger<FleetTelemetrySource> logger,
         }
 
         return Project(_latest, hardware.Latest, permissions, details, clock.GetUtcNow());
+    }
+
+    private bool InventoryChanged(SensorSnapshot snapshot, DateTimeOffset now)
+    {
+        _reporting.Clear();
+
+        foreach (var reading in snapshot.AllSensors())
+        {
+            var id = reading.Identity;
+            if (id.IsGpuStatus() || id.Component is SensorComponent.GpuPin or SensorComponent.PsuPin)
+            {
+                _reporting.Add((id.PluginId, id.DeviceId));
+            }
+        }
+
+        if (now < _nextDiscovery && _reporting.SetEquals(_previous))
+        {
+            return false;
+        }
+
+        _previous.Clear();
+        _previous.UnionWith(_reporting);
+
+        return true;
     }
 
     internal static FleetTelemetry? Project(SensorSnapshot snapshot, AssociationOverview? overview, FleetPermissions permissions, bool details, DateTimeOffset now)
@@ -139,8 +351,10 @@ internal sealed class FleetTelemetrySource(ILogger<FleetTelemetrySource> logger,
         {
             var ordered = group.OrderByDescending(r => r.Identity.PluginId == "generic-nvidia").ToArray();
 
-            var name = Gpu(group.Key) is { } device && overview is not null ? overview.GpuName(device)
+            var name = Gpu(group.Key) is { } device && overview is not null
+                ? overview.GpuName(device)
                 : Device("asus-astral", group.Key)?.Name ?? group.Key;
+
             return new(Id(group.Key), name, Value(SensorComponent.GpuBoard, SensorMetric.Power),
                 Value(SensorComponent.GpuCore, SensorMetric.Temperature),
                 details ? Value(SensorComponent.GpuCore, SensorMetric.Utilization) : null,

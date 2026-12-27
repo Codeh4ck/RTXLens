@@ -89,6 +89,8 @@ internal sealed partial class FleetNode
                 WorkstationCommand? command = null;
 
                 var details = false;
+                DateTimeOffset historySince = default, reactionsSince = default;
+
                 using (_fleetStateLock.EnterScope())
                 {
                     outcome = Authorize(message, pin, address.ToString(), client);
@@ -101,11 +103,22 @@ internal sealed partial class FleetNode
                             command = ExchangeCommand(message);
                         }
 
-                        details = _reports[link].DetailsUntil > DateTimeOffset.UtcNow;
+                        var report = _reports[link];
+                        var cutoff = Cutoff;
+
+                        historySince = report.LastIncident > cutoff ? report.LastIncident : cutoff;
+                        reactionsSince = report.LastReaction > cutoff ? report.LastReaction : cutoff;
+                        details = report.DetailsUntil > DateTimeOffset.UtcNow;
                     }
                 }
 
-                await stream.SendAsync(new FleetSessionMessage(outcome, _id, _name, message.LinkId) { IncludeDetails = details, Command = command, Challenge = message.Challenge }, timeout.Token);
+                await stream.SendAsync(new FleetSessionMessage(outcome, _id, _name, message.LinkId)
+                {
+                    IncludeDetails = details, Command = command, Challenge = message.Challenge,
+                    HistorySince = historySince, ReactionsSince = reactionsSince
+
+                }, timeout.Token);
+
                 if (outcome != SessionMessageKind.Connected)
                 {
                     return;
@@ -131,6 +144,8 @@ internal sealed partial class FleetNode
                     {
                         _lastSeen[link] = _reports[link].ReceivedAt;
                     }
+
+                    SaveCheckpoint(link, _reports[link], DateTimeOffset.UtcNow);
 
                     _reports[link].Latest = null;
                     _reports[link].Trend.Clear();

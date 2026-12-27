@@ -66,6 +66,8 @@ internal sealed class SnapshotBroadcastService(
 
                 safeguard.Observe(snapshot);
 
+                DeviceWarningProfile[] fleetProfiles = [];
+
                 warningProfiles.Evaluate(snapshot, activeProfiles =>
                 {
                     var evaluated = _profileWarnings.Evaluate(snapshot, current.Configuration, activeProfiles, profiles.Automatic,
@@ -78,6 +80,8 @@ internal sealed class SnapshotBroadcastService(
 
                     snapshot = evaluated.Snapshot with { Warnings = warnings };
 
+                    fleetProfiles = activeProfiles;
+
                     shutdown.Evaluate(evaluated.Shutdowns);
                     power?.Observe(activeProfiles, observations, warnings, snapshot);
                 });
@@ -89,7 +93,7 @@ internal sealed class SnapshotBroadcastService(
 
                 if (current.Configuration.FleetManagement is { Enabled: true, AgentEnabled: true })
                 {
-                    fleet?.Observe(snapshot);
+                    fleet?.Observe(snapshot, fleetProfiles, power?.Held, shutdown.ShutdownAt);
                 }
 
                 if (publishedWarnings != _warnings.Revision && snapshot.Warnings is { } feed)

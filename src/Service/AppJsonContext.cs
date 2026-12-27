@@ -16,6 +16,8 @@ namespace RTXLens.Service;
 [JsonSerializable(typeof(Contracts.Fleet.WorkstationCommand))]
 [JsonSerializable(typeof(Contracts.Fleet.WorkstationResult))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetDashboard))]
+[JsonSerializable(typeof(Contracts.Fleet.FleetHistoryPage))]
+[JsonSerializable(typeof(Contracts.Fleet.FleetActivityPage))]
 [JsonSerializable(typeof(Contracts.Fleet.FleetStatus))]
 [JsonSerializable(typeof(Fleet.FleetState))]
 [JsonSerializable(typeof(Fleet.FleetSessionMessage))]

@@ -14,6 +14,12 @@ internal sealed partial class FleetNode
         public DateTimeOffset ReceivedAt { get; set; }
         public DateTimeOffset DetailsUntil { get; set; }
         public FleetTelemetry? Latest { get; set; }
+        public FleetStationState? State { get; set; }
+        public FleetLastReading? LastReading { get; set; }
+        public DateTimeOffset LastPulse { get; set; }
+        public DateTimeOffset LastReaction { get; set; }
+        public DateTimeOffset LastIncident { get; set; }
+        public DateTimeOffset LastSaved { get; set; }
         public FleetIncident[] History { get; set; } = [];
         public Queue<double> Trend { get; } = new();
         public DateTimeOffset LastPoint { get; set; }
@@ -21,7 +27,16 @@ internal sealed partial class FleetNode
 
     private void RecordActivity(Guid link, string description)
     {
-        _activity.Insert(0, new(link, DateTimeOffset.UtcNow, description));
+        var item = new FleetActivity(link, DateTimeOffset.UtcNow, description);
+
+        _archive?.SaveActivity(item);
+        AddActivity(item);
+    }
+
+    private void AddActivity(FleetActivity item)
+    {
+        var index = _activity.FindIndex(other => other.Timestamp <= item.Timestamp);
+        _activity.Insert(index < 0 ? _activity.Count : index, item);
 
         if (_activity.Count > 200)
         {
@@ -32,9 +47,30 @@ internal sealed partial class FleetNode
     private void BeginMonitoring(FleetPeer peer, FleetPermissions permissions)
     {
         var report = new WorkstationReport();
-        if (permissions.HasFlag(FleetPermissions.History) && _reports.TryGetValue(peer.LinkId, out var previous))
+        if (peer.Permissions != permissions)
         {
-            report.History = previous.History;
+            Archive.Forget(peer.LinkId, permissions);
+            if (!permissions.HasFlag(FleetPermissions.Monitor))
+            {
+                _activity.Clear();
+                _activity.AddRange(Archive.Activity().Where(item => _reports.ContainsKey(item.LinkId)));
+            }
+        }
+
+        if (_reports.TryGetValue(peer.LinkId, out var previous))
+        {
+            if (permissions.HasFlag(FleetPermissions.History))
+            {
+                report.History = previous.History;
+                report.LastIncident = previous.LastIncident;
+            }
+
+            if (permissions.HasFlag(FleetPermissions.Monitor))
+            {
+                report.State = previous.State;
+                report.LastReading = previous.LastReading;
+                report.LastReaction = previous.LastReaction;
+            }
         }
 
         _reports[peer.LinkId] = report;
@@ -70,9 +106,24 @@ internal sealed partial class FleetNode
             }
         }
 
-        if (message.History is { } page)
+        AcceptChanges(peer, report, message, now);
+        if (message.Pulse)
         {
-            report.History = page;
+            report.LastPulse = now;
+        }
+
+        if (report.LastPulse != default && now - report.LastPulse >= FleetProtocol.Timeout)
+        {
+            throw new InvalidDataException("Fleet heartbeat expired.");
+        }
+
+        if (monitor && sample is { Gpus.Length: > 0 })
+        {
+            report.LastReading = new FleetLastReading(now, sample.Gpus);
+            if (report.LastSaved == default || now - report.LastSaved >= FleetArchive.CheckpointInterval)
+            {
+                SaveCheckpoint(peer.LinkId, report, now);
+            }
         }
 
         report.ReceivedAt = now;
@@ -125,7 +176,11 @@ internal sealed partial class FleetNode
 
                 rows.Add(new(peer.LinkId, peer.MachineId, peer.Name, peer.Host, peer.Connection,
                     peer.Permissions, peer.LastSeen, sample, sample is null || report is null ? [] : [.. report.Trend],
-                    peer.Permissions.HasFlag(FleetPermissions.History) ? report?.History ?? [] : []));
+                    peer.Permissions.HasFlag(FleetPermissions.History) ? report?.History ?? [] : [])
+                {
+                    State = report?.State,
+                    LastReading = !connected ? report?.LastReading : null
+                });
             }
 
             return new(_name, [.. rows], [.. _activity]);

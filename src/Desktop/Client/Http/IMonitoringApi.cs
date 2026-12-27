@@ -16,6 +16,7 @@ public interface IMonitoringApi
     Uri Address { get; }
 
     Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) => throw new NotSupportedException();
+    Task ClearFleetStorageAsync(CancellationToken token) => throw new NotSupportedException();
     Task ConfigureFleetRolesAsync(FleetManagementOptions options, CancellationToken token) => throw new NotSupportedException();
     Task<EnrollmentInvitation> CreateEnrollmentInvitationAsync(CancellationToken token) => throw new NotSupportedException();
     Task CancelEnrollmentInvitationAsync(CancellationToken token) => throw new NotSupportedException();

@@ -25,6 +25,8 @@ internal enum SessionMessageKind
     Reveal
 }
 
+internal sealed record FleetReaction(DateTimeOffset Timestamp, string Description);
+
 internal sealed record FleetSessionMessage(SessionMessageKind Kind, Guid MachineId, string Name, Guid LinkId, FleetPermissions Permissions = FleetPermissions.None, string? Secret = null)
 {
     public Guid PairingWindow { get; init; }
@@ -34,6 +36,11 @@ internal sealed record FleetSessionMessage(SessionMessageKind Kind, Guid Machine
     public bool IncludeDetails { get; init; }
     public FleetTelemetry? Telemetry { get; init; }
     public FleetIncident[]? History { get; init; }
+    public FleetStationState? Station { get; init; }
+    public FleetReaction[]? Reactions { get; init; }
+    public DateTimeOffset HistorySince { get; init; }
+    public DateTimeOffset ReactionsSince { get; init; }
+    public bool Pulse { get; init; }
     public string? Nonce { get; init; }
     public int Minimum { get; init; }
     public int Maximum { get; init; }

@@ -23,6 +23,8 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
     private Dictionary<Guid, StoredIncident>? _records;
     private DateTimeOffset _nextCleanup;
     private DateTimeOffset _nextWrite;
+    private long _changes;
+    public long Changes => Interlocked.Read(ref _changes);
     private int _retention;
     private long _bytes;
 
@@ -74,6 +76,8 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
                         var stored = Save(incident);
 
                         records.Add(id, stored);
+                        Interlocked.Increment(ref _changes);
+
                         _bytes += stored.Size;
                     }
 
@@ -94,6 +98,8 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
 
                     var stored = Save(incident);
                     records[id] = stored;
+
+                    Interlocked.Increment(ref _changes);
 
                     _bytes += stored.Size - previous.Size;
                     _active.Remove(id);
@@ -203,6 +209,8 @@ internal sealed class MobileWarningHistory(string directory, ILogger<MobileWarni
         }
 
         _bytes = bytes;
+        Interlocked.Increment(ref _changes);
+
         return _records = records;
     }
 

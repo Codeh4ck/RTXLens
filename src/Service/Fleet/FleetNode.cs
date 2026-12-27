@@ -46,6 +46,8 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
         if (options is { Enabled: true, ManagerEnabled: true })
         {
+            InitializeArchive(Path.ChangeExtension(path, ".sqlite"));
+
             try
             {
                 _listener = TcpListener.Create(options.Port);
@@ -63,7 +65,6 @@ internal sealed partial class FleetNode : IAsyncDisposable
         _agent = ReconnectAsync(_stop.Token);
     }
 
-    // Only the outbound session depends on the agent role. Keep the listener, invitation and peers intact.
     public void SetAgentEnabled(bool enabled)
     {
         using (_fleetStateLock.EnterScope())
@@ -189,6 +190,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
         _lastSeen.Remove(peer.LinkId);
         _reports.Remove(peer.LinkId);
+        _archive?.Forget(peer.LinkId);
 
         _activity.RemoveAll(item => item.LinkId == peer.LinkId);
 
@@ -270,6 +272,8 @@ internal sealed partial class FleetNode : IAsyncDisposable
             manager = EnrolledManager(linkId);
 
             _identity.Save(State with { Manager = null });
+
+            // ReSharper disable once MethodHasAsyncOverload (we're in a lock)
             _outbound?.Cancel();
         }
 
@@ -328,6 +332,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
         _stop.Dispose();
         _agentWakeSemaphoreSlim.Dispose();
+        _archive?.Dispose();
         _identity.Dispose();
     }
 }
