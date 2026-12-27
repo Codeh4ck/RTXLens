@@ -21,6 +21,9 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     public Task<WorkstationResult> SendWorkstationCommandAsync(Guid linkId, WorkstationCommand command, CancellationToken token) =>
         WithControlAsync(() => Task.FromResult(Manager.SendCommandAsync(linkId, command, token)), token).Unwrap();
 
+    public Task AcknowledgeWarningAsync(Guid linkId, string episode, CancellationToken token) =>
+        WithControlAsync(() => { Manager.Acknowledge(linkId, episode); return Task.CompletedTask; }, token);
+
     public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token, string? gpuId, bool liveOnly) =>
         WithControlAsync(() => Task.FromResult(Manager.Dashboard(details, gpuId, liveOnly)), token);
 
@@ -186,7 +189,7 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
                     if (_node is not null)
                     {
                         var remaining = _renew - DateTimeOffset.UtcNow;
-                        if (_active is { ManagerEnabled: true })
+                        if (_active is { ManagerEnabled: true } or { AgentEnabled: true })
                         {
                             try
                             {

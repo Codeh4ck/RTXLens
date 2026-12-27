@@ -9,6 +9,8 @@ internal sealed partial class FleetNode
     private sealed class Exchange(WorkstationCommand command)
     {
         public WorkstationCommand Command { get; } = command;
+        public FleetActivity? Activity { get; set; }
+        public DateTimeOffset ExpiresAt { get; } = DateTimeOffset.UtcNow + ReportLifetime;
         public long Started { get; } = System.Diagnostics.Stopwatch.GetTimestamp();
         public bool Sent { get; set; }
         public TaskCompletionSource<WorkstationResult> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -20,6 +22,13 @@ internal sealed partial class FleetNode
     public async Task<WorkstationResult> SendCommandAsync(Guid link, WorkstationCommand command, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+
+        var episode = command.WarningEpisodeId;
+        if (episode is not null)
+        {
+            command = command with { WarningEpisodeId = null };
+        }
+
         var exchange = new Exchange(command);
 
         using (_fleetStateLock.EnterScope())
@@ -30,21 +39,44 @@ internal sealed partial class FleetNode
                                              || DateTimeOffset.UtcNow - report.ReceivedAt >= ReportLifetime
                                              || _stop.IsCancellationRequested)
             {
+                _actions.Audit(peer, command, "Rejected · Offline or stale");
                 return new(command.Id, CommandOutcome.Rejected, "Workstation offline or stale. Nothing was sent.");
             }
 
             if (!command.Allowed(peer.Permissions) || _exchanges.ContainsKey(link) || !_actions.Reserve(command.Id, outbound: true))
             {
+                _actions.Audit(peer, command, "Rejected · Permission denied, duplicate request or workstation busy");
                 return new(command.Id, CommandOutcome.Rejected, "Permission denied, duplicate request or workstation busy.");
             }
 
-            _exchanges.Add(link, exchange);
-
             if (command.Action != WorkstationAction.ReadOptions)
             {
-                RecordActivity(link, $"Requested · {WorkstationActions.Describe(command)}", "Command", CommandGpu(command));
+                var warning = episode is null ? null : report.Latest?.Warnings.FirstOrDefault(w => w.EpisodeId == episode);
+                if (warning is not null && !TargetsWarning(command, warning))
+                {
+                    warning = null;
+                }
+
+                var now = DateTimeOffset.UtcNow;
+                var entry = new FleetActivity(link, now, WorkstationActions.Describe(command))
+                {
+                    Category = "Command", GpuId = CommandGpu(command) ?? warning?.GpuId,
+                    Command = new(command.Id, command.Action, now) { WarningEpisodeId = warning?.EpisodeId }
+                };
+
+                if (!Archive.StartCommand(entry))
+                {
+                    _actions.Audit(peer, command, "Rejected · Duplicate request");
+                    return new(command.Id, CommandOutcome.Rejected, "Duplicate request. Nothing was sent.");
+                }
+
+                exchange.Activity = entry;
+
+                AddActivity(entry);
                 _actions.Audit(peer, command, "Requested");
             }
+
+            _exchanges.Add(link, exchange);
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token, _stop.Token);
@@ -63,6 +95,18 @@ internal sealed partial class FleetNode
 
         return await exchange.Completion.Task;
     }
+
+    private static bool TargetsWarning(WorkstationCommand command, FleetWarning warning) => command.Action switch
+    {
+        WorkstationAction.LimitPower or WorkstationAction.RestorePower => warning.GpuId is not null && warning.GpuId == command.Target,
+        WorkstationAction.ClearFaults => warning.Source.PluginId == "wireview-pro2",
+        WorkstationAction.SaveProfile => command.Profile is { } profile
+                                         && profile.PluginId == warning.Source.PluginId
+                                         && (profile.DeviceId is null || profile.DeviceId == warning.Source.DeviceId)
+                                         && (profile.ConnectorId is null || profile.ConnectorId == warning.Source.ConnectorId),
+        WorkstationAction.Shutdown or WorkstationAction.RunSafeguard => true,
+        _ => false
+    };
 
     private WorkstationCommand? ExchangeCommand(FleetSessionMessage heartbeat)
     {
@@ -83,7 +127,7 @@ internal sealed partial class FleetNode
             return null;
         }
 
-        if (heartbeat.Challenge == Guid.Empty || !exchange.Command.Allowed(heartbeat.Permissions)
+        if (heartbeat.Challenge == Guid.Empty || DateTimeOffset.UtcNow >= exchange.ExpiresAt || !exchange.Command.Allowed(heartbeat.Permissions)
                                               || System.Diagnostics.Stopwatch.GetElapsedTime(exchange.Started) >= ReportLifetime)
         {
             EndExchange(heartbeat.LinkId);
@@ -115,9 +159,13 @@ internal sealed partial class FleetNode
             ? new(command.Id, CommandOutcome.Unconfirmed, "No confirmation from the Agent. Check the workstation before retrying.")
             : new(command.Id, CommandOutcome.Rejected, "Connection interrupted. Nothing was sent.");
 
-        if (command.Action != WorkstationAction.ReadOptions)
+        if (exchange.Activity is { } item)
         {
-            RecordActivity(link, $"{WorkstationActions.Describe(command)} · {result.Outcome}", "Command", CommandGpu(command));
+            if (item.Timestamp >= Cutoff)
+            {
+                SaveOutcome(item, result.Outcome, false);
+            }
+
             _actions.Audit(Workstation(link), command, result.Outcome.ToString());
         }
 

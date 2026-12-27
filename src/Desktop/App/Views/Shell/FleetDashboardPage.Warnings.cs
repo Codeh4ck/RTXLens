@@ -21,6 +21,8 @@ internal sealed partial class FleetDashboardPage
 
     private void Warnings(FleetWorkstation[] pcs, StackPanel results)
     {
+        MonitoringNotices(pcs, results);
+
         var count = 0;
         var affected = 0;
 
@@ -44,13 +46,27 @@ internal sealed partial class FleetDashboardPage
 
             var permissions = _permissionsLink == pc.LinkId;
 
+            var controls = Flow();
+            controls.HorizontalAlignment = HorizontalAlignment.Right;
+
+            if (pc.Permissions.HasFlag(FleetPermissions.Notifications))
+            {
+                controls.Children.Add(TestNotification(pc));
+            }
+
+            controls.Children.Add(IconChoice("Permissions", "Protection", permissions, () =>
+            {
+                _permissionsLink = permissions ? null : pc.LinkId;
+                RenderResults();
+            }));
+
+            controls.Children.Add(IconChoice("View PC", "Next", false, () => Inspect(pc.LinkId, null)));
+
             var header = Pair(Flow(Computer("ErrorBrush"),
                     Label(pc.Name, 16), Caption(pc.Host), Message($"{warnings.Length} active", "error", true)),
-                Flow(IconChoice("Permissions", "Protection", permissions, () =>
-                {
-                    _permissionsLink = permissions ? null : pc.LinkId;
-                    RenderResults();
-                }), IconChoice("View PC", "Next", false, () => Inspect(pc.LinkId, null))));
+                controls);
+
+            StackAtNarrowWidth(header, 730, 1);
 
             var heading = Band(header, 7);
             heading.BorderThickness = new Thickness(0);
@@ -166,8 +182,7 @@ internal sealed partial class FleetDashboardPage
 
         var held = gpu?.DeviceId is { } id ? pc.State?.HeldLimits.FirstOrDefault(l => l.GpuId == id) : null;
 
-        var status = pc.State?.ShutdownAt is { } shutdown ? $"Shutdown at {shutdown.LocalDateTime:T}" :
-            held is not null ? $"{held.Applied / 1000m:0.##} W · {(held.Restoring ? "Restoring" : "Limit held")}" :
+        var status = held is not null ? $"{held.Applied / 1000m:0.##} W · {(held.Restoring ? "Restoring" : "Limit held")}" :
             warning.LastNotificationAt is { } at ? $"Last notification · {at.LocalDateTime:t}" : "Active warning";
 
         var tray = new WrapPanel { ItemSpacing = 8, LineSpacing = 6 };
@@ -201,6 +216,19 @@ internal sealed partial class FleetDashboardPage
                     _actions = acting ? null : key;
                     RenderResults();
                 }));
+
+        if (pc.AcknowledgedEpisodes.Contains(warning.EpisodeId))
+        {
+            reactions.Children.Add(IconTitle("Cleared", "Acknowledged", "SuccessBrush", 13));
+        }
+        else
+        {
+            var acknowledge = Choice("Acknowledge", false, () => _ = AcknowledgeAsync(pc, warning));
+            acknowledge.IsEnabled = !_acknowledging.Contains(key);
+
+            ToolTip.SetTip(acknowledge, "Dismiss this episode on the manager. Protection stays active.");
+            reactions.Children.Add(acknowledge);
+        }
 
         var detail = Disclosure(expanded, () =>
         {
@@ -259,13 +287,18 @@ internal sealed partial class FleetDashboardPage
                 {
                     var current = Current(pc.LinkId);
 
-                    if (TopLevel.GetTopLevel(this) is Window owner && Monitoring(current)
-                                                                   && current.Telemetry!.Warnings.Any(w => w.EpisodeId == warning.EpisodeId &&
-                                                                       w.Source == warning.Source &&
-                                                                       w.GpuId == warning.GpuId)
-                                                                   && current.Permissions.HasFlag(WorkstationCommand.Required(action)))
+                    if (TopLevel.GetTopLevel(this) is Window owner
+                        && Monitoring(current)
+                        && current.Telemetry!.Warnings.Any(w => w.EpisodeId == warning.EpisodeId &&
+                                                                w.Source == warning.Source &&
+                                                                w.GpuId == warning.GpuId)
+                        && current.Permissions.HasFlag(WorkstationCommand.Required(action)))
                     {
-                        var dialog = new RemoteActionsWindow(current, warning.GpuId, warning.Source, _send, action);
+                        var dialog = new RemoteActionsWindow(current, warning.GpuId, warning.Source,
+                            (link, command, token) => _send(link, command.Action == action
+                                ? command with { WarningEpisodeId = warning.EpisodeId }
+                                : command, token), action);
+
                         _ = dialog.ShowDialog(owner);
                     }
                 }));

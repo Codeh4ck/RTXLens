@@ -138,7 +138,8 @@ internal sealed partial class ShellWindow
         FleetWarningCount.Text = warnings.Length.ToString();
 
         var alerts = warnings
-            .Where(item => item.Warning.Notify && item.Pc.Permissions.HasFlag(FleetPermissions.Notifications))
+            .Where(item => item.Warning.Notify && !item.Pc.AcknowledgedEpisodes.Contains(item.Warning.EpisodeId)
+                           && item.Pc.Permissions.HasFlag(FleetPermissions.Notifications))
             .OrderByDescending(item => item.Warning.StartedAt)
             .ToArray();
 

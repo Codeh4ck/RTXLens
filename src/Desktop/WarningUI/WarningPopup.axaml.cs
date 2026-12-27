@@ -49,6 +49,12 @@ public sealed partial class WarningPopup : Window
         UpdateCards([PopupWarning.Create(heading, source, detail)]);
     }
 
+    public void ShowTestNotification(string source)
+    {
+        Update("Test notification", "No warning or protection action was triggered.", source);
+        CountLabel.Text = "Test";
+    }
+
     public void UpdateCards(PopupWarning[] cards)
     {
         _states = null;

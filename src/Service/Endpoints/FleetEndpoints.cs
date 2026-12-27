@@ -13,6 +13,10 @@ internal static class FleetEndpoints
             async (Guid linkId, WorkstationCommand command, FleetService service, CancellationToken token) =>
                 Results.Json(await service.SendWorkstationCommandAsync(linkId, command, token), AppJsonContext.Default.WorkstationResult));
 
+        desktop.MapPost("/" + ServiceRoutes.FleetWorkstations + "/{linkId:guid}/acknowledge",
+            (Guid linkId, string episode, FleetService service, CancellationToken token) =>
+                service.AcknowledgeWarningAsync(linkId, episode, token));
+
         desktop.MapPut("/" + ServiceRoutes.FleetGroups,
             async (FleetGroup group, FleetService service, CancellationToken token) =>
                 Results.Json(await service.SaveGroupAsync(group, token), AppJsonContext.Default.FleetGroup));

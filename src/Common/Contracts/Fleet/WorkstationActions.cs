@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using RTXLens.Contracts.Configuration;
 // ReSharper disable TypeWithSuspiciousEqualityIsUsedInRecord.Global
 
@@ -12,11 +13,14 @@ public enum WorkstationAction
     RestorePower,
     ClearFaults,
     RunSafeguard,
-    Shutdown
+    Shutdown,
+    SendTest
 }
 
 public sealed record WorkstationCommand(Guid Id, WorkstationAction Action)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WarningEpisodeId { get; init; }
     public string? Target { get; init; }
     public uint? Milliwatts { get; init; }
     public uint? ExpectedLimit { get; init; }
@@ -30,13 +34,14 @@ public sealed record WorkstationCommand(Guid Id, WorkstationAction Action)
         WorkstationAction.RestorePower => FleetPermissions.RestorePower,
         WorkstationAction.ClearFaults => FleetPermissions.ClearFaults,
         WorkstationAction.RunSafeguard => FleetPermissions.ApprovedActions,
+        WorkstationAction.SendTest => FleetPermissions.Notifications,
         WorkstationAction.Shutdown => FleetPermissions.Shutdown,
         _ => FleetPermissions.None
     };
 
-    public bool Allowed(FleetPermissions permissions) => Id != Guid.Empty &&
-                                                         (Action == WorkstationAction.ReadOptions || Required(Action) is not FleetPermissions.None &&
-                                                             permissions.HasFlag(Required(Action)));
+    public bool Allowed(FleetPermissions permissions) =>
+        Id != Guid.Empty
+        && (Action == WorkstationAction.ReadOptions || (Required(Action) is not FleetPermissions.None && permissions.HasFlag(Required(Action))));
 }
 
 public sealed record RemoteWarningProfile(

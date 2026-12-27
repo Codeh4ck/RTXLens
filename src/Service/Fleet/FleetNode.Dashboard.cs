@@ -11,6 +11,12 @@ internal sealed partial class FleetNode
 
     private sealed class WorkstationReport
     {
+        public FleetActivity? Checking { get; set; }
+        public FleetActivity? Unconfirmed { get; set; }
+        public bool CheckMore { get; set; } = true;
+        public long Cursor { get; set; }
+        public Dictionary<string, bool> Acknowledged { get; } = [];
+        public Dictionary<(string Plugin, string Id), string> Missing { get; set; } = [];
         public DateTimeOffset ReceivedAt { get; set; }
         public DateTimeOffset DetailsUntil { get; set; }
         public string? InspectionGpuId { get; set; }
@@ -68,12 +74,14 @@ internal sealed partial class FleetNode
 
             if (permissions.HasFlag(FleetPermissions.Monitor))
             {
+                report.Missing = previous.Missing;
                 report.State = previous.State;
                 report.LastReading = previous.LastReading;
                 report.LastReaction = previous.LastReaction;
             }
         }
 
+        report.Unconfirmed = Archive.NextUnconfirmed(peer.LinkId, 0, out _);
         _reports[peer.LinkId] = report;
         RecordActivity(peer.LinkId, peer.Permissions == permissions ? "Connected" : "Connected · Permissions changed");
     }
@@ -98,7 +106,7 @@ internal sealed partial class FleetNode
         {
             if (sample is not { Gpus.Length: <= 128, Warnings.Length: <= 256 }
                 || sample.Gpus.Any(g => g is not { Id.Length: > 0, Name.Length: > 0 })
-                || sample.Warnings.Any(w => w is not { Source.PluginId.Length: > 0, Source.DeviceId.Length: > 0, EpisodeId.Length: > 0, Title.Length: > 0 } || (w.Notify && !notifications))
+                || sample.Warnings.Any(w => w is not { Source.PluginId.Length: > 0, Source.DeviceId.Length: > 0, EpisodeId.Length: > 0 and <= 512, Title.Length: > 0 } || w.EpisodeId.Contains('\0') || (w.Notify && !notifications))
                 || sample.Inspection is { } inspection && inspection is not { GpuSensors.Length: <= 128 }
                 || sample.Monitors is { Length: > 256 }
                 || sample.Monitors?.Any(m => m is not { Source.PluginId.Length: > 0, Source.DeviceId.Length: > 0, Name.Length: > 0, Amps.Length: 6, Sensors.Length: <= 128 }) == true
@@ -107,9 +115,29 @@ internal sealed partial class FleetNode
             {
                 throw new InvalidDataException("Invalid fleet telemetry.");
             }
+
+            foreach (var episode in report.Acknowledged.Keys.Where(id => sample.Warnings.All(w => w.EpisodeId != id)).ToArray())
+            {
+                report.Acknowledged.Remove(episode);
+            }
+
+            foreach (var warning in sample.Warnings)
+            {
+                if (!report.Acknowledged.ContainsKey(warning.EpisodeId))
+                {
+                    report.Acknowledged[warning.EpisodeId] = Archive.Acknowledged(peer.LinkId, warning.EpisodeId);
+                }
+            }
         }
 
+        var previousState = report.State;
         AcceptChanges(peer, report, message, now);
+
+        if (monitor)
+        {
+            TrackMissing(report, sample, previousState, message.Station);
+        }
+
         if (message.Pulse)
         {
             report.LastPulse = now;
@@ -153,6 +181,71 @@ internal sealed partial class FleetNode
         }
     }
 
+    private static void TrackMissing(WorkstationReport report, FleetTelemetry? sample, FleetStationState? previous, FleetStationState? station)
+    {
+        if (sample is not null)
+        {
+            foreach (var gpu in report.LastReading?.Gpus ?? [])
+            {
+                if (report.Missing.Count < 640 && sample.Gpus.All(g => g.Id != gpu.Id))
+                {
+                    report.Missing.TryAdd(("gpu", gpu.Id), $"Missing GPU · {gpu.Name} · {gpu.DeviceId ?? gpu.Id}");
+                }
+            }
+
+            foreach (var gpu in sample.Gpus)
+            {
+                report.Missing.Remove(("gpu", gpu.Id));
+            }
+        }
+
+        if (station is null)
+        {
+            return;
+        }
+
+        foreach (var device in previous?.Devices ?? [])
+        {
+            if (device.Plugin is "wireview-pro2" or "msi-psu"
+                && report.Missing.Count < 640
+                && !station.Devices.Any(d => d.Plugin == device.Plugin && d.Id == device.Id))
+            {
+                report.Missing.TryAdd((device.Plugin, device.Id), $"Device lost · {device.Name} · {device.Id}");
+            }
+        }
+
+        foreach (var device in station.Devices)
+        {
+            report.Missing.Remove((device.Plugin, device.Id));
+        }
+    }
+
+    public void Acknowledge(Guid link, string episode)
+    {
+        using (_fleetStateLock.EnterScope())
+        {
+            if (!_sessions.ContainsKey(link) || !_reports.TryGetValue(link, out var report)
+                || DateTimeOffset.UtcNow - report.ReceivedAt >= ReportLifetime
+                || report.Latest?.Warnings.FirstOrDefault(w => w.EpisodeId == episode) is not { } warning)
+            {
+                throw new ArgumentException("This warning is no longer active. Refresh the workstation.");
+            }
+
+            if (!report.Acknowledged.GetValueOrDefault(episode))
+            {
+                var item = new FleetActivity(link, DateTimeOffset.UtcNow, $"Acknowledged · {warning.Title}")
+                {
+                    Category = "Acknowledgment", GpuId = warning.GpuId, AcknowledgedEpisode = episode
+                };
+
+                Archive.Acknowledge(item);
+                report.Acknowledged[episode] = true;
+
+                AddActivity(item);
+            }
+        }
+    }
+
     public FleetDashboard Dashboard(Guid? details, string? gpuId, bool liveOnly)
     {
         using (_fleetStateLock.EnterScope())
@@ -183,6 +276,9 @@ internal sealed partial class FleetNode
                     peer.Permissions, peer.LastSeen, sample, sample is null || report is null ? [] : [.. report.Trend],
                     !liveOnly && peer.Permissions.HasFlag(FleetPermissions.History) ? report?.History ?? [] : [])
                 {
+                    AcknowledgedEpisodes = report is null ? [] : [.. report.Acknowledged.Where(pair => pair.Value).Select(pair => pair.Key)],
+                    MissingDevices = sample is not null && report is not null && peer.Permissions.HasFlag(FleetPermissions.Monitor) ? [.. report.Missing.Values] : [],
+                    UnconfirmedCommand = report?.Unconfirmed,
                     State = report?.State,
                     LastReading = sample is null && peer.Permissions.HasFlag(FleetPermissions.Monitor) ? report?.LastReading : null
                 });

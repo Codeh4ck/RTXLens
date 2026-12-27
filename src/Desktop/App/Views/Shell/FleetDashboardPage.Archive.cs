@@ -11,9 +11,9 @@ namespace RTXLens.App.Views.Shell;
 internal sealed partial class FleetDashboardPage
 {
     private static readonly string[] HistoryTypes = ["All types", "Current", "Voltage", "Temperature", "Other"];
-    private static readonly string[] EventTypes = ["All events", "Connection", "Warning", "Protection", "Command", "Incident"];
+    private static readonly string[] EventTypes = ["All events", "Connection", "Warning", "Protection", "Command", "Incident", "Acknowledgment"];
     private static readonly string[] Statuses = ["All statuses", "Active", "Cleared", "Ended", "Interrupted"];
-    private static readonly string[] ActivityStatuses = [.. Statuses, "Connected", "Offline", "Requested", "Completed", "Rejected", "Unconfirmed"];
+    private static readonly string[] ActivityStatuses = [.. Statuses, "Connected", "Offline", "Requested", "Completed", "Rejected", "Unconfirmed", "Acknowledged"];
     private static readonly string[] Ranges = ["All retained", "Today", "Yesterday", "Last 7 days", "Last 30 days", "Custom dates"];
 
     private string[] StatusOptions => _tab == SectionTab.History ? Statuses : ActivityStatuses;
@@ -25,6 +25,7 @@ internal sealed partial class FleetDashboardPage
     private DateTime _from;
     private DateTime _through;
     private Guid? _incidentId;
+    private Guid? _commandId;
     private FleetArchiveCursor? _anchor;
     private bool _newer;
     private FleetArchivePage? _archivePage;
@@ -35,7 +36,7 @@ internal sealed partial class FleetDashboardPage
         _gpuNumber = _status = _range = 0;
         _through = DateTime.Today;
         _from = _through.AddDays(-6);
-        _incidentId = null;
+        _incidentId = _commandId = null;
         _anchor = null;
         _newer = false;
     }
@@ -43,7 +44,7 @@ internal sealed partial class FleetDashboardPage
     private void ChangeArchiveFilter()
     {
         _expanded = null;
-        _incidentId = null;
+        _incidentId = _commandId = null;
         _anchor = null;
         _newer = false;
 
@@ -188,6 +189,7 @@ internal sealed partial class FleetDashboardPage
             GpuNumber = _gpuNumber == 0 ? null : _gpuNumber,
             Status = _status == 0 ? null : StatusOptions[_status],
             IncidentId = _incidentId,
+            CommandId = _commandId,
             Anchor = _anchor,
             Newer = _newer
         };

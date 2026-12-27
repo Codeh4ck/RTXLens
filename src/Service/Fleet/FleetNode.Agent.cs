@@ -201,8 +201,16 @@ internal sealed partial class FleetNode
                         timeout.CancelAfter(FleetProtocol.Timeout);
 
                         WorkstationResult? resultMessage = null;
+                        CommandOutcome? receipt = null;
 
-                        if (reply.Command is { } command)
+                        if (reply.CheckOutcome is { } check)
+                        {
+                            using (_fleetStateLock.EnterScope())
+                            {
+                                receipt = _receipts.Find(manager.LinkId, check);
+                            }
+                        }
+                        else if (reply.Command is { } command)
                         {
                             if (message.Kind != SessionMessageKind.Heartbeat || reply.Challenge != message.Challenge
                                                                              || System.Diagnostics.Stopwatch.GetElapsedTime(sent) >= ReportLifetime)
@@ -210,17 +218,17 @@ internal sealed partial class FleetNode
                                 throw new InvalidDataException("Stale workstation request.");
                             }
 
-                            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
-                            deadline.CancelAfter(TimeSpan.FromSeconds(5));
-
-                            resultMessage = await _actions.ExecuteAsync(manager, command, deadline.Token);
+                            resultMessage = await ExecuteOnceAsync(manager, command, reply.ExpiresAt, timeout.Token);
                         }
                         else if (message.Kind == SessionMessageKind.Heartbeat && !reports.More)
                         {
                             await _telemetry.WaitForUpdateAsync(timeout.Token);
                         }
 
-                        message = reports.Next(message, reply, resultMessage, timeout.Token);
+                        message = reports.Next(message, reply, resultMessage, timeout.Token) with
+                        {
+                            ReceiptId = reply.CheckOutcome, Receipt = receipt
+                        };
                     }
                 }
                 catch (Exception error) when (ConnectionError(error) || error is UnauthorizedAccessException)

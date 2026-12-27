@@ -64,13 +64,13 @@ internal sealed class FleetTelemetrySource(
     }
 
     private readonly record struct StationInputs(HardwareInventory? Inventory, DeviceWarningProfile[] Profiles,
-        HeldGpuLimit[] Limits, long ShutdownTicks, long Revision, bool Notifications, ServiceConfiguration? Settings);
+        HeldGpuLimit[] Limits, long ShutdownTicks, long Revision, bool? Notifications, ServiceConfiguration? Settings);
 
     private StationInputs Inputs()
     {
         var snapshot = _latest;
         return new(hardware.Latest?.Inventory, _profiles, _limits, Interlocked.Read(ref _shutdownTicks),
-            snapshot?.ConfigurationRevision ?? 0, snapshot?.Warnings?.NotificationsEnabled == true, configuration?.Current.Configuration);
+            snapshot?.ConfigurationRevision ?? 0, snapshot?.Warnings?.NotificationsEnabled, configuration?.Current.Configuration);
     }
 
     private static FleetStationState Station(StationInputs inputs)
@@ -79,10 +79,11 @@ internal sealed class FleetTelemetrySource(
 
         return new FleetStationState(
             [.. (inventory?.Devices ?? []).Select(d => new FleetDevice(d.PluginId, d.HardwareId ?? d.DeviceId, d.Name, d.Connectors))],
-            inventory?.UnavailablePlugins ?? [], inputs.Revision, inputs.Notifications,
+            inventory?.UnavailablePlugins ?? [], inputs.Revision, inputs.Notifications == true,
             [.. inputs.Profiles.Select(p => new FleetProtection(p.Id, p.Enabled, p.ShutdownAfterSeconds, p.PowerReduction?.TargetMilliwatts))],
             inputs.Limits, inputs.ShutdownTicks == 0 ? null : new DateTimeOffset(inputs.ShutdownTicks, TimeSpan.Zero))
         {
+            WarningStateUnavailable = inputs.Notifications is null,
             StreamIntervalMs = inputs.Settings?.Monitoring.StreamIntervalMs,
             Plugins = inputs.Settings is { } settings
                 ? [.. settings.Plugins.Select(p => new FleetPlugin(p.Key, p.Value.Enabled, p.Value.PollIntervalMs, p.Value.StaleAfterMs))]
@@ -265,6 +266,7 @@ internal sealed class FleetTelemetrySource(
         a.StreamIntervalMs == b.StreamIntervalMs
         && a.Plugins.SequenceEqual(b.Plugins)
         && a.ConfigurationRevision == b.ConfigurationRevision
+        && a.WarningStateUnavailable == b.WarningStateUnavailable
         && a.NotificationsEnabled == b.NotificationsEnabled
         && a.ShutdownAt == b.ShutdownAt
         && a.HeldLimits.SequenceEqual(b.HeldLimits)

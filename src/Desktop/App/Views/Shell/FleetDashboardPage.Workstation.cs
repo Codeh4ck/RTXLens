@@ -80,7 +80,7 @@ internal sealed partial class FleetDashboardPage
         {
             "Warning" => "ErrorBrush",
             "Healthy" => "PrimaryBrush",
-            "Stale" => "WarningBrush",
+            "Stale" or "Attention" => "WarningBrush",
             _ => "MutedTextBrush"
         };
 
@@ -91,15 +91,35 @@ internal sealed partial class FleetDashboardPage
             {
                 "Warning" => "error",
                 "Healthy" => "success",
-                "Stale" => "warning",
+                "Stale" or "Attention" => "warning",
                 _ => "info"
             }, true);
 
-        body.Children.Add(Band(Pair(identity, Flow(badge, IconChoice("Permissions", "Protection", _permissions, () =>
+        var controls = Flow(badge);
+        controls.HorizontalAlignment = HorizontalAlignment.Right;
+
+        if (!Inspecting && pc.Permissions.HasFlag(FleetPermissions.Notifications))
+        {
+            controls.Children.Add(TestNotification(pc));
+        }
+
+        controls.Children.Add(IconChoice("Permissions", "Protection", _permissions, () =>
         {
             _permissions = !_permissions;
             Render();
-        }), canAct ? actions : IconTitle("Protection", "Read-only", "MutedTextBrush", 13))), 14));
+        }));
+
+        controls.Children.Add(canAct ? actions : IconTitle("Protection", "Read-only", "MutedTextBrush", 13));
+
+        var headingRow = Pair(identity, controls);
+        StackAtNarrowWidth(headingRow, 750, 1);
+
+        body.Children.Add(Band(headingRow, 14));
+
+        if (!Inspecting)
+        {
+            MonitoringNotices([pc], body);
+        }
 
         if (_permissions)
         {

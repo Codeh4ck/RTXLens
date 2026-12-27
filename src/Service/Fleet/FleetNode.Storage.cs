@@ -32,6 +32,7 @@ internal sealed partial class FleetNode
 
                 var report = new WorkstationReport
                 {
+                    Unconfirmed = _archive.RecoverInterrupted(link),
                     State = _archive.State(link),
                     LastReading = _archive.Reading(link),
                     History = _archive.Recent(link),
@@ -51,6 +52,7 @@ internal sealed partial class FleetNode
         }
         catch
         {
+            _receipts.Dispose();
             _archive?.Dispose();
             _identity.Dispose();
 
@@ -63,7 +65,7 @@ internal sealed partial class FleetNode
         using (_fleetStateLock.EnterScope())
         {
             var now = DateTimeOffset.UtcNow;
-            if (_archive is null || (retentionDays is null && now < _nextPrune))
+            if (retentionDays is null && now < _nextPrune)
             {
                 return;
             }
@@ -71,13 +73,34 @@ internal sealed partial class FleetNode
             _options = _options with { RetentionDays = retentionDays ?? _options.RetentionDays };
 
             var cutoff = Cutoff;
+            _receipts.Prune(cutoff);
+
+            if (_archive is null)
+            {
+                _nextPrune = now.AddHours(1);
+                return;
+            }
 
             _archive.Prune(cutoff);
             _activity.RemoveAll(item => item.Timestamp < cutoff);
 
             foreach (var (link, report) in _reports)
             {
+                if (report.Unconfirmed?.Timestamp < cutoff)
+                {
+                    report.Unconfirmed = null;
+                }
+
+                foreach (var episode in report.Acknowledged.Keys)
+                {
+                    if (report.Acknowledged[episode])
+                    {
+                        report.Acknowledged[episode] = _archive.Acknowledged(link, episode);
+                    }
+                }
+
                 report.History = [.. report.History.Where(i => (i.EndedAt ?? i.StartedAt) >= cutoff)];
+
                 if (_lastSeen.TryGetValue(link, out var seen) && seen < cutoff)
                 {
                     _lastSeen.Remove(link);
@@ -105,12 +128,19 @@ internal sealed partial class FleetNode
             var now = DateTimeOffset.UtcNow;
 
             Archive.Clear(now);
+
+            _receipts.Prune(now);
             _activity.Clear();
             _lastSeen.Clear();
 
             foreach (var (link, report) in _reports)
             {
                 report.History = [];
+                report.Unconfirmed = report.Checking = null;
+                report.Cursor = 0;
+                report.CheckMore = false;
+                report.Acknowledged.Clear();
+                report.Missing.Clear();
                 report.LastIncident = default;
                 report.LastReaction = default;
                 report.LastReading = null;
@@ -217,6 +247,7 @@ internal sealed partial class FleetNode
         {
             if (!peer.Permissions.HasFlag(FleetPermissions.Monitor)
                 || state is not { Plugins.Length: <= 256, Devices.Length: <= 512, UnavailablePlugins.Length: <= 128, Protection.Length: <= 48, HeldLimits.Length: <= 128 }
+                || state.Protection.Any(p => p is not { Profile.Length: > 0 })
                 || state.Devices.Any(d => d is not { Name.Length: > 0, Plugin.Length: > 0, Id.Length: > 0, Connectors.Length: <= 128 }))
             {
                 throw new InvalidDataException("Invalid fleet inventory.");

@@ -33,6 +33,7 @@ public sealed record FleetArchiveQuery(bool Activity, ImmutableArray<Guid> Links
     public string? Category { get; init; }
     public string? Status { get; init; }
     public int? GpuNumber { get; init; }
+    public Guid? CommandId { get; init; }
     public Guid? IncidentId { get; init; }
     public FleetArchiveCursor? Anchor { get; init; }
     public bool Newer { get; init; }
@@ -60,6 +61,9 @@ public sealed record FleetWorkstation(
     double[] PowerTrend,
     FleetIncident[] History)
 {
+    public string[] MissingDevices { get; init; } = [];
+    public string[] AcknowledgedEpisodes { get; init; } = [];
+    public FleetActivity? UnconfirmedCommand { get; init; }
     public FleetStationState? State { get; init; }
     public FleetLastReading? LastReading { get; init; }
 }
@@ -81,6 +85,7 @@ public sealed record FleetStationState(
     Configuration.HeldGpuLimit[] HeldLimits,
     DateTimeOffset? ShutdownAt)
 {
+    public bool WarningStateUnavailable { get; init; }
     public FleetPlugin[] Plugins { get; init; } = [];
     public int? StreamIntervalMs { get; init; }
 }
@@ -89,8 +94,18 @@ public sealed record FleetActivityPage(FleetActivity[] Items, long? Next);
 
 public sealed record FleetHistoryPage(FleetIncident[] Items, long? Next);
 
+public sealed record FleetCommandTrace(Guid Id, WorkstationAction Action, DateTimeOffset RequestedAt)
+{
+    public string? WarningEpisodeId { get; init; }
+    public DateTimeOffset? InterruptedAt { get; init; }
+    public CommandOutcome? Outcome { get; init; }
+    public DateTimeOffset? ConfirmedAt { get; init; }
+}
+
 public sealed record FleetActivity(Guid LinkId, DateTimeOffset Timestamp, string Description)
 {
+    public FleetCommandTrace? Command { get; init; }
+    public string? AcknowledgedEpisode { get; init; }
     public string Category { get; init; } = "Connection";
     public string? GpuId { get; init; }
 }

@@ -87,6 +87,8 @@ internal sealed partial class FleetNode
 
                 SessionMessageKind outcome;
                 WorkstationCommand? command = null;
+                Guid? check = null;
+                DateTimeOffset? expires = null;
 
                 var details = false;
                 string? gpuId = null;
@@ -102,6 +104,13 @@ internal sealed partial class FleetNode
                         if (message.Kind == SessionMessageKind.Heartbeat)
                         {
                             command = ExchangeCommand(message);
+
+                            if (command is not null)
+                            {
+                                expires = _exchanges[link].ExpiresAt;
+                            }
+
+                            check = Reconcile(message, command is null);
                         }
 
                         var report = _reports[link];
@@ -116,9 +125,14 @@ internal sealed partial class FleetNode
 
                 await stream.SendAsync(new FleetSessionMessage(outcome, _id, _name, message.LinkId)
                 {
-                    IncludeDetails = details, InspectionGpuId = gpuId, Command = command, Challenge = message.Challenge,
-                    HistorySince = historySince, ReactionsSince = reactionsSince
-
+                    CheckOutcome = check,
+                    ExpiresAt = expires,
+                    IncludeDetails = details,
+                    InspectionGpuId = gpuId,
+                    Command = command,
+                    Challenge = message.Challenge,
+                    HistorySince = historySince,
+                    ReactionsSince = reactionsSince
                 }, timeout.Token);
 
                 if (outcome != SessionMessageKind.Connected)

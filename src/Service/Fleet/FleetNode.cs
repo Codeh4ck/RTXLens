@@ -10,8 +10,8 @@ namespace RTXLens.Service.Fleet;
 internal sealed partial class FleetNode : IAsyncDisposable
 {
     private readonly Lock _fleetStateLock = new();
-    private FleetManagementOptions _options;
     private readonly FleetIdentity _identity;
+    private readonly FleetReceipts _receipts;
     private readonly CancellationTokenSource _stop = new();
     private readonly string _name;
     private readonly Guid _id;
@@ -32,6 +32,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
     private Guid _pairingWindow;
     private CancellationTokenSource? _advertising;
     private Task _advertisement = Task.CompletedTask;
+    private FleetManagementOptions _options;
 
     private volatile string? _issue;
 
@@ -43,6 +44,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
         _telemetry = telemetry;
         _actions = actions;
         _identity = new FleetIdentity(path, id);
+        _receipts = new FleetReceipts(Path.ChangeExtension(path, ".receipts.sqlite"));
 
         if (options is { Enabled: true, ManagerEnabled: true })
         {
@@ -272,6 +274,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
             manager = EnrolledManager(linkId);
 
             _identity.Save(State with { Manager = null });
+            _receipts.Forget(linkId);
 
             // ReSharper disable once MethodHasAsyncOverload (we're in a lock)
             _outbound?.Cancel();
@@ -332,6 +335,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
 
         _stop.Dispose();
         _agentWakeSemaphoreSlim.Dispose();
+        _receipts.Dispose();
         _archive?.Dispose();
         _identity.Dispose();
     }

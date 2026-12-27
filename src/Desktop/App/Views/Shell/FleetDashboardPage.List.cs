@@ -17,7 +17,7 @@ namespace RTXLens.App.Views.Shell;
 internal sealed partial class FleetDashboardPage
 {
     private static readonly string[] SortLabels = ["Workstation", "Health", "GPUs", "Board power", "Avg load", "Peak core", "Peak VRAM"];
-    private static readonly string[] States = ["All states", "Warning", "Healthy", "Stale", "Offline", "Waiting", "Disabled"];
+    private static readonly string[] States = ["All states", "Warning", "Healthy", "Stale", "Offline", "Waiting", "Disabled", "Attention"];
 
     private const string ListWidths = "1.88*,1.05*,1.5*,1.58*,0.9*,0.96*,1.03*,14";
 
@@ -33,6 +33,7 @@ internal sealed partial class FleetDashboardPage
         pc.Telemetry is { Warnings.Length: > 0 } ? "Warning" :
         !pc.Permissions.HasFlag(FleetPermissions.Monitor) ? "Disabled" :
         !Monitoring(pc) ? pc.LastReading is null ? "Waiting" : "Stale" :
+        Issues(pc).Any() || pc.UnconfirmedCommand is not null || pc.State?.ShutdownAt is not null ? "Attention" :
         Reporting(pc) ? "Healthy" : "Waiting";
 
     private static FleetGpu[] Cards(FleetWorkstation pc) => Monitoring(pc) ? pc.Telemetry!.Gpus :
@@ -295,14 +296,14 @@ internal sealed partial class FleetDashboardPage
         var live = Monitoring(pc);
         var tone = live ? "TextBrush" : "MutedTextBrush";
 
-        var identity = Pair(Computer(warning ? "ErrorBrush" : health == "Stale" ? "WarningBrush" : live ? "PrimaryBrush" : tone),
+        var identity = Pair(Computer(warning ? "ErrorBrush" : health is "Stale" or "Attention" ? "WarningBrush" : live ? "PrimaryBrush" : tone),
             Tight(Label(pc.Name, 13, warning ? "ErrorBrush" : tone), Caption(pc.Host)), "Auto,*");
 
         identity.ColumnSpacing = 9;
 
         var state = Message(warning
             ? $"{pc.Telemetry!.Warnings.Length} active"
-            : health, health switch { "Warning" => "error", "Healthy" => "success", "Stale" => "warning", _ => "info" }, true);
+            : health, health switch { "Warning" => "error", "Healthy" => "success", "Stale" or "Attention" => "warning", _ => "info" }, true);
 
         state.HorizontalAlignment = HorizontalAlignment.Left;
 

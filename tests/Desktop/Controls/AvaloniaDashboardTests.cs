@@ -399,6 +399,7 @@ internal static class AvaloniaDashboardTests
     {
         var archive = new List<FleetArchiveEntry>();
         FleetArchiveQuery? selection = null;
+        string? acknowledged = null;
         FleetGroup? saved = null;
         Guid? deleted = null;
         var sent = new List<WorkstationCommand>();
@@ -414,6 +415,11 @@ internal static class AvaloniaDashboardTests
         };
         using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(request =>
         {
+            if (request.RequestUri?.AbsolutePath.EndsWith("/acknowledge") == true)
+            {
+                acknowledged = request.RequestUri.Query;
+                return "{}";
+            }
             if (request.Content is System.Net.Http.Json.JsonContent { Value: FleetGroup group })
             {
                 saved = group.Id == Guid.Empty ? group with { Id = Guid.NewGuid() } : group;
@@ -429,6 +435,7 @@ internal static class AvaloniaDashboardTests
                 selection = query;
                 var all = archive.Where(x => query.Links.Contains(x.LinkId) &&
                         (query.Activity ? x.Incident?.EndedAt is not null || x.Incident is null : x.Incident is not null) &&
+                        (query.CommandId is null || query.CommandId == x.Activity?.Command?.Id) &&
                         (query.IncidentId is null || query.IncidentId == x.Incident?.Id) &&
                         (query.Status is null || x.Incident?.Status == query.Status) &&
                         (query.GpuNumber is null || x.Incident?.GpuDeviceId == $"slot{query.GpuNumber}") &&
@@ -722,6 +729,7 @@ internal static class AvaloniaDashboardTests
             Capture("warning-permissions");
             TestAssert.Equal(9, page.GetVisualDescendants().OfType<CheckBox>().Count(c => !c.IsEnabled));
             Click("Permissions");
+            Capture("auto-before");
             Click("Remote actions");
             window.Width = 1024;
             window.Height = 1050;
@@ -734,6 +742,17 @@ internal static class AvaloniaDashboardTests
             scoped.UpdateLayout();
             TestAssert.Equal(1, scoped.GetVisualDescendants().OfType<ComboBox>().Single().ItemCount);
             AvaloniaControlsTests.Capture(scoped, screenshots, "fleet-warning-limit.png");
+            scoped.GetVisualDescendants().OfType<NumericUpDown>().Single().Value = 300;
+            foreach (var label in new[] { "Review change", "Confirm action" })
+            {
+                AvaloniaControlsTests.InvokeButton(scoped.GetVisualDescendants().OfType<Button>().Single(b =>
+                    Equals(b.Content, label) || AutomationProperties.GetName(b) == label));
+                scoped.UpdateLayout();
+            }
+            TestAssert.True(sent is [{ Action: WorkstationAction.LimitPower, Target: "gpu2", WarningEpisodeId: "episode" }],
+                "The power limit must be tied to the selected warning only.");
+            var handledEpisode = sent.Single().WarningEpisodeId!;
+            sent.Clear();
             scoped.Close();
             Dispatcher.UIThread.RunJobs();
             Click("Clear WireView faults");
@@ -746,6 +765,14 @@ internal static class AvaloniaDashboardTests
             Dispatcher.UIThread.RunJobs();
             TestAssert.Equal(0, sent.Count);
             Click("Remote actions");
+            window.UpdateFleet(dashboard with
+            {
+                Workstations = [render with { AcknowledgedEpisodes = [handledEpisode] }, studio, gaming, office, lab, editing]
+            });
+            Capture("auto-after");
+            TestAssert.True(Shows("Acknowledged") && Shows("Low pin voltage"), "Other warnings must remain visible.");
+            window.UpdateFleet(dashboard);
+            window.UpdateLayout();
             Click("Details");
             Capture("warning-details");
             Click("Inspect GPU");
@@ -819,7 +846,7 @@ internal static class AvaloniaDashboardTests
             Shot("review");
             TestAssert.Equal(0, sent.Count);
             Press("Confirm action");
-            TestAssert.True(sent is [{ Action: WorkstationAction.LimitPower, Target: "gpu2", Milliwatts: 300000 }], "Wrong target or multiple sends.");
+            TestAssert.True(sent is [{ Action: WorkstationAction.LimitPower, Target: "gpu2", Milliwatts: 300000, WarningEpisodeId: null }], "Wrong target or multiple sends.");
             Shot("result");
             remote.Close();
             Dispatcher.UIThread.RunJobs();
@@ -1033,6 +1060,88 @@ internal static class AvaloniaDashboardTests
             Capture("compact");
             Click("Warnings");
             Capture("compact-warnings");
+
+            window.Width = 1340;
+            window.Height = 1250;
+            var trace = new FleetCommandTrace(Guid.NewGuid(), WorkstationAction.LimitPower, now.AddMinutes(-1))
+            {
+                InterruptedAt = now.AddSeconds(-58), Outcome = CommandOutcome.Unconfirmed
+            };
+            var action = new FleetActivity(render.LinkId, trace.RequestedAt, "Limit GPU power · 300 W")
+            {
+                Command = trace, Category = "Command", GpuId = "gpu2"
+            };
+            var pending = render with
+            {
+                Permissions = render.Permissions | FleetPermissions.Notifications,
+                State = render.State! with { ShutdownAt = DateTimeOffset.UtcNow.AddSeconds(127) },
+                UnconfirmedCommand = action
+            };
+            var lost = gaming with { MissingDevices = ["Device lost · WireView Pro II · WW-03", "Missing GPU · RTX 5080 · Bus 04"] };
+            var fleet = dashboard with { Workstations = [pending, studio, lost, office, lab, editing] };
+            window.UpdateFleet(fleet);
+            Capture("notices");
+            Click("Workstations");
+            Capture("attention");
+            TestAssert.True(Shows("Attention"), "A missing GPU was reported as healthy.");
+            Click("Warnings");
+            Click("Acknowledge");
+            AvaloniaControlsTests.PumpUntil(() => acknowledged == "?episode=episode");
+            pending = pending with { AcknowledgedEpisodes = [warning.EpisodeId] };
+            fleet = fleet with { Workstations = [pending, studio, lost, office, lab, editing] };
+            window.UpdateFleet(fleet);
+            window.Height = 1460;
+            Click("Show details");
+            Capture("monitoring");
+            var unavailable = editing with
+            {
+                State = new([], ["msi-psu"], 1, false, [], [], null) { WarningStateUnavailable = true }
+            };
+            window.UpdateFleet(fleet with { Workstations = [pending, studio, lost, office, lab, unavailable] });
+            Capture("protection");
+            TestAssert.True(Shows("Monitoring issues · 6"), "Protection status or plugin issue missing.");
+            window.UpdateFleet(fleet);
+            window.UpdateLayout();
+            TestAssert.True(Shows("Acknowledged") && Shows("High pin current") && Shows("Monitoring issues · 4"),
+                "Acknowledged warning disappeared or device loss was not shown.");
+            Click("Hide details");
+            Click("Send test");
+            AvaloniaControlsTests.PumpUntil(() => window.OwnedWindows.OfType<WarningUI.WarningPopup>().Any());
+            var testPopup = window.OwnedWindows.OfType<WarningUI.WarningPopup>().Single();
+            testPopup.UpdateLayout();
+            AvaloniaControlsTests.Capture(testPopup, screenshots, "fleet-test.png");
+            TestAssert.True(sent.Last().Action == WorkstationAction.SendTest && testPopup.GetVisualDescendants().OfType<TextBlock>()
+                .Any(label => label.Text == "Test notification"), "Expected a distinct notification test.");
+            testPopup.Close();
+            window.Height = 1260;
+            Click("View PC");
+            Capture("notice-overview");
+            Click("← Fleet");
+            archive.Add(new(render.LinkId, new(action.Timestamp, "cmd"), Activity: action));
+            window.Height = 970;
+            Click("Command details");
+            Capture("unconfirmed");
+            TestAssert.True(selection?.CommandId == trace.Id && selection.Links.Single() == pending.LinkId, "Wrong command selected.");
+            action = action with { Command = trace with { ConfirmedAt = now, Outcome = CommandOutcome.Completed } };
+            archive[^1] = archive[^1] with { Activity = action };
+            window.UpdateFleet(fleet with { ArchiveChanges = 1, Workstations = [pending with { UnconfirmedCommand = null }, studio, lost, office, lab, editing] });
+            Capture("recovered");
+            TestAssert.True(Shows("Completed") && page.GetVisualDescendants().OfType<TextBlock>()
+                .Any(label => label.Text?.Contains("Recovered from the agent") == true), "Command outcome did not refresh.");
+            window.Width = 740;
+            window.Height = 1280;
+            Capture("compact-recovered");
+            Click("Reset");
+            window.Width = 1340;
+            window.Height = 1110;
+            Capture("commands");
+            Click("Warnings");
+            window.UpdateFleet(authorized with { Workstations = [authorized.Workstations[0] with
+            {
+                AcknowledgedEpisodes = ["different"],
+                Telemetry = sample with { Warnings = [warning with { EpisodeId = "different", Notify = true }] }
+            }] });
+            TestAssert.True(window.FleetWarningPopup is null, "Acknowledged episode produced a popup.");
             ClickShellAction(window, "Manage PCs");
             window.UpdateLayout();
             TestAssert.True(window.GetVisualDescendants().OfType<FleetView>().Any(), "Manage PCs did not open Fleet configuration.");

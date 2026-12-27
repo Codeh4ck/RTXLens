@@ -51,6 +51,7 @@ internal sealed partial class WorkstationActions(
         WorkstationAction.RestorePower => $"Restore GPU power · {command.Target} · {command.Milliwatts / 1000m:0.###} W",
         WorkstationAction.RunSafeguard => $"Run Safeguard+ · {command.Target}",
         WorkstationAction.Shutdown => "Shut down PC",
+        WorkstationAction.SendTest => "Send test notification",
         WorkstationAction.ReadOptions => "Read available actions",
         _ => "Invalid action"
     };
@@ -99,6 +100,9 @@ internal sealed partial class WorkstationActions(
                     break;
                 case WorkstationAction.RunSafeguard:
                     result = RunSafeguard(manager, command, token);
+                    break;
+                case WorkstationAction.SendTest:
+                    result = new(id, CommandOutcome.Completed, "Test notification from " + Environment.MachineName);
                     break;
                 case WorkstationAction.Shutdown:
                     result = shutdown.Request() switch

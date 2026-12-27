@@ -83,7 +83,7 @@ internal sealed partial class FleetArchive
 
                 var link = pc.LinkId;
 
-                if (pc.Permissions.HasFlag(FleetPermissions.History) && (!query.Activity || query.Category is null or "Incident"))
+                if (!query.CommandId.HasValue && pc.Permissions.HasFlag(FleetPermissions.History) && (!query.Activity || query.Category is null or "Incident"))
                 {
                     var sql = "SELECT rowid,body FROM records WHERE link=? AND kind='incident' AND stamp>=?";
                     string[] parameters = [Key(link), start];
@@ -124,7 +124,7 @@ internal sealed partial class FleetArchive
                     continue;
                 }
 
-                if (query.Category is (null or "Warning") && query.Status is (null or "Active"))
+                if (!query.CommandId.HasValue && query.Category is (null or "Warning") && query.Status is (null or "Active"))
                 {
                     foreach (var warning in pc.Telemetry?.Warnings ?? [])
                     {
@@ -137,21 +137,30 @@ internal sealed partial class FleetArchive
 
                 if (query.Category is not ("Warning" or "Incident"))
                 {
-                    _database.Query("""
-                                    SELECT rowid,body FROM records WHERE link=? AND kind IN ('activity','reaction') AND stamp>=? AND stamp<?
-                                    """, (row, body) =>
+                    var sql = "SELECT rowid,body FROM records WHERE link=? AND kind IN ('activity','reaction') AND stamp>=? AND stamp<?";
+                    string[] parameters = [Key(link), start, Number(query.Until?.UtcTicks ?? long.MaxValue)];
+
+                    if (query.CommandId is { } id)
+                    {
+                        sql += " AND id IN (?,?)";
+                        parameters = [.. parameters, "open:" + Key(id), "done:" + Key(id)];
+                    }
+
+                    _database.Query(sql, (row, body) =>
                     {
                         token.ThrowIfCancellationRequested();
 
                         var activity = JsonSerializer.Deserialize(body, Json.FleetActivity)!;
-                        if ((gpu is null || gpu.Id == activity.GpuId)
+
+                        if ((query.CommandId is null || activity.Command?.Id == query.CommandId)
+                            && (gpu is null || gpu.Id == activity.GpuId)
                             && (query.Status is null || query.Status == ActivityStatus(activity))
                             && (query.Category is null || query.Category == activity.Category)
                             && (activity.Category != "Protection" || pc.Permissions.HasFlag(FleetPermissions.Monitor)))
                         {
                             page.Include(new(link, new(activity.Timestamp, Number(row)), Activity: activity));
                         }
-                    }, Key(link), start, Number(query.Until?.UtcTicks ?? long.MaxValue));
+                    }, parameters);
                 }
             }
         }
@@ -163,6 +172,8 @@ internal sealed partial class FleetArchive
     {
         "Connection" when activity.Description.StartsWith("Connected", StringComparison.Ordinal) => "Connected",
         "Connection" when activity.Description == "Disconnected" => "Offline",
+        "Command" when activity.Command is { } trace => trace.Outcome?.ToString() ?? "Requested",
+        "Acknowledgment" => "Acknowledged",
         "Command" when activity.Description.StartsWith("Requested · ", StringComparison.Ordinal) => "Requested",
         "Command" => activity.Description[(activity.Description.LastIndexOf(' ') + 1)..],
         _ => null

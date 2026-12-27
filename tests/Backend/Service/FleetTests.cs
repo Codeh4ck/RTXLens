@@ -380,7 +380,9 @@ internal static class FleetTests
         var stop = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.Shutdown);
         TestAssert.Equal(CommandOutcome.Rejected, (await remote.AgentActions.ExecuteAsync(peer, stop, token)).Outcome);
         TestAssert.Equal(0, shutdown.Count);
-        var permissions = FleetPermissions.EditProfiles | FleetPermissions.ClearFaults | FleetPermissions.Shutdown | FleetPermissions.ApprovedActions;
+        TestAssert.Equal(CommandOutcome.Rejected, (await manager.SendWorkstationCommandAsync(link,
+            new(Guid.NewGuid(), WorkstationAction.SendTest), token)).Outcome);
+        var permissions = FleetPermissions.Notifications | FleetPermissions.EditProfiles | FleetPermissions.ClearFaults | FleetPermissions.Shutdown | FleetPermissions.ApprovedActions;
         await agent.SetManagerPermissionsAsync(link, permissions, token);
         while ((await manager.GetFleetStatusAsync(token)).Agents.Single().Permissions != permissions)
         {
@@ -394,12 +396,36 @@ internal static class FleetTests
             options = await Send(new(Guid.NewGuid(), WorkstationAction.ReadOptions));
         } while (options.Options is not { Sources.Length: > 0 });
         TestAssert.Equal("test-meter", options.Options.WireViews.Single().HardwareId);
+        await remote.StopSnapshotBroadcastAsync();
+        var first = Sample(DateTimeOffset.UtcNow).Warnings!.States.Single();
+        var second = first with { EpisodeId = "second", Title = "Voltage" };
+        async Task PublishWarningsAsync()
+        {
+            remote.FleetTelemetry.Observe(Sample(DateTimeOffset.UtcNow) with { Warnings = new("test", 2, true, [first, second]) });
+            while ((await manager.GetFleetDashboardAsync(null, token)).Workstations.Single().Telemetry?.Warnings.Length != 2)
+            {
+                await Task.Delay(100, token);
+            }
+        }
+
+        await PublishWarningsAsync();
+        var test = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.SendTest) { WarningEpisodeId = second.EpisodeId };
+        TestAssert.Equal(CommandOutcome.Completed, (await Send(test)).Outcome);
+        TestAssert.Equal(CommandOutcome.Rejected, (await Send(test)).Outcome);
+        TestAssert.Equal(0, shutdown.Count);
         var profile = new RemoteWarningProfile(Guid.NewGuid().ToString("N"), "Fleet profile", "wireview-pro2", null, null, true, options.Options.Defaults);
-        var save = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.SaveProfile) { Profile = profile };
+        await PublishWarningsAsync();
+        var save = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.SaveProfile) { Profile = profile, WarningEpisodeId = first.EpisodeId };
         TestAssert.Equal(CommandOutcome.Completed, (await Send(save)).Outcome);
+        var handled = (await manager.GetFleetDashboardAsync(null, token)).Workstations.Single();
+        TestAssert.Equal(first.EpisodeId, handled.AcknowledgedEpisodes.Single());
+        TestAssert.Equal(2, handled.Telemetry!.Warnings.Length);
         var edit = save with { Id = Guid.NewGuid(), Original = profile, Profile = profile with { Enabled = false } };
         TestAssert.Equal(CommandOutcome.Completed, (await Send(edit)).Outcome);
-        TestAssert.Equal(CommandOutcome.Rejected, (await Send(edit with { Id = Guid.NewGuid() })).Outcome);
+        await PublishWarningsAsync();
+        TestAssert.Equal(CommandOutcome.Rejected, (await Send(edit with { Id = Guid.NewGuid(), WarningEpisodeId = second.EpisodeId })).Outcome);
+        var rejected = await manager.GetFleetDashboardAsync(null, token);
+        TestAssert.Equal(first.EpisodeId, rejected.Activity.Single(a => a.AcknowledgedEpisode is not null).AcknowledgedEpisode!);
         TestAssert.False((await agent.GetDeviceWarningProfilesAsync(token)).Profiles.Single(p => p.Id == profile.Id).Enabled, "Agent edit lost.");
 
         var clear = new WorkstationCommand(Guid.NewGuid(), WorkstationAction.ClearFaults) { Target = "unknown" };
@@ -409,7 +435,12 @@ internal static class FleetTests
         TestAssert.Equal((ushort)0, device.LastLogMask);
         TestAssert.Equal(CommandOutcome.Rejected, (await Send(new(Guid.NewGuid(), WorkstationAction.RunSafeguard)
             { Target = Guid.NewGuid().ToString("N") })).Outcome);
+        await PublishWarningsAsync();
+        stop = stop with { WarningEpisodeId = second.EpisodeId };
         TestAssert.Equal(CommandOutcome.Requested, (await Send(stop)).Outcome);
+        var accepted = await manager.GetFleetDashboardAsync(null, token);
+        TestAssert.True(accepted.Workstations.Single().AcknowledgedEpisodes.Contains(second.EpisodeId), "Windows accepted shutdown.");
+        TestAssert.Equal(2, accepted.Activity.Count(a => a.AcknowledgedEpisode is not null));
         TestAssert.Equal(CommandOutcome.Rejected, (await remote.AgentActions.ExecuteAsync((await agent.GetFleetStatusAsync(token)).Manager!, stop, token)).Outcome);
         TestAssert.Equal(1, shutdown.Count);
         await agent.ConfigureFleetRolesAsync(new(), token);
@@ -418,6 +449,72 @@ internal static class FleetTests
             await Task.Delay(100, token);
         }
         TestAssert.Equal(CommandOutcome.Rejected, (await Send(stop with { Id = Guid.NewGuid() })).Outcome);
+        TestAssert.Equal(1, shutdown.Count);
+
+        // Model a lost response by restoring the manager's unconfirmed row while the agent is down.
+        var settings = (await manager.GetFleetStatusAsync(token)).Options;
+        await manager.ConfigureFleetRolesAsync(new(), token);
+        var db = Path.Combine(Path.GetDirectoryName(main.ConfigurationPath)!, "fleet.sqlite");
+        using (var storage = new FleetDatabase(db))
+        {
+            storage.Execute("DELETE FROM records WHERE kind='activity' AND id IN (?,?)", "done:" + stop.Id.ToString("N"), "ack:" + second.EpisodeId);
+        }
+        // Queue earlier interrupted commands so the shutdown receipt marks the end of the reconciliation pass.
+        var interrupted = new[]
+        {
+            (Id: Guid.NewGuid(), Action: WorkstationAction.LimitPower, Episode: "power-pending", Outcome: CommandOutcome.Unconfirmed),
+            (Id: Guid.NewGuid(), Action: WorkstationAction.LimitPower, Episode: "power-applied", Outcome: CommandOutcome.Completed),
+            (Id: Guid.NewGuid(), Action: WorkstationAction.RunSafeguard, Episode: "workflow-started", Outcome: CommandOutcome.Requested)
+        };
+        using (var archive = new FleetArchive(db, error => throw error))
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var item in interrupted)
+            {
+                TestAssert.True(archive.StartCommand(new(link, now, item.Action.ToString())
+                {
+                    Category = "Command", GpuId = "gpu2",
+                    Command = new(item.Id, item.Action, now) { WarningEpisodeId = item.Episode }
+                }), "Could not record interrupted action.");
+            }
+            TestAssert.True(archive.StartCommand(new(link, now, "Shut down PC")
+            {
+                Category = "Command",
+                Command = new(stop.Id, stop.Action, now) { WarningEpisodeId = second.EpisodeId }
+            }), "Missing command reservation.");
+            TestAssert.False(archive.Acknowledged(link, second.EpisodeId), "A pending command must not acknowledge a warning.");
+        }
+        using (var receipts = new FleetReceipts(Path.Combine(Path.GetDirectoryName(remote.ConfigurationPath)!, "fleet.receipts.sqlite")))
+        {
+            foreach (var item in interrupted)
+            {
+                TestAssert.True(receipts.Reserve(link, item.Id), "Could not reserve a simulated receipt.");
+                receipts.Complete(link, new(item.Id, item.Outcome, "Simulated result"));
+            }
+            TestAssert.False(receipts.Reserve(link, stop.Id), "Restart allowed a duplicate shutdown.");
+            TestAssert.True(receipts.Find(Guid.NewGuid(), stop.Id) is null, "Receipt escaped its link.");
+        }
+
+        await manager.ConfigureFleetRolesAsync(settings, token);
+        await agent.ConfigureFleetRolesAsync(new(true, AgentEnabled: true), token);
+        FleetActivity activity;
+        do
+        {
+            await Task.Delay(100, token);
+            activity = (await manager.GetFleetDashboardAsync(null, token)).Activity.Single(a => a.Command?.Id == stop.Id);
+        } while (activity.Command?.ConfirmedAt is null);
+        TestAssert.True(activity.Command is { Outcome: CommandOutcome.Requested, InterruptedAt: not null },
+            "Reconciliation must preserve the agent's exact outcome.");
+        using (var recovered = new FleetArchive(db, error => throw error))
+        {
+            TestAssert.True(recovered.Acknowledged(link, second.EpisodeId), "The recovered result must acknowledge the original warning.");
+            TestAssert.True(recovered.Acknowledged(link, "power-applied"), "Confirmed GPU limit was not acknowledged.");
+            TestAssert.False(recovered.Acknowledged(link, "power-pending"), "An unconfirmed GPU limit acknowledged a warning.");
+            TestAssert.False(recovered.Acknowledged(link, "workflow-started"), "Launching a workflow was treated as completion.");
+        }
+        var byCommand = await manager.BrowseFleetArchiveAsync(new(true, [link]) { CommandId = stop.Id }, token);
+        TestAssert.Equal(stop.Id, byCommand.Items.Single().Activity!.Command!.Id);
+        TestAssert.Equal(CommandOutcome.Rejected, (await Send(stop)).Outcome);
         TestAssert.Equal(1, shutdown.Count);
         return;
 
@@ -495,6 +592,13 @@ internal static class FleetTests
         TestAssert.True(page.Items.Any(i => i.Evidence is not null), "The archived trigger lost its threshold.");
         TestAssert.Equal(25, (await main.Client.GetFromJsonAsync<FleetHistoryPage>($"{history}?before={page.Next}", token))!.Items.Length);
 
+        var episode = dashboard.Workstations.Single().Telemetry!.Warnings.First().EpisodeId;
+        await manager.AcknowledgeFleetWarningAsync(link, episode, token);
+        await manager.AcknowledgeFleetWarningAsync(link, episode, token);
+        var seen = await manager.GetFleetDashboardAsync(null, token);
+        TestAssert.Equal(episode, seen.Workstations.Single().AcknowledgedEpisodes.Single());
+        TestAssert.Equal(episode, seen.Activity.Single(a => a.AcknowledgedEpisode is not null).AcknowledgedEpisode!);
+        TestAssert.True(seen.Workstations.Single().Telemetry!.Warnings.Any(w => w.EpisodeId == episode), "Acknowledging cleared the warning.");
         var group = await manager.SaveFleetGroupAsync(new(Guid.Empty, "Rendering", [link]), token);
         var renamed = await manager.SaveFleetGroupAsync(group with { Name = "Rendering Farm" }, token);
         TestAssert.Equal(group.Id, renamed.Id);
@@ -524,6 +628,29 @@ internal static class FleetTests
         TestAssert.Equal(written, File.GetLastWriteTimeUtc(db));
         TestAssert.True((await manager.GetFleetDashboardAsync(link, token)).Workstations.Single().PowerTrend.Length >= 5,
             "Expected live updates while the database was idle.");
+        var reduced = Sample(DateTimeOffset.UtcNow);
+        remote.FleetTelemetry.Observe(reduced with { Sensors = [.. reduced.Sensors.Where(r => r.Identity.DeviceId != "card2")] });
+        FleetWorkstation changed;
+        do
+        {
+            await Task.Delay(100, token);
+            changed = (await manager.GetFleetDashboardAsync(null, token)).Workstations.Single();
+        } while (changed.Telemetry?.Gpus.Length != 1);
+        TestAssert.True(changed.MissingDevices.Any(d => d.Contains("card2")), "GPU loss went undetected.");
+        remote.FleetTelemetry.Observe(Sample(DateTimeOffset.UtcNow));
+        do
+        {
+            await Task.Delay(100, token);
+            changed = (await manager.GetFleetDashboardAsync(null, token)).Workstations.Single();
+        } while (changed.Telemetry?.Gpus.Length != 2);
+        TestAssert.Equal(0, changed.MissingDevices.Length);
+        remote.FleetTelemetry.Observe(Sample(DateTimeOffset.UtcNow) with { Warnings = null });
+        do
+        {
+            await Task.Delay(100, token);
+            changed = (await manager.GetFleetDashboardAsync(null, token)).Workstations.Single();
+        } while (changed.State?.WarningStateUnavailable != true);
+        TestAssert.True(changed.Telemetry is not null, "Unavailable warning state suppressed live GPU readings.");
         await manager.ClearFleetStorageAsync(token);
         await manager.ConfigureFleetRolesAsync(new(), token);
         await manager.ConfigureFleetRolesAsync(options, token);

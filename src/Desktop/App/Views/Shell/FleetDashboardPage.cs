@@ -102,7 +102,7 @@ internal sealed partial class FleetDashboardPage : UserControl
 
         foreach (var pc in dashboard.Workstations)
         {
-            yield return (pc.LinkId, pc.Name, pc.Host, pc.Permissions, pc.Connection, pc.Telemetry is null);
+            yield return (pc.LinkId, pc.Name, pc.Host, pc.Permissions, pc.Connection, pc.Telemetry is null, Health(pc));
 
             if (pc.Telemetry is null)
             {
@@ -122,9 +122,20 @@ internal sealed partial class FleetDashboardPage : UserControl
                 }
             }
 
-            if (_tab == SectionTab.Warnings && SelectedLink is null)
+            if ((_tab == SectionTab.Warnings && SelectedLink is null) || (SelectedLink == pc.LinkId && !Inspecting))
             {
                 yield return pc.State?.ShutdownAt;
+                yield return pc.UnconfirmedCommand;
+
+                foreach (var issue in Issues(pc))
+                {
+                    yield return issue;
+                }
+
+                foreach (var episode in pc.AcknowledgedEpisodes)
+                {
+                    yield return episode;
+                }
 
                 foreach (var limit in pc.State?.HeldLimits ?? [])
                 {
@@ -466,6 +477,7 @@ internal sealed partial class FleetDashboardPage : UserControl
             "Activity" => "M1,12 H6 L10,3 L14,21 L18,12 H23",
             "Temperature" => "M9,14 V5 A3,3 0 0 1 15,5 V14 A5,5 0 1 1 9,14 Z M12,9 V18 M18,6 H22 M18,10 H21",
             "Protection" => "M12,2 L21,6 V12 Q20,18 12,22 Q4,18 3,12 V6 Z M8,12 L11,15 L16,9",
+            "Bell" => "M3,17 H21 L19,14 V10 A7,7 0 0 0 5,10 V14 Z M10,20 Q12,23 14,20",
             "Command" => "M3,5 L10,12 L3,19 M12,19 H22",
             "Connection" => "M2,8 H21 L16,3 M22,16 H3 L8,21",
             "Cleared" => "M2,12 L9,19 L22,4",

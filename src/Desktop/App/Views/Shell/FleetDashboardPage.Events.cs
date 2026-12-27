@@ -129,10 +129,15 @@ internal sealed partial class FleetDashboardPage
                         $"{GpuName(pc, warning.GpuId)} · {SourceName(warning.Source)}{PinNames(warning.Evidence)}{reading}",
                         Symbol(warning.Evidence), "ErrorBrush", SectionTab.Warnings, warning.EpisodeId);
                 }
+                else if (entry.Activity is { Command: { } trace } command)
+                {
+                    results.Children.Add(CommandRow(pc, command, trace));
+                }
                 else if (entry.Activity is { } change)
                 {
                     var (glyph, tone) = change.Category switch
                     {
+                        "Acknowledgment" => ("Cleared", "SuccessBrush"),
                         "Command" => ("Command", "PrimaryBrush"), "Protection" => ("Protection", "TertiaryBrush"),
                         _ => ("Connection", "MutedTextBrush")
                     };
@@ -192,6 +197,82 @@ internal sealed partial class FleetDashboardPage
             results.Children.Add(Band(Cells("74,36,1.1*,2.5*,Auto", Caption($"{at.LocalDateTime:T}"), node,
                 Tight(Label(pc.Name), Caption(category)), Tight(Label(description, 14, color), Caption(note)), open)));
         }
+    }
+
+    private void ShowCommand(FleetWorkstation pc, FleetCommandTrace trace)
+    {
+        SelectedLink = null;
+
+        ResetFilters();
+
+        _tab = SectionTab.Activity;
+        _filterLink = pc.LinkId;
+        _topic = Array.IndexOf(EventTypes, "Command");
+        _commandId = trace.Id;
+        _expanded = (pc.LinkId, trace.Id.ToString());
+
+        Render();
+    }
+
+    private Control CommandRow(FleetWorkstation pc, FleetActivity item, FleetCommandTrace trace)
+    {
+        var key = (pc.LinkId, trace.Id.ToString());
+        var expanded = _expanded == key;
+
+        var tone = trace.Outcome switch
+        {
+            CommandOutcome.Completed => "SuccessBrush",
+            CommandOutcome.Rejected => "ErrorBrush",
+            CommandOutcome.Unconfirmed => "WarningBrush",
+            _ => "PrimaryBrush"
+        };
+
+        var status = trace.Outcome?.ToString() ?? "Requested";
+        var location = item.GpuId is null ? pc.Name : $"{pc.Name} · {GpuName(pc, item.GpuId)}";
+
+        var toggle = Choice(expanded ? "Hide details" : "Command details", false, () =>
+        {
+            _expanded = expanded ? null : key;
+            RefreshArchiveRows();
+        });
+
+        var heading = Cells("74,36,1.1*,2.5*,Auto", Caption($"{item.Timestamp.LocalDateTime:T}"),
+            Marker("Command", tone), Tight(Label(location), Caption("Command")),
+            Tight(Label(item.Description, 14), Label(status, 13, tone)), toggle);
+
+        var row = Stack(heading);
+
+        if (expanded)
+        {
+            var details = Stack(IconTitle("Command", $"Requested by {_dashboard!.Manager}", "PrimaryBrush"),
+                Caption($"{trace.RequestedAt.LocalDateTime:T}   ·   Requested   ·   {item.Description}"));
+
+            if (trace.InterruptedAt is { } interrupted)
+            {
+                details.Children.Add(Label($"{interrupted.LocalDateTime:T}   ·   Unconfirmed   ·   No final result received", 13, "WarningBrush"));
+            }
+
+            if (trace.ConfirmedAt is { } confirmed)
+            {
+                var source = trace.InterruptedAt.HasValue ? "Recovered from the agent’s saved result" : "Command result";
+                details.Children.Add(Label($"{confirmed.LocalDateTime:T}   ·   {status}   ·   {source}", 13, tone));
+            }
+            else if (trace.Outcome == CommandOutcome.Unconfirmed)
+            {
+                details.Children.Add(Caption("RTX Lens checks the saved result when the agent reconnects. Verify the workstation before retrying."));
+            }
+
+            details.Children.Add(Pair(Caption($"Command ID · {trace.Id:N}   ·   No automatic retry"),
+                IconChoice("View PC", "Next", false, () => Inspect(pc.LinkId, null))));
+
+            var frame = Surface(details, tone, "InsetBrush");
+            frame.BorderThickness = new Thickness(3, 0, 0, 0);
+            frame.CornerRadius = new CornerRadius(0);
+
+            row.Children.Add(frame);
+        }
+
+        return Band(row);
     }
 
     private Control IncidentRow(FleetWorkstation pc, FleetIncident item)

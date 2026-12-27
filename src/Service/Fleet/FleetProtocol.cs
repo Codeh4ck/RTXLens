@@ -31,6 +31,10 @@ internal sealed record FleetSessionMessage(SessionMessageKind Kind, Guid Machine
 {
     public Guid PairingWindow { get; init; }
     public Guid Challenge { get; init; }
+    public Guid? CheckOutcome { get; init; }
+    public Guid? ReceiptId { get; init; }
+    public CommandOutcome? Receipt { get; init; }
+    public DateTimeOffset? ExpiresAt { get; init; }
     public WorkstationCommand? Command { get; init; }
     public WorkstationResult? Result { get; init; }
     public bool IncludeDetails { get; init; }

@@ -278,6 +278,11 @@ internal sealed partial class FleetArchive : IDisposable
                 _database.Execute("DELETE FROM records WHERE link=? AND kind='incident'", Key(link));
             }
 
+            if ((remaining.Value & (FleetPermissions.Monitor | FleetPermissions.Notifications)) == 0)
+            {
+                _database.Execute("DELETE FROM records WHERE link=? AND kind='activity' AND id GLOB 'ack:*'", Key(link));
+            }
+
             if (!remaining.Value.HasFlag(FleetPermissions.Monitor))
             {
                 _database.Execute("DELETE FROM records WHERE link=? AND kind IN ('reading','state','reaction')", Key(link));
