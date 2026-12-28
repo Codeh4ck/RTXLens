@@ -12,7 +12,10 @@ internal static class RuntimeJson
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() }
+        Converters =
+        {
+            new JsonStringEnumConverter()
+        }
     };
 
     public static WarningOptions ReadWarningOptions(IConfigurationSection section)
@@ -44,11 +47,28 @@ internal static class RuntimeJson
             return JsonValue.Create(boolean);
         }
 
-        try { return JsonNode.Parse(value); }
-        catch (JsonException) { return JsonValue.Create(value); }
+        try
+        {
+            return JsonNode.Parse(value);
+        }
+        catch (JsonException)
+        {
+            return JsonValue.Create(value);
+        }
     }
 
-    public static string Serialize(ServiceConfiguration configuration) => JsonSerializer.Serialize(configuration, Options);
+    public static string Serialize(ServiceConfiguration configuration)
+    {
+        if (configuration.InstalledPolicy is not { } installed)
+        {
+            return JsonSerializer.Serialize(configuration, Options);
+        }
+
+        var document = JsonSerializer.SerializeToNode(configuration, Options)!.AsObject();
+        document["installedPolicy"] = JsonSerializer.SerializeToNode(installed, Options);
+
+        return document.ToJsonString(Options);
+    }
 
     public static ServiceConfiguration Deserialize(string contents)
     {
@@ -72,7 +92,9 @@ internal static class RuntimeJson
             }
         }
 
-        return document.Deserialize<ServiceConfiguration>(Options)!;
+        var settings = document.Deserialize<ServiceConfiguration>(Options)!;
+        return document.RootElement.TryGetProperty("installedPolicy", out var state)
+            ? settings with { InstalledPolicy = state.Deserialize<RTXLens.Contracts.Fleet.AgentPolicy>(Options) } : settings;
     }
 
     public static ServiceConfiguration Upgrade(ServiceConfiguration configuration)
@@ -94,5 +116,5 @@ internal static class RuntimeJson
     }
 
     public static ServiceConfiguration Clone(ServiceConfiguration configuration) =>
-        JsonSerializer.Deserialize<ServiceConfiguration>(Serialize(configuration), Options)!;
+        JsonSerializer.Deserialize<ServiceConfiguration>(JsonSerializer.Serialize(configuration, Options), Options)! with { InstalledPolicy = configuration.InstalledPolicy };
 }

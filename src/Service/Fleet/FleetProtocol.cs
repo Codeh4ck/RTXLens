@@ -35,6 +35,8 @@ internal sealed record FleetSessionMessage(SessionMessageKind Kind, Guid Machine
     public Guid? ReceiptId { get; init; }
     public CommandOutcome? Receipt { get; init; }
     public DateTimeOffset? ExpiresAt { get; init; }
+    public WorkstationDeployment? Deployment { get; init; }
+    public DeploymentResult? DeploymentResult { get; init; }
     public WorkstationCommand? Command { get; init; }
     public WorkstationResult? Result { get; init; }
     public bool IncludeDetails { get; init; }

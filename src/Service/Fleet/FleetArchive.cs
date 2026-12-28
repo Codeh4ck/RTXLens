@@ -47,6 +47,8 @@ internal sealed partial class FleetArchive : IDisposable
             _database.Execute("CREATE TABLE IF NOT EXISTS policies (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
             _database.Query("SELECT 0,body FROM policies ORDER BY rowid", (_, body) => _policies.Add(JsonSerializer.Deserialize(body, Json.FleetPolicy)!));
 
+            LoadDeployments();
+
             _flushTimer = new Timer(_ => FlushPending());
         }
         catch
@@ -66,6 +68,7 @@ internal sealed partial class FleetArchive : IDisposable
             }
 
             _pending.Add(write);
+
             if (eventRecord)
             {
                 Changes++;
@@ -266,6 +269,7 @@ internal sealed partial class FleetArchive : IDisposable
 
             if (remaining is null)
             {
+                PruneDeployments(default, link);
                 foreach (var group in _groups.Where(g => g.Members.Contains(link)).ToArray())
                 {
                     SaveGroup(group with { Members = [.. group.Members.Where(id => id != link)] });
@@ -297,6 +301,7 @@ internal sealed partial class FleetArchive : IDisposable
         using (_storageLock.EnterScope())
         {
             Flush();
+            PruneDeployments(cutoff);
 
             _database.Execute("DELETE FROM records WHERE stamp < ?", Number(cutoff.UtcTicks));
             Changes++;
@@ -315,6 +320,7 @@ internal sealed partial class FleetArchive : IDisposable
             });
 
             _pending.Clear();
+            PruneDeployments(now);
 
             Changes++;
 

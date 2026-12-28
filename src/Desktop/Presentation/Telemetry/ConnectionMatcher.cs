@@ -144,7 +144,7 @@ public sealed class ConnectionMatcher(HardwareInventory inventory)
         }
 
         var span = watts[3] - watts[0];
-        var error = Enumerable.Range(0, StageCount).Max(i => Math.Abs((watts[i] - watts[0]) / span - ((amps[i] - amps[0]) / rise)));
+        var error = Enumerable.Range(0, StageCount).Max(i => Math.Abs(((watts[i] - watts[0]) / span) - ((amps[i] - amps[0]) / rise)));
 
         return 1 - error;
     }
@@ -274,7 +274,7 @@ public sealed class ConnectionMatcher(HardwareInventory inventory)
                 continue;
             }
 
-            var mid = pairs.Min(pair => pair.X) + range * 0.5;
+            var mid = pairs.Min(pair => pair.X) + (range * 0.5);
             var rises = 0;
             var falls = 0;
 

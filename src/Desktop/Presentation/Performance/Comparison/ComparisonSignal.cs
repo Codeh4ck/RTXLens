@@ -115,7 +115,7 @@ public sealed record ComparisonSignal(PerformanceSeries Series, double Anchor)
 
         while (low < high)
         {
-            var middle = low + (high - low) / 2;
+            var middle = low + ((high - low) / 2);
             if (samples[middle].Seconds < seconds)
             {
                 low = middle + 1;
@@ -129,7 +129,7 @@ public sealed record ComparisonSignal(PerformanceSeries Series, double Anchor)
         return low;
     }
 
-    private static double Interpolate(double first, double last, double offset) => first * (1 - offset) + last * offset;
+    private static double Interpolate(double first, double last, double offset) => (first * (1 - offset)) + (last * offset);
 
     internal readonly record struct Segment(double Start, double End, double First, double Last)
     {

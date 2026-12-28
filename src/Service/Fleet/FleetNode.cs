@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
@@ -19,6 +20,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
     private readonly WorkstationActions _actions;
     private readonly Task _server;
     private readonly Task _agent;
+    private readonly SemaphoreSlim _agentDeploymentSemaphoreSlim = new(1, 1);
     private readonly SemaphoreSlim _agentWakeSemaphoreSlim = new(0, 1);
     private readonly Dictionary<Guid, TcpClient> _sessions = [];
     private readonly TcpListener? _listener;
@@ -265,19 +267,33 @@ internal sealed partial class FleetNode : IAsyncDisposable
         WakeAgent();
     }
 
-    public async Task LeaveFleetAsync(Guid linkId, CancellationToken token)
+    [SuppressMessage("ReSharper", "MethodHasAsyncOverload")]
+    public async Task LeaveFleetAsync(Guid linkId, CancellationToken token, bool restore = false)
     {
         FleetPeer manager;
 
         using (_fleetStateLock.EnterScope())
         {
             manager = EnrolledManager(linkId);
-
-            _identity.Save(State with { Manager = null });
-            _receipts.Forget(linkId);
-
-            // ReSharper disable once MethodHasAsyncOverload (we're in a lock)
             _outbound?.Cancel();
+        }
+
+        await _agentDeploymentSemaphoreSlim.WaitAsync(token);
+
+        try
+        {
+            await _actions.ReleaseSettingsAsync(linkId, restore, token);
+
+            using (_fleetStateLock.EnterScope())
+            {
+                _identity.Save(State with { Manager = null });
+                _receipts.Forget(linkId);
+                _outbound?.Cancel();
+            }
+        }
+        finally
+        {
+            _agentDeploymentSemaphoreSlim.Release();
         }
 
         WakeAgent();
@@ -285,7 +301,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
     }
 
     private void ReplaceAgent(FleetPeer peer) =>
-        _identity.Save(State with { Agents = State.Agents.Select(p => p.LinkId == peer.LinkId ? peer : p).ToArray() });
+        _identity.Save(State with { Agents = [.. State.Agents.Select(p => p.LinkId == peer.LinkId ? peer : p)] });
 
     private async Task AdvertiseAsync(CancellationToken token)
     {
@@ -334,6 +350,7 @@ internal sealed partial class FleetNode : IAsyncDisposable
         _listener?.Stop();
 
         _stop.Dispose();
+        _agentDeploymentSemaphoreSlim.Dispose();
         _agentWakeSemaphoreSlim.Dispose();
         _receipts.Dispose();
         _archive?.Dispose();

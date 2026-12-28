@@ -9,7 +9,8 @@ using RTXLens.Core.Diagnostics;
 
 namespace RTXLens.Service.Configuration;
 
-internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, SettingsProfileStore settings, ILogger<DeviceWarningProfileStore> logger)
+internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, SettingsProfileStore settings, ILogger<DeviceWarningProfileStore> logger,
+    RuntimeConfigurationService? runtimeConfiguration = null)
 {
     private const int MaximumProfiles = 48;
 
@@ -236,7 +237,29 @@ internal sealed class DeviceWarningProfileStore(HardwareCatalog hardware, Settin
 
     private void Write(DeviceWarningProfile[] profiles)
     {
+        if (runtimeConfiguration?.Current.Configuration.InstalledPolicy is { } installed && installed.Link != Guid.Empty)
+        {
+            foreach (var item in installed.Settings.Where(s => s.ProfileId is not null))
+            {
+                var target = item.Field.Target;
+                var current = Load().Where(Matches).Select(p => p.Id);
+
+                if (!profiles.Where(Matches).Select(p => p.Id).SequenceEqual(current))
+                {
+                    throw new ArgumentException($"This connector is managed by {installed.Manager}. Review Fleet settings first.");
+                }
+
+                continue;
+
+                bool Matches(DeviceWarningProfile p) => p.Enabled
+                                                        && p.PluginId == target.Plugin
+                                                        && (p.DeviceId is null || p.DeviceId == item.Address)
+                                                        && (p.ConnectorId is null || p.ConnectorId == target.Connector);
+            }
+        }
+
         Directory.CreateDirectory(settings.DirectoryPath);
+
         var json = JsonSerializer.Serialize(profiles, AppJsonContext.Default.DeviceWarningProfileArray);
         SettingsProfileStore.WriteAtomically(PathOnDisk, "{\"profiles\":" + json + "}");
 

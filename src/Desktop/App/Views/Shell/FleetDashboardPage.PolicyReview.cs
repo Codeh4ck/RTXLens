@@ -110,7 +110,7 @@ internal sealed partial class FleetDashboardPage
                     prev.IsEnabled = _policyPage > 0;
                     next.IsEnabled = (_policyPage + 1) * size < rows.Length;
 
-                    results.Children.Add(Band(Flow(prev, Caption($"Page {_policyPage + 1} of {(rows.Length - 1) / size + 1}"), next)));
+                    results.Children.Add(Band(Flow(prev, Caption($"Page {_policyPage + 1} of {((rows.Length - 1) / size) + 1}"), next)));
                     break;
                 }
             case 0:
@@ -129,7 +129,13 @@ internal sealed partial class FleetDashboardPage
         var pc = fleet.Workstations.First(p => p.LinkId == row.LinkId);
         var field = row.Field;
         var current = row.Current is { } v ? field.Format(v.Value) : "Unknown";
-        var owner = row.Target.Owner ?? "Local settings";
+
+        var managed = pc.State?.AppliedPolicy?.Settings.FirstOrDefault(s =>
+            s.Field.Target == DeploymentTarget.From(row.Target) && s.Field.Key == field.Key);
+
+        var owner = managed is null ? row.Target.Owner ?? "Local settings" :
+            managed.Field.Policy + " · " + (managed.LocalValue.HasValue ? "Local override" : Modes[(int)managed.Field.Mode]);
+
         var title = Tight(Label($"{pc.Name}   /   {TargetName(pc, row.Target)}", 13, "MutedTextBrush"), Label(field.Label, 16));
         var proposed = row.Conflict ? "Unresolved" : row.Proposed() is { } result ? field.Format(result) : "Monitor only";
         var tone = row.Conflict ? "ErrorBrush" : row.Blocker is null ? "PrimaryBrush" : "WarningBrush";

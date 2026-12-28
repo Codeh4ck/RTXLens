@@ -59,6 +59,7 @@ public sealed record FleetEndpoint(string Name, string Host, int Port, string Fi
 public sealed record FleetStatus(FleetManagementOptions Options, string Name)
 {
     public string? Issue { get; init; }
+    public AgentPolicyReport? AppliedPolicy { get; init; }
     public ApprovedSafeguard[] Safeguards { get; init; } = [];
     public bool Listening { get; init; }
     public DateTimeOffset? InvitationExpires { get; init; }

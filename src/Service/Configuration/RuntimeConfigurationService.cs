@@ -9,17 +9,18 @@ using RTXLens.Core.Utilities;
 namespace RTXLens.Service.Configuration;
 
 public sealed class RuntimeConfigurationService(
+    ILogger<RuntimeConfigurationService> logger,
     PluginRuntimeManager runtime,
     RuntimeConfigurationFile file,
-    IConfiguration bootstrap,
-    ILogger<RuntimeConfigurationService> logger) : BackgroundService, IRuntimeConfiguration
+    IConfiguration bootstrap) : BackgroundService, IRuntimeConfiguration
 {
     private readonly SemaphoreSlim _configurationSemaphoreSlim = new(1);
     private readonly AsyncSignal _reloadAsyncSignal = new();
+    private readonly string _epoch = Guid.NewGuid().ToString("N");
+
     private ConfigurationSnapshot _current = new(0, new ServiceConfiguration());
     private FileSystemWatcher? _watcher;
     private string? _observedContents;
-    private readonly string _epoch = Guid.NewGuid().ToString("N");
 
     public ConfigurationSnapshot Current => Volatile.Read(ref _current);
     public event Action? Changed;
@@ -33,6 +34,7 @@ public sealed class RuntimeConfigurationService(
         bool persistDefaults;
 
         var backup = file.Path + ".bak";
+
         if (File.Exists(file.Path) || File.Exists(backup))
         {
             try
@@ -128,7 +130,9 @@ public sealed class RuntimeConfigurationService(
             configuration.Monitoring.ConnectorProfiles = runtime.ConnectorProfiles.CreateDefaults();
         }
 
+        configuration = Fleet.PolicyConfiguration.Protect(configuration, configuration, true);
         runtime.Validate(configuration);
+
         return configuration;
     }
 
@@ -145,8 +149,15 @@ public sealed class RuntimeConfigurationService(
         }
     }
 
-    public async Task<ConfigurationSnapshot> UpdateAsync(Func<ServiceConfiguration, ServiceConfiguration> update,
-        CancellationToken cancellationToken, string? expectedVersion = null)
+    public Task<ConfigurationSnapshot> UpdateAsync(Func<ServiceConfiguration, ServiceConfiguration> update,
+        CancellationToken cancellationToken, string? expectedVersion = null) =>
+        UpdateCoreAsync(update, cancellationToken, expectedVersion, false);
+
+    internal Task<ConfigurationSnapshot> UpdateDeploymentAsync(Func<ServiceConfiguration, ServiceConfiguration> update,
+        CancellationToken token, string? expectedVersion) => UpdateCoreAsync(update, token, expectedVersion, true);
+
+    private async Task<ConfigurationSnapshot> UpdateCoreAsync(Func<ServiceConfiguration, ServiceConfiguration> update,
+        CancellationToken cancellationToken, string? expectedVersion, bool deployment)
     {
         await _configurationSemaphoreSlim.WaitAsync(cancellationToken);
 
@@ -165,6 +176,11 @@ public sealed class RuntimeConfigurationService(
             }
 
             var candidate = runtime.WarningRegistry.Migrate(RuntimeJson.Upgrade(updated));
+
+            if (!deployment)
+            {
+                candidate = Fleet.PolicyConfiguration.Protect(previous.Configuration, candidate, false);
+            }
 
             await CommitAsync(candidate, null, cancellationToken);
             return Current;
@@ -216,7 +232,11 @@ public sealed class RuntimeConfigurationService(
             var original = RuntimeJson.Deserialize(contents);
             var candidate = runtime.WarningRegistry.Migrate(runtime.MigrateConfiguration(RuntimeJson.Upgrade(original)));
 
-            await CommitAsync(candidate, contents, cancellationToken, original.SchemaVersion != candidate.SchemaVersion);
+            candidate = Fleet.PolicyConfiguration.Protect(previous.Configuration, candidate, true);
+
+            await CommitAsync(candidate, contents, cancellationToken, original.SchemaVersion != candidate.SchemaVersion
+                                                                      || (previous.Configuration.InstalledPolicy is not null &&
+                                                                          RuntimeJson.Serialize(candidate) != contents));
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

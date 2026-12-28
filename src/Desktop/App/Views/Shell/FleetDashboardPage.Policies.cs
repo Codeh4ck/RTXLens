@@ -94,6 +94,11 @@ internal sealed partial class FleetDashboardPage
         var conflicts = rows.Count(d => d.Conflict);
         var label = conflicts > 0 ? $"Policy conflicts · {conflicts}" : $"Policy settings · {rows.Length}";
 
+        if (pc.State?.AppliedPolicy is { } report)
+        {
+            label += $"  ·  {report.Settings.Length} applied  ·  {PolicyHealth(pc, report)}";
+        }
+
         return Pair(IconTitle(conflicts > 0 ? "Warning" : "Policies", label, conflicts > 0 ? "WarningBrush" : "TextBrush"),
             Choice("Review policies", false, () => ReviewPolicies(link: pc.LinkId, gpu: gpu)));
     }
@@ -134,6 +139,7 @@ internal sealed partial class FleetDashboardPage
         var conflicts = _policyPreview.Decisions.Where(d => d.Conflict).ToArray();
 
         var actions = Flow(Choice("Import", false, () => _ = PolicyFileAsync(null)),
+            Choice("Deploy all", false, () => _ = ReviewDeploymentAsync(fleet, null)),
             Choice("Review settings", false, () => ReviewPolicies()),
             IconChoice("Create policy", "Add", true, () => EditPolicy(new())));
 
@@ -223,10 +229,15 @@ internal sealed partial class FleetDashboardPage
                 Choice("Export", false, () => _ = PolicyFileAsync(policy)),
                 remove);
 
+            if (policy.Mode != PolicyMode.MonitorOnly)
+            {
+                buttons.Children.Insert(1, Choice("Deploy", false, () => _ = ReviewDeploymentAsync(fleet, policy.Id)));
+            }
+
             buttons.HorizontalAlignment = HorizontalAlignment.Right;
 
             var row = Pair(summary, buttons);
-            StackAtNarrowWidth(row, 895);
+            StackAtNarrowWidth(row, 1000);
 
             results.Children.Add(Band(row, 14));
         }

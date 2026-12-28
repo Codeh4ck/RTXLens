@@ -267,7 +267,7 @@ internal sealed partial class FleetDashboardPage
                     error, Footer(Choice("Back", false, Menu), Choice("Review change", true, () =>
                     {
                         var mw = restore ? gpu.Original : limit.Value * 1000;
-                        if (mw is not { } target || target != decimal.Truncate(target) || !restore && (target < gpu.Minimum || target >= gpu.Current))
+                        if (mw is not { } target || target != decimal.Truncate(target) || (!restore && (target < gpu.Minimum || target >= gpu.Current)))
                         {
                             SetAlert(error, "Enter a supported limit below the current value.", "error");
                             FitPage();

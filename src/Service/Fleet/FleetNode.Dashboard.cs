@@ -109,7 +109,7 @@ internal sealed partial class FleetNode
             if (sample is not { Gpus.Length: <= 128, Warnings.Length: <= 256 }
                 || sample.Gpus.Any(g => g is not { Id.Length: > 0, Name.Length: > 0 })
                 || sample.Warnings.Any(w => w is not { Source.PluginId.Length: > 0, Source.DeviceId.Length: > 0, EpisodeId.Length: > 0 and <= 512, Title.Length: > 0 } || w.EpisodeId.Contains('\0') || (w.Notify && !notifications))
-                || sample.Inspection is { } inspection && inspection is not { GpuSensors.Length: <= 128 }
+                || (sample.Inspection is { } inspection && inspection is not { GpuSensors.Length: <= 128 })
                 || sample.Monitors is { Length: > 256 }
                 || sample.Monitors?.Any(m => m is not { Source.PluginId.Length: > 0, Source.DeviceId.Length: > 0, Name.Length: > 0, Amps.Length: 6, Sensors.Length: <= 128 }) == true
                 || (!monitor && (!notifications || sample.Inspection is not null || sample.HasUnassignedMonitors
@@ -291,6 +291,7 @@ internal sealed partial class FleetNode
             {
                 Groups = Archive.Groups,
                 Policies = Archive.Policies,
+                Deployments = Archive.Deployments,
                 RetentionDays = _options.RetentionDays,
                 ArchiveChanges = Archive.Changes
             };

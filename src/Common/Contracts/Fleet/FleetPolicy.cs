@@ -200,6 +200,8 @@ public sealed record PolicyTarget(string? Plugin, string? Device, string? Connec
     string? Model, bool Astral, ImmutableArray<PolicyValue> Values)
 {
     public string? Owner { get; init; }
+    public string? ProfileId { get; init; }
+    public Guid? ApprovedBinding { get; init; }
     public string? ApprovedAction { get; init; }
     public bool Ambiguous { get; init; }
     public bool Unavailable { get; init; }

@@ -86,6 +86,7 @@ internal sealed partial class FleetNode
                 }
 
                 SessionMessageKind outcome;
+                WorkstationDeployment? deployment = null;
                 WorkstationCommand? command = null;
                 Guid? check = null;
                 DateTimeOffset? expires = null;
@@ -111,6 +112,7 @@ internal sealed partial class FleetNode
                             }
 
                             check = Reconcile(message, command is null);
+                            deployment = ExchangeDeployment(message, command is null && check is null);
                         }
 
                         var report = _reports[link];
@@ -129,6 +131,7 @@ internal sealed partial class FleetNode
                     ExpiresAt = expires,
                     IncludeDetails = details,
                     InspectionGpuId = gpuId,
+                    Deployment = deployment,
                     Command = command,
                     Challenge = message.Challenge,
                     HistorySince = historySince,

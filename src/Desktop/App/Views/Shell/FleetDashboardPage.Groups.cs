@@ -55,6 +55,13 @@ internal sealed partial class FleetDashboardPage
             ResetPolicies();
         }
 
+        if (tab != SectionTab.Deployments)
+        {
+            _deploymentId = null;
+            _deploymentDetails = [];
+            _deploymentError = null;
+        }
+
         _tab = tab;
         _groupId = group;
 

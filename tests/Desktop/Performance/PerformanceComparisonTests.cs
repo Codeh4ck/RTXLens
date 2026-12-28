@@ -168,7 +168,7 @@ internal static class PerformanceComparisonTests
             Series(SensorComponent.GpuCore, SensorMetric.Temperature, "gpu", [new(0, 50), new(10, comparison ? 65 : 75)]),
             .. Enumerable.Range(1, 6).Select(pin =>
                 Series(SensorComponent.GpuPin, SensorMetric.Current, "connector", [new(0, 3),
-                    new(10, 3 + pin * (comparison ? 0.5 : 1))], pin))]);
+                    new(10, 3 + (pin * (comparison ? 0.5 : 1)))], pin))]);
     }
 
     private static PerformanceChartFrame Build(PerformanceSeries[] series) =>

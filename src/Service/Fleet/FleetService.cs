@@ -27,6 +27,12 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     public Task<FleetDashboard> GetFleetDashboardAsync(Guid? details, CancellationToken token, string? gpuId, bool liveOnly) =>
         WithControlAsync(() => Task.FromResult(Manager.Dashboard(details, gpuId, liveOnly)), token);
 
+    public Task<WorkstationDeployment[]> ReadDeploymentAsync(Guid id, CancellationToken token) =>
+        WithControlAsync(() => Task.FromResult(Manager.ReadDeployment(id)), token);
+
+    public Task DeployAsync(DeploymentRequest request, CancellationToken token) =>
+        WithControlAsync(() => { Manager.Deploy(request); return Task.CompletedTask; }, token);
+
     public Task<FleetPolicy> SavePolicyAsync(FleetPolicy policy, CancellationToken token) =>
         WithControlAsync(() => Task.FromResult(Manager.SavePolicy(policy)), token);
 
@@ -55,7 +61,16 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
         WithControlAsync(() =>
         {
             var status = _node?.Status() ?? new FleetStatus(configuration.Current.Configuration.FleetManagement, Environment.MachineName) { Issue = _issue };
-            return Task.FromResult(status.Manager is null ? status : status with { Safeguards = actions.Safeguards() });
+
+            return Task.FromResult(status.Manager is null
+                ? status
+                : status with
+                {
+                    Safeguards = actions.Safeguards(),
+                    AppliedPolicy = configuration.Current.Configuration.InstalledPolicy is { } policy && policy.Link == status.Manager.LinkId
+                        ? policy.Report()
+                        : null
+                });
         }, token);
 
     public Task ConfigureFleetRolesAsync(FleetManagementOptions options, CancellationToken token) =>
@@ -99,8 +114,12 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     public Task RevokeWorkstationAsync(Guid linkId, CancellationToken token) =>
         WithControlAsync(() => { Manager.RevokeWorkstation(linkId); return Task.CompletedTask; }, token);
 
-    public Task LeaveFleetAsync(Guid linkId, CancellationToken token) =>
-        WithControlAsync(() => Agent.LeaveFleetAsync(linkId, token), token);
+    public Task EditLocalSettingAsync(LocalPolicyEdit edit, CancellationToken token) =>
+        WithControlAsync(() => actions.EditLocalSettingAsync(telemetry, Agent.Status().Manager?.LinkId ??
+            throw new ArgumentException("No manager is paired."), edit, token), token);
+
+    public Task LeaveFleetAsync(Guid linkId, CancellationToken token, bool restore = false) =>
+        WithControlAsync(() => Agent.LeaveFleetAsync(linkId, token, restore), token);
 
     public Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token, Guid[]? approvedBindings = null) =>
         WithControlAsync(() => { Agent.SetManagerPermissions(linkId, permissions, approvedBindings); return Task.CompletedTask; }, token);
@@ -129,22 +148,22 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     private async Task ApplyAsync(bool force)
     {
         var options = configuration.Current.Configuration.FleetManagement;
-        if (!force && options == _active && (_node is null || DateTimeOffset.UtcNow < _renew))
-        {
-            return;
-        }
 
-        if (!force && _node is not null && _active is { ManagerEnabled: true } active &&
-            (active with { RetentionDays = options.RetentionDays }) == options && DateTimeOffset.UtcNow < _renew)
+        switch (force)
         {
-            _node.PruneStorage(options.RetentionDays);
-            _active = options;
-            return;
+            case false when options == _active && (_node is null || DateTimeOffset.UtcNow < _renew):
+                return;
+            case false when _node is not null && _active is { ManagerEnabled: true } active
+                                              && active with { RetentionDays = options.RetentionDays } == options
+                                              && DateTimeOffset.UtcNow < _renew:
+                _node.PruneStorage(options.RetentionDays);
+                _active = options;
+                return;
         }
 
         if (_node is not null && _active is { Enabled: true, ManagerEnabled: true } current
-            && current.AgentEnabled != options.AgentEnabled && (current with { AgentEnabled = options.AgentEnabled }) == options
-            && DateTimeOffset.UtcNow < _renew)
+                              && current.AgentEnabled != options.AgentEnabled && (current with { AgentEnabled = options.AgentEnabled }) == options
+                              && DateTimeOffset.UtcNow < _renew)
         {
             _node.SetAgentEnabled(options.AgentEnabled);
             _active = options;
@@ -182,6 +201,8 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         configuration.Changed += Changed;
+        telemetry.WarningChanged += Changed;
+
         try
         {
             while (!stoppingToken.IsCancellationRequested)
@@ -192,8 +213,23 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
                 try
                 {
                     await ApplyAsync(false);
+
                     if (_node is not null)
                     {
+                        if (_active is { AgentEnabled: true }
+                            && configuration.Current.Configuration.InstalledPolicy is { } policy
+                            && policy.Settings.Any(s => s.Binding.HasValue))
+                        {
+                            try
+                            {
+                                await _node.CheckApprovedReactionsAsync(policy, stoppingToken);
+                            }
+                            catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+                            {
+                                logger.LogError(error, "Could not verify an approved policy reaction");
+                            }
+                        }
+
                         var remaining = _renew - DateTimeOffset.UtcNow;
                         if (_active is { ManagerEnabled: true } or { AgentEnabled: true })
                         {
@@ -229,8 +265,10 @@ internal sealed class FleetService(IRuntimeConfiguration configuration, RuntimeC
         finally
         {
             configuration.Changed -= Changed;
+            telemetry.WarningChanged -= Changed;
 
             await _fleetControlSemaphoreSlim.WaitAsync(CancellationToken.None);
+
             try
             {
                 if (_node is not null)

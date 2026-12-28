@@ -28,7 +28,7 @@ internal sealed partial class PerformanceComparisonWindow
         foreach (var selection in _selections.Where(item => item.Selected)
                      .OrderByDescending(item => item.Choice.Metric.Metric == Contracts.Enums.SensorMetric.FrameTime))
         {
-            if (selection.Choice.CanPair && !selection.Paired || selection.Baseline is null && selection.Comparison is null)
+            if ((selection.Choice.CanPair && !selection.Paired) || (selection.Baseline is null && selection.Comparison is null))
             {
                 _plots.Children.Add(DashboardSection(selection.Choice.Name, null,
                     Caption("Choose the recorded sources in the metric options.")));

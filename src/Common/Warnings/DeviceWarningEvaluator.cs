@@ -8,7 +8,8 @@ using RTXLens.Contracts.Warnings;
 
 namespace RTXLens.Warnings;
 
-public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?> findHardware,
+public sealed class DeviceWarningEvaluator(
+    Func<string, PluginHardwareMetadata?> findHardware,
     Func<string, string?, bool>? includeConnector = null)
 {
     private readonly Dictionary<(string ProfileId, string? ConnectorId, string DeviceId), TargetState> _targets = [];
@@ -28,14 +29,17 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
         var shutdowns = new List<WarningShutdownCandidate>();
         var pinLimits = new Dictionary<(string PluginId, string DeviceId, string? ConnectorId), double>();
 
-        var alerts = snapshot.Alerts.Where(alert => findHardware(alert.PluginId)?.PinProfiles is not { UpdateDetectionFlags: true } support
-                                                    || (alert.Kind != support.OvercurrentAlert && alert.Kind != support.ImbalanceAlert)).ToList();
+        var alerts = snapshot.Alerts
+            .Where(alert => findHardware(alert.PluginId)?.PinProfiles is not { UpdateDetectionFlags: true } support
+                                                    || (alert.Kind != support.OvercurrentAlert && alert.Kind != support.ImbalanceAlert))
+            .ToList();
 
         var seen = new HashSet<(string ProfileId, string? ConnectorId, string DeviceId)>();
         var groups = snapshot.AllSensors().Where(IsPinReading).ToLookup(reading => reading.Identity.PluginId);
 
-        foreach (var (profile, isConnectorDefault, includeConnectorInId, deviceId) in ExpandDevices())
+        foreach (var (original, isConnectorDefault, includeConnectorInId, deviceId) in ExpandDevices())
         {
+            var profile = original;
             if (includeConnector?.Invoke(profile.PluginId, profile.ConnectorId) == false)
             {
                 continue;
@@ -49,7 +53,7 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
 
             var readings = groups[profile.PluginId]
                 .Where(reading => reading.Identity.DeviceId == deviceId
-                    && (support.Connectors.Length == 0 || reading.Identity.ConnectorId == profile.ConnectorId))
+                                  && (support.Connectors.Length == 0 || reading.Identity.ConnectorId == profile.ConnectorId))
                 .ToArray();
 
             var targetKey = (profile.Id, profile.ConnectorId, deviceId);
@@ -64,9 +68,9 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
                 : [];
 
             if (isConnectorDefault && profiles.Any(other => other.Enabled && other.Id != profile.Id
-                    && other.PluginId == profile.PluginId
-                    && (other.ConnectorId is null || other.ConnectorId == profile.ConnectorId)
-                    && (other.DeviceId is null || other.DeviceId == deviceId)))
+                                                                          && other.PluginId == profile.PluginId
+                                                                          && (other.ConnectorId is null || other.ConnectorId == profile.ConnectorId)
+                                                                          && (other.DeviceId is null || other.DeviceId == deviceId)))
             {
                 continue;
             }
@@ -74,6 +78,12 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
             var limits = profile.Limits ?? (support.UseAutomaticLimits
                 ? deviceDefaults?.GetValueOrDefault(deviceId) ?? automaticLimits
                 : defaults);
+
+            if (configuration.InstalledPolicy is { } installed)
+            {
+                profile = installed.ApplyConnector(profile, deviceId, limits);
+                limits = profile.Limits ?? limits;
+            }
 
             var state = previous;
 
@@ -195,7 +205,7 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
                 contributions.Add(new(definition, observation, profile.NotificationPolicy
                                                                ?? (support.LegacyWarningIds.TryGetValue(kind, out var legacyId)
                                                                    ? configuration.Warnings.Overrides.GetValueOrDefault(legacyId)
-                                                                   : null)));
+                                                                   : null)) { EvaluatedProfile = profile });
 
                 if (profile.ShutdownAfterSeconds is not null)
                 {
@@ -235,10 +245,8 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
                 AdditionalSensors = [.. snapshot.AdditionalSensors.Select(UpdateDetectionFlag)],
                 PinWarningLimits =
                 [
-                    .. pinLimits.Select(entry => new PinWarningLimit(entry.Key.PluginId, entry.Key.DeviceId, entry.Value)
-                    {
-                        ConnectorId = entry.Key.ConnectorId
-                    })
+                    .. pinLimits.Select(entry =>
+                        new PinWarningLimit(entry.Key.PluginId, entry.Key.DeviceId, entry.Value) { ConnectorId = entry.Key.ConnectorId })
                 ]
             }, contributions, shutdowns);
 
@@ -291,7 +299,8 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
 
         SensorReading UpdateDetectionFlag(SensorReading reading)
         {
-            if (findHardware(reading.Identity.PluginId)?.PinProfiles is not { UpdateDetectionFlags: true } support || reading.Quality != ReadingQuality.Valid)
+            if (findHardware(reading.Identity.PluginId)?.PinProfiles is not { UpdateDetectionFlags: true } support ||
+                reading.Quality != ReadingQuality.Valid)
             {
                 return reading;
             }
@@ -301,7 +310,10 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
             {
                 SensorMetric.OvercurrentDetected => reading with
                 {
-                    Value = active.Any(alert => alert.Kind == support.OvercurrentAlert && alert.Pins.Any(pin => pin.Channel == reading.Identity.Channel)) ? 1 : 0
+                    Value = active.Any(alert =>
+                        alert.Kind == support.OvercurrentAlert && alert.Pins.Any(pin => pin.Channel == reading.Identity.Channel))
+                        ? 1
+                        : 0
                 },
                 SensorMetric.ImbalanceDetected => reading with { Value = active.Any(alert => alert.Kind == support.ImbalanceAlert) ? 1 : 0 },
                 _ => reading
@@ -342,7 +354,10 @@ public sealed class DeviceWarningEvaluator(Func<string, PluginHardwareMetadata?>
     }
 }
 
-public sealed record DeviceWarningEvaluation(SensorSnapshot Snapshot, IReadOnlyList<ConfiguredWarning> Warnings, IReadOnlyList<WarningShutdownCandidate> Shutdowns);
+public sealed record DeviceWarningEvaluation(
+    SensorSnapshot Snapshot,
+    IReadOnlyList<ConfiguredWarning> Warnings,
+    IReadOnlyList<WarningShutdownCandidate> Shutdowns);
 
 public sealed record WarningShutdownCandidate(
     string Key,

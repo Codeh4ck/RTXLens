@@ -35,15 +35,15 @@ internal sealed class SimulatedNvidiaHardwareSource(IEnumerable<DebugGpu> cards,
         }
 
         var memory = device.IsAstral ? 32768 : 16384;
-        var used = memory * (0.1f + card.Usage * 0.006f);
+        var used = memory * (0.1f + (card.Usage * 0.006f));
         var duty = card.CoreC < 45 ? 0 : Math.Clamp(card.CoreC - 15, 30, 100);
         var idle = card.Usage < 5;
 
         return
         [
             new("GPU Hot Spot", SensorType.Temperature, 0, card.CoreC + 8),
-            new("GPU Core Voltage", SensorType.Voltage, 0, 0.8f + card.Usage * 0.0025f),
-            new("GPU Core", SensorType.Clock, 0, idle ? 315 : 2400 + card.Usage * 4),
+            new("GPU Core Voltage", SensorType.Voltage, 0, 0.8f + (card.Usage * 0.0025f)),
+            new("GPU Core", SensorType.Clock, 0, idle ? 315 : 2400 + (card.Usage * 4)),
             new("GPU Memory", SensorType.Clock, 0, idle ? 405 : 15001),
             new("GPU Memory Total", SensorType.SmallData, 0, memory),
             new("GPU Memory Used", SensorType.SmallData, 0, used),
@@ -81,8 +81,8 @@ internal sealed class SimulatedNvidiaHardwareSource(IEnumerable<DebugGpu> cards,
 
     public NvidiaSensor[] ReadDomainClocks(NvidiaDevice device) =>
     [
-        new("GPU Crossbar", SensorType.Clock, 0, 885 + Find(device.Id).Usage * 10),
-        new("GPU System", SensorType.Clock, 0, 660 + Find(device.Id).Usage * 10)
+        new("GPU Crossbar", SensorType.Clock, 0, 885 + (Find(device.Id).Usage * 10)),
+        new("GPU System", SensorType.Clock, 0, 660 + (Find(device.Id).Usage * 10))
     ];
 
     public NvidiaDiagnostics Read(string deviceId)

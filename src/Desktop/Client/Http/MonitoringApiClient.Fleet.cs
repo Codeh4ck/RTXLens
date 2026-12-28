@@ -40,6 +40,21 @@ public sealed partial class MonitoringApiClient
     public Task<FleetStatus> GetFleetStatusAsync(CancellationToken token) =>
         GetAsync(ServiceRoutes.FleetStatus, ClientJsonContext.Default.FleetStatus, token);
 
+    public Task<WorkstationDeployment[]> GetFleetDeploymentAsync(Guid id, CancellationToken token) =>
+        GetAsync($"{ServiceRoutes.FleetDeployments}/{id}", ClientJsonContext.Default.WorkstationDeploymentArray, token);
+
+    public async Task DeployFleetPoliciesAsync(DeploymentRequest request, CancellationToken token)
+    {
+        using var response = await http.PostAsJsonAsync(ServiceRoutes.FleetDeployments, request, ClientJsonContext.Default.DeploymentRequest, token);
+        await EnsureSuccessAsync(response, token);
+    }
+
+    public async Task EditLocalPolicyAsync(LocalPolicyEdit edit, CancellationToken token)
+    {
+        using var response = await http.PutAsJsonAsync(ServiceRoutes.FleetDeployments + "/local", edit, ClientJsonContext.Default.LocalPolicyEdit, token);
+        await EnsureSuccessAsync(response, token);
+    }
+
     public async Task<FleetPolicy> SaveFleetPolicyAsync(FleetPolicy policy, CancellationToken token)
     {
         using var response = await http.PutAsJsonAsync(ServiceRoutes.FleetPolicies, policy, ClientJsonContext.Default.FleetPolicy, token);
@@ -107,7 +122,7 @@ public sealed partial class MonitoringApiClient
     public Task ConfirmManagerAsync(Guid linkId, CancellationToken token) => PostAsync($"{ServiceRoutes.FleetEnrollment}/{linkId}/confirm", token);
     public Task ApproveWorkstationAsync(Guid linkId, CancellationToken token) => PostAsync($"{ServiceRoutes.FleetWorkstations}/{linkId}/approve", token);
     public Task RevokeWorkstationAsync(Guid linkId, CancellationToken token) => DeleteAsync($"{ServiceRoutes.FleetWorkstations}/{linkId}", token);
-    public Task LeaveFleetAsync(Guid linkId, CancellationToken token) => DeleteAsync($"{ServiceRoutes.FleetEnrollment}/{linkId}", token);
+    public Task LeaveFleetAsync(Guid linkId, CancellationToken token, bool restore = false) => DeleteAsync($"{ServiceRoutes.FleetEnrollment}/{linkId}?restore={restore}", token);
 
     public async Task SetManagerPermissionsAsync(Guid linkId, FleetPermissions permissions, CancellationToken token, Guid[]? approvedBindings = null)
     {

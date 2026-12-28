@@ -164,7 +164,7 @@ public static class PerformanceRecordingFile
 
                 if (points > 4_000_000 || !double.IsFinite(sample.Seconds) || sample.Seconds < 0
                     || sample.Seconds < previous || sample.Seconds > session.DurationSeconds + 0.1
-                    || (sample.Value is { } value && (!double.IsFinite(value) || trace.IsFrameTime && value is not (> 0 and <= 2000))))
+                    || (sample.Value is { } value && (!double.IsFinite(value) || (trace.IsFrameTime && value is not (> 0 and <= 2000)))))
                 {
                     throw new InvalidDataException("The recording contains invalid or excessive samples.");
                 }

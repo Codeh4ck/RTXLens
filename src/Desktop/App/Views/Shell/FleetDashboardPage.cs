@@ -20,6 +20,7 @@ internal sealed partial class FleetDashboardPage : UserControl
         Workstations,
         Groups,
         Policies,
+        Deployments,
         Warnings,
         History,
         Activity
@@ -86,6 +87,11 @@ internal sealed partial class FleetDashboardPage : UserControl
     {
         yield return dashboard.Manager;
 
+        foreach (var deployment in dashboard.Deployments)
+        {
+            yield return (deployment.Id, deployment.LinkId, deployment.Status, deployment.Updated, deployment.CanRollback);
+        }
+
         foreach (var policy in dashboard.Policies)
         {
             yield return policy with { Settings = [] };
@@ -113,6 +119,7 @@ internal sealed partial class FleetDashboardPage : UserControl
 
         foreach (var pc in dashboard.Workstations)
         {
+            yield return (pc.State?.AppliedPolicy?.Applied, pc.State?.AppliedPolicy?.Drift);
             yield return (pc.LinkId, pc.Name, pc.Host, pc.Permissions, pc.Connection, pc.Telemetry is null, Health(pc));
 
             if (dashboard.Policies.Length > 0 || _tab == SectionTab.Policies)
@@ -263,7 +270,7 @@ internal sealed partial class FleetDashboardPage : UserControl
         var controls = Flow();
         controls.HorizontalAlignment = HorizontalAlignment.Right;
 
-        if (_tab is not (SectionTab.Groups or SectionTab.Policies) && selected is null)
+        if (_tab is not (SectionTab.Groups or SectionTab.Policies or SectionTab.Deployments) && selected is null)
         {
             controls.Children.Add(GroupSelector(dashboard.Groups));
         }
@@ -349,7 +356,7 @@ internal sealed partial class FleetDashboardPage : UserControl
         {
             var button = Choice(tab.ToString(), _tab == tab, () =>
             {
-                NavigateTo(tab, tab is SectionTab.Groups or SectionTab.Policies ? null : _groupId);
+                NavigateTo(tab, tab is SectionTab.Groups or SectionTab.Policies or SectionTab.Deployments ? null : _groupId);
             });
 
             AutomationProperties.SetName(button, tab.ToString());
@@ -360,6 +367,7 @@ internal sealed partial class FleetDashboardPage : UserControl
             var countBadge = tab switch
             {
                 SectionTab.Warnings => warnings.Length,
+                SectionTab.Deployments => dashboard.Deployments.Count(d => d.Status is DeploymentStatus.Pending or DeploymentStatus.Sending),
                 SectionTab.Policies => _policyPreview.Decisions.Count(d => d.Conflict),
                 _ => 0
             };
@@ -493,6 +501,7 @@ internal sealed partial class FleetDashboardPage : UserControl
 
         var path = icon switch
         {
+            "Deployments" => "M12,16 V3 M6,9 L12,3 L18,9 M3,15 V21 H21 V15",
             "Policies" => "M5,3 H19 V21 H5 Z M8,8 H16 M8,12 H16 M8,16 H13",
             "Groups" => "M2,5 H9 L12,8 H22 V20 H2 Z M2,11 H22",
             "Edit" => "M3,16 L16,3 L21,8 L8,21 H3 Z M13,6 L18,11",
@@ -545,6 +554,9 @@ internal sealed partial class FleetDashboardPage : UserControl
         {
             case SectionTab.Workstations:
                 Workstations(dashboard, _results);
+                break;
+            case SectionTab.Deployments:
+                Deployments(dashboard, _results);
                 break;
             case SectionTab.Policies:
                 Policies(dashboard, _results);

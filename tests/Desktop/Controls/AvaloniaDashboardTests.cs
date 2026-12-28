@@ -401,6 +401,7 @@ internal static class AvaloniaDashboardTests
         FleetArchiveQuery? selection = null;
         string? acknowledged = null;
         FleetGroup? saved = null;
+        WorkstationDeployment[] deploymentRows = [];
         FleetPolicy? savedPolicy = null;
         Guid? deleted = null;
         var sent = new List<WorkstationCommand>();
@@ -416,6 +417,11 @@ internal static class AvaloniaDashboardTests
         };
         using var shell = CreateShell(address => new HttpClient(new JsonResponseHandler(request =>
         {
+            if (request.RequestUri?.AbsolutePath.StartsWith("/fleet/deployments/") == true)
+            {
+                return System.Text.Json.JsonSerializer.Serialize(deploymentRows, ClientJsonContext.Default.WorkstationDeploymentArray);
+            }
+
             if (request.RequestUri?.AbsolutePath.EndsWith("/acknowledge") == true)
             {
                 acknowledged = request.RequestUri.Query;
@@ -498,7 +504,7 @@ internal static class AvaloniaDashboardTests
                 sensors.Add(new(supply ? SensorComponent.PsuPin : SensorComponent.GpuPin, SensorMetric.Current, SensorUnit.Amperes, current, index + 1));
                 if (!supply)
                 {
-                    var volts = index == 3 && source.PluginId == "wireview-pro2" ? 11.24 : 12.02 - 0.01 * index;
+                    var volts = index == 3 && source.PluginId == "wireview-pro2" ? 11.24 : 12.02 - (0.01 * index);
                     sensors.Add(new(SensorComponent.GpuPin, SensorMetric.Voltage, SensorUnit.Volts, volts, index + 1));
                     sensors.Add(new(SensorComponent.GpuPin, SensorMetric.Power, SensorUnit.Watts, current * volts, index + 1));
                 }
@@ -626,7 +632,7 @@ internal static class AvaloniaDashboardTests
         }
         for (var i = 0; i < 16; i++)
         {
-            var start = now.AddDays(-2 - i / 3).AddHours(-(i % 3));
+            var start = now.AddDays(-2 - (i / 3)).AddHours(-(i % 3));
             var item = render.History[i % 2] with { Id = Guid.NewGuid(), StartedAt = start, EndedAt = start.AddMinutes(2) };
             archive.Add(new(render.LinkId, new(start, item.Id.ToString()), Incident: item));
         }
@@ -1280,6 +1286,67 @@ internal static class AvaloniaDashboardTests
             window.Height = 1480;
             Capture("policy-compact");
             window.Width = 1340;
+            window.Height = 1020;
+            var pcs = Enumerable.Range(1, 5).Select(i => station with
+            {
+                LinkId = Guid.NewGuid(), Name = $"RENDER-{i:00}", Permissions = FleetPermissions.All,
+                Connection = i == 4 ? FleetConnection.Offline : FleetConnection.Connected,
+                Telemetry = i == 4 ? null : sample with { Gpus = [sample.Gpus[0] with { CoreCelsius = i == 3 ? 83 : 68 }], Warnings = i == 3 ? [core] : [] },
+                State = station.State! with { PolicyTargets = [station.State.PolicyTargets[1] with
+                {
+                    Model = i == 5 ? "RTX 4080" : "RTX 5090",
+                    Values = [new(PolicySetting.Core, 85), new(PolicySetting.Memory, 90)]
+                }] }
+            }).ToArray();
+            var batch = policyFleet with { Workstations = pcs, Policies = [groupPolicy with { GroupId = null }] };
+            var plans = DeploymentPreview.Review(batch);
+            TestAssert.True(plans.Length == 5 && plans.Count(p => p.Blocker is null) == 4 && plans[3].Offline &&
+                plans[4].Blocker is not null, "Offline and incompatible GPU selection changed.");
+            window.UpdateFleet(batch);
+            window.Height = 1100;
+            Click("Deploy all");
+            Dispatcher.UIThread.RunJobs();
+            var review = window.OwnedWindows.Single(w => w.Title == "Review deployment");
+            TestAssert.Equal(2, review.GetVisualDescendants().OfType<CheckBox>().Count(c => c.IsChecked == true));
+            AvaloniaControlsTests.Capture(review, screenshots, "fleet-deployment-review.png");
+            review.Close();
+            var batchId = Guid.NewGuid();
+            var rows = plans.Take(4).Select((p,i) => new WorkstationDeployment(batchId, p.LinkId, p.Name,
+                "Render protection", now, now, p.Changes, new string('A', 64),
+                i == 3 ? DeploymentStatus.Pending : i == 2 ? DeploymentStatus.Blocked : DeploymentStatus.Applied,
+                i == 3 ? "Awaiting reconnect" : i == 2 ? "Enforcement permission required" : "Agent validated and applied the settings")
+                { CanRollback = i < 2 }).ToArray();
+            pcs[0] = pcs[0] with { State = pcs[0].State! with { AppliedPolicy =
+                new(batchId, rows[0].Checksum, now, [new(rows[0].Changes[0], null)]),
+                PolicyTargets = [pcs[0].State!.PolicyTargets[0] with { Values = [new(PolicySetting.Core, 80)] }] } };
+            deploymentRows = rows;
+            window.UpdateFleet(batch with { Deployments = [.. rows.Select(r => r with { Changes = [] })] });
+            Click("Deployments");
+            Capture("deployments");
+            Click("Details");
+            AvaloniaControlsTests.PumpUntil(() => Shows("In sync"));
+            window.Height = 1350;
+            Capture("deployment-details");
+            Click("Retry");
+            Dispatcher.UIThread.RunJobs();
+            var retry = window.OwnedWindows.Single(w => w.Title == "Retry");
+            AvaloniaControlsTests.Capture(retry, screenshots, "fleet-deployment-retry.png");
+            retry.Close();
+            Click("Cancel deployment");
+            Dispatcher.UIThread.RunJobs();
+            var cancelQueue = window.OwnedWindows.Single(w => w.Title == "Cancel deployment");
+            AvaloniaControlsTests.Capture(cancelQueue, screenshots, "fleet-deployment-cancel.png");
+            cancelQueue.Close();
+            Click("Roll back");
+            Dispatcher.UIThread.RunJobs();
+            var rollback = window.OwnedWindows.Single(w => w.Title == "Roll back");
+            AvaloniaControlsTests.Capture(rollback, screenshots, "fleet-deployment-rollback.png");
+            rollback.Close();
+            Click("All deployments");
+            Click("View policies");
+            Click("Review settings");
+            Capture("deployment-owner");
+            Click("Back to policies");
             ClickShellAction(window, "Manage PCs");
             window.UpdateLayout();
             TestAssert.True(window.GetVisualDescendants().OfType<FleetView>().Any(), "Manage PCs did not open Fleet configuration.");
@@ -1324,6 +1391,16 @@ internal static class AvaloniaDashboardTests
         Capture(agent with { Manager = peer with { Name = manager.Name, Host = "192.168.1.40", Connection = FleetConnection.Pending, ComparisonCode = "482716" } }, "fleet-pending.png");
         Capture(agent with { Manager = peer with { Name = manager.Name, Host = "192.168.1.40", Connection = FleetConnection.Connected } },
             "fleet-permissions.png");
+        var gpu = new DeploymentTarget("generic-nvidia", "gpu1", null, "gpu1");
+        Capture(agent with
+        {
+            Manager = peer with { Name = manager.Name, Host = "192.168.1.40", Connection = FleetConnection.Connected, Permissions = FleetPermissions.All },
+            AppliedPolicy = new(Guid.NewGuid(), new string('A', 64), DateTimeOffset.UtcNow,
+            [
+                new(new(gpu, "ROG Astral RTX 5090", PolicySetting.Core, 85, 80, "Render protection", PolicyMode.Enforced, false), null),
+                new(new(gpu, "ROG Astral RTX 5090", PolicySetting.Memory, 90, 85, "VRAM limits", PolicyMode.Managed, true), 82)
+            ])
+        }, "fleet-managed-settings.png");
 
         Capture(manager with { Agents = [peer with { Connection = FleetConnection.Pending, ComparisonCode = "482716" }] },
             "fleet-approval.png");
@@ -1419,7 +1496,11 @@ internal static class AvaloniaDashboardTests
                 {
                     var controls = All<ToggleSwitch>().Where(t => AutomationProperties.GetName(t) != "Allow LAN discovery during pairing").ToArray();
                     TestAssert.Equal(15, controls.Length);
-                    TestAssert.Equal("View live readings", AutomationProperties.GetName(controls.Single(t => t.IsChecked == true)));
+                    if (file != "fleet-managed-settings.png")
+                    {
+                        TestAssert.Equal("View live readings", AutomationProperties.GetName(controls.Single(t => t.IsChecked == true)));
+                    }
+
                     TestAssert.False(Ready("Save permissions"), "Unchanged permissions can be saved.");
                 }
                 if (file == "fleet-manager.png")
@@ -1471,6 +1552,14 @@ internal static class AvaloniaDashboardTests
                     AvaloniaControlsTests.PumpUntil(() => All<TextBlock>().Any(b => b.Text == "Ready for LAN search"));
                     TestAssert.True(status.Options.DiscoveryEnabled && Ready("Copy invitation"), "LAN pairing did not restart.");
                     Screenshot("fleet-lan.png");
+                }
+                if (file == "fleet-managed-settings.png")
+                {
+                    Action("Unpair").Command!.Execute(null);
+                    Dispatcher.UIThread.RunJobs();
+                    var disconnect = window.OwnedWindows.Single(w => w.Title == "Disconnect manager");
+                    AvaloniaControlsTests.Capture(disconnect, screenshots, "fleet-restore-on-leave.png");
+                    disconnect.Close();
                 }
                 if (file == "fleet-permissions.png")
                 {

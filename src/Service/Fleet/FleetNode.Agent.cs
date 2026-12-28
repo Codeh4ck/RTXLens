@@ -209,6 +209,7 @@ internal sealed partial class FleetNode
                         timeout.CancelAfter(FleetProtocol.Timeout);
 
                         WorkstationResult? resultMessage = null;
+                        DeploymentResult? deploymentResult = null;
                         CommandOutcome? receipt = null;
 
                         if (reply.CheckOutcome is { } check)
@@ -228,6 +229,34 @@ internal sealed partial class FleetNode
 
                             resultMessage = await ExecuteOnceAsync(manager, command, reply.ExpiresAt, timeout.Token);
                         }
+                        else if (reply.Deployment is { } deployment)
+                        {
+                            if (message.Kind != SessionMessageKind.Heartbeat
+                                || reply.Challenge != message.Challenge
+                                || System.Diagnostics.Stopwatch.GetElapsedTime(sent) >= ReportLifetime)
+                            {
+                                throw new InvalidDataException("Stale deployment request.");
+                            }
+
+                            await _agentDeploymentSemaphoreSlim.WaitAsync(timeout.Token);
+
+                            try
+                            {
+                                using (_fleetStateLock.EnterScope())
+                                {
+                                    if (!_options.AgentEnabled || manager != State.Manager)
+                                    {
+                                        throw new InvalidDataException("Agent enrollment changed.");
+                                    }
+                                }
+
+                                deploymentResult = await _actions.ApplyDeploymentAsync(manager, deployment, _telemetry, timeout.Token);
+                            }
+                            finally
+                            {
+                                _agentDeploymentSemaphoreSlim.Release();
+                            }
+                        }
                         else if (message.Kind == SessionMessageKind.Heartbeat && !reports.More)
                         {
                             await _telemetry.WaitForUpdateAsync(timeout.Token);
@@ -235,7 +264,7 @@ internal sealed partial class FleetNode
 
                         message = reports.Next(message, reply, resultMessage, timeout.Token) with
                         {
-                            ReceiptId = reply.CheckOutcome, Receipt = receipt
+                            DeploymentResult = deploymentResult, ReceiptId = reply.CheckOutcome, Receipt = receipt
                         };
                     }
                 }

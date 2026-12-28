@@ -33,12 +33,12 @@ internal sealed partial class FleetView
     ];
 
     private readonly ContentControl _permissionsAlert = Alert();
+    private readonly HashSet<Guid> _approvedBindings = [];
 
     private Guid? _editingLink;
     private FleetPermissions _rights;
     private FleetPermissions _savedRights;
     private Guid[] _savedBindings = [];
-    private readonly HashSet<Guid> _approvedBindings = [];
 
     private static Control Badge(FleetPeer peer) =>
         Message(peer.Connection == FleetConnection.Pending ? "Awaiting approval" : peer.Connection.ToString(),
@@ -294,12 +294,20 @@ internal sealed partial class FleetView
                 Render(_status!);
             }), RemoveButton(pending ? "Cancel request" : "Unpair", async () =>
             {
-                if (TopLevel.GetTopLevel(this) is Window owner && await ConfirmAsync(owner, "Disconnect manager",
-                    $"Stop sharing with {peer.Name} and remove this pairing?", "Disconnect"))
+                var restore = new CheckBox { Content = "Restore settings from before management", IsChecked = true };
+                var prompt = Stack(Caption($"Stop sharing with {peer.Name} and remove this pairing?"));
+
+                if (status.AppliedPolicy is { Settings.Length: > 0 })
+                {
+                    prompt.Children.Add(restore);
+                    prompt.Children.Add(Caption("Clear this option to keep current values as local settings."));
+                }
+
+                if (TopLevel.GetTopLevel(this) is Window owner && await ConfirmAsync(owner, "Disconnect manager", prompt, "Disconnect"))
                 {
                     await RunAsync(_managerAlert, async api =>
                     {
-                        await api.LeaveFleetAsync(peer.LinkId, Shell.StopToken);
+                        await api.LeaveFleetAsync(peer.LinkId, Shell.StopToken, status.AppliedPolicy is not null && restore.IsChecked == true);
                         _joining = true;
 
                         await RefreshPanelsAsync(api);
@@ -318,8 +326,72 @@ internal sealed partial class FleetView
 
         if (!pending && peer.Connection != FleetConnection.Rejected && peer.ComparisonCode is null)
         {
+            if (status.AppliedPolicy is { Settings.Length: > 0 } report)
+            {
+                _content.Children.Add(ManagedSettings(report));
+            }
+
             _content.Children.Add(PermissionsEditor(peer, status.Safeguards));
         }
+    }
+
+    private SectionPanel ManagedSettings(AgentPolicyReport report)
+    {
+        var panel = Stack(Caption($"Applied {report.Applied.LocalDateTime:g}   ·   Deployment {report.Id}"));
+
+        foreach (var (field, localValue) in report.Settings)
+        {
+            var spec = PolicyField.For(field.Key);
+            var editable = field.CanOverride || field.Mode == PolicyMode.CopyOnce;
+
+            var mode = field.Mode == PolicyMode.CopyOnce
+                ? "Local copy"
+                : localValue.HasValue ? "Local override" : editable ? "Override allowed" : "Locked by manager";
+
+            var row = Actions(Title($"{field.Name}   ·   {spec.Label}", size: 14),
+                Caption($"{field.Policy}   ·   {mode}"), Title(spec.Format(localValue ?? field.Value), size: 14));
+
+            if (editable)
+            {
+                var value = new NumericUpDown
+                {
+                    Width = 112,
+                    Minimum = (decimal)spec.Minimum,
+                    Maximum = (decimal)spec.Maximum,
+                    Increment = (decimal)spec.Step,
+                    Value = (decimal)(localValue ?? field.Value)
+                };
+
+                var toggle = Switch(spec.Label);
+                toggle.IsChecked = Math.Abs((localValue ?? field.Value) - 1) < 0.001;
+
+                row.Children.Add(spec.Toggle ? toggle : value);
+
+                row.Children.Add(CommitButton("Apply", async () =>
+                {
+                    if (value.Value.HasValue)
+                    {
+                        await ChangeAsync(spec.Toggle ? toggle.IsChecked == true ? 1 : 0 : (double)value.Value.Value);
+                    }
+                }));
+
+                if (localValue.HasValue)
+                {
+                    row.Children.Add(ActionButton("Reset to " + spec.Format(field.Value), "refresh", () => ChangeAsync(null)));
+                }
+            }
+
+            panel.Children.Add(row);
+            continue;
+
+            Task ChangeAsync(double? next) => RunAsync(_managerAlert, async api =>
+            {
+                await api.EditLocalPolicyAsync(new(report.Id, field.Target, field.Key, next), Shell.StopToken);
+                await RefreshPanelsAsync(api);
+            });
+        }
+
+        return Section("Managed settings", panel);
     }
 
     private SectionPanel PermissionsEditor(FleetPeer peer, ApprovedSafeguard[] actions)

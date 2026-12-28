@@ -17,6 +17,16 @@ internal static class FleetEndpoints
             (Guid linkId, string episode, FleetService service, CancellationToken token) =>
                 service.AcknowledgeWarningAsync(linkId, episode, token));
 
+        desktop.MapGet("/" + ServiceRoutes.FleetDeployments + "/{id:guid}",
+            async (Guid id, FleetService service, CancellationToken token) =>
+                Results.Json(await service.ReadDeploymentAsync(id, token), AppJsonContext.Default.WorkstationDeploymentArray));
+
+        desktop.MapPost("/" + ServiceRoutes.FleetDeployments,
+            (DeploymentRequest request, FleetService service, CancellationToken token) => service.DeployAsync(request, token));
+
+        desktop.MapPut("/" + ServiceRoutes.FleetDeployments + "/local",
+            (LocalPolicyEdit edit, FleetService service, CancellationToken token) => service.EditLocalSettingAsync(edit, token));
+
         desktop.MapPut("/" + ServiceRoutes.FleetPolicies,
             async (FleetPolicy policy, FleetService service, CancellationToken token) =>
                 Results.Json(await service.SavePolicyAsync(policy, token), AppJsonContext.Default.FleetPolicy));
@@ -71,7 +81,7 @@ internal static class FleetEndpoints
             (Guid linkId, FleetService service, CancellationToken token) => service.ConfirmManagerAsync(linkId, token));
 
         desktop.MapDelete("/" + ServiceRoutes.FleetEnrollment + "/{linkId:guid}",
-            (Guid linkId, FleetService service, CancellationToken token) => service.LeaveFleetAsync(linkId, token));
+            (Guid linkId, bool? restore, FleetService service, CancellationToken token) => service.LeaveFleetAsync(linkId, token, restore == true));
 
         desktop.MapPut("/" + ServiceRoutes.FleetEnrollment + "/{linkId:guid}/permissions",
             (Guid linkId, ManagerAccess access, FleetService service, CancellationToken token) => service.SetManagerPermissionsAsync(linkId, access.Permissions, token, access.ApprovedBindings));

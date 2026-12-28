@@ -182,8 +182,28 @@ internal static class FleetTests
         var local = baseline with { Name = "GPU", Id = Guid.NewGuid(), LinkId = link, GpuId = "GPU-A",
             Mode = PolicyMode.Managed, Settings = [new(PolicySetting.Core, 72, true)] };
         FleetPolicyPreview Preview(params FleetPolicy[] policies) => FleetPolicyPreview.Evaluate(fleet with { Policies = policies });
+        var mixed = fleet with
+        {
+            Workstations =
+            [
+                pc,
+                pc with { LinkId = Guid.NewGuid(), Connection = FleetConnection.Offline, Telemetry = null },
+                pc with { LinkId = Guid.NewGuid(), State = pc.State with { PolicyTargets = [gpu with { Model = "RTX 4080" }] } },
+                pc with { LinkId = Guid.NewGuid(), Permissions = FleetPermissions.Monitor },
+                pc with { LinkId = Guid.NewGuid(), Telemetry = new([new("GPU-A", "5090", 350, 88)], [], null) }
+            ],
+            Policies = [baseline with { Model = "RTX 5090" }]
+        };
+        var plans = DeploymentPreview.Review(mixed);
+        TestAssert.True(plans.Length == 5 && plans[0].Blocker is null && plans[1] is { Offline: true, Blocker: null } &&
+            plans[2].Blocker is not null && plans[3].Blocker is not null && plans[4].Risk is not null, "Incorrect deployment eligibility.");
+        var frozen = plans[0].Changes;
+        TestAssert.True(FleetNode.DeploymentChecksum(frozen) != FleetNode.DeploymentChecksum([frozen[0] with { Value = 80 }]),
+            "Changing a deployed limit left the checksum unchanged.");
         var conflict = Preview(baseline, first, second);
         var row = conflict.Decisions.Single();
+        TestAssert.True(DeploymentPreview.Review(fleet with { Policies = [first, second] }).Single().Blocker is not null,
+            "An equal-priority conflict was eligible to deploy.");
         TestAssert.True(conflict.Blocked(link) && row.Conflict && row.Current?.Value == 85 && row.Proposed() is null,
             "Equal-priority settings must block the PC and preserve the current reading.");
         TestAssert.True(Preview(second, first, baseline).Decisions.Single().Conflict, "Order chose a winner.");
@@ -261,6 +281,24 @@ internal static class FleetTests
             targets.Single(t => t.Connector == "1") is { GpuId: null, ApprovedAction: null }, "Agent mixed GPU or PSU assignments.");
         TestAssert.True(FleetTelemetrySource.PolicyTargets(inputs, [action, action with { Id = Guid.NewGuid() }])
             .All(t => t.ApprovedAction is null), "Agent chose between multiple approved actions.");
+        var gpu = targets.First(t => t.Device == "A" && t.Plugin == "generic-nvidia");
+        var change = new DeploymentField(DeploymentTarget.From(gpu), "Card", PolicySetting.Memory, 95, 90,
+            "Protection", PolicyMode.Enforced, false);
+        var row = new WorkstationDeployment(Guid.NewGuid(), Guid.NewGuid(), "Render", "Protection", now, now,
+            [change], FleetNode.DeploymentChecksum([change]), DeploymentStatus.Pending, "");
+        var policy = new AgentPolicy(row.LinkId, "Office", row.Id, row.Checksum, now,
+            [new(change, "card1", null, 95)], [], [change]);
+        inputs.Settings!.Plugins["generic-nvidia"] = new();
+        TestAssert.True(WorkstationActions.CheckReadings(row, policy, inputs, sample, now).Count == 1, "Hot GPU risk missing.");
+        TestAssert.Throws<ArgumentException>(() => WorkstationActions.CheckReadings(row, policy, inputs, sample, now.AddSeconds(6)));
+        var setting = new InstalledSetting(new(new("msi-psu", "P", "2", "A"), "Output", PolicySetting.Safeguard,
+            0, 1, "Protection", PolicyMode.Enforced, false, "output", action.Id), "psu", "output", 0, Binding: action.Id);
+        var protection = policy with { Settings = [setting] };
+        var active = sample.Warnings!.States[0] with { PluginId = "msi-psu", DeviceId = "psu", ConnectorId = "2", ProfileId = "output" };
+        TestAssert.Equal(1, FleetNode.ActiveBindings(protection, [active]).Count());
+        TestAssert.False(FleetNode.ActiveBindings(protection, [active with { ConnectorId = "1" },
+            active with { TypeId = "debug/simulation" }, active with { Phase = WarningPhase.Recovering }]).Any(),
+            "Simulated, unrelated or recovering warnings must not launch a binding.");
         var data = FleetTelemetrySource.Project(sample, overview, FleetPermissions.All, true, now, "B")!;
         var first = FleetTelemetrySource.Project(sample, overview, FleetPermissions.Monitor, true, now, "A")!;
         TestAssert.True(first.Inspection is { GpuId: "A" } inspection &&
@@ -620,6 +658,122 @@ internal static class FleetTests
         using var probe = new TcpListener(IPAddress.Loopback, 0);
         probe.Start();
         return ((IPEndPoint)probe.LocalEndpoint).Port;
+    }
+
+    public static async Task DeploysAndRestoresPoliciesAsync()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        await using var main = await MonitoringTestHost.StartWithoutPluginsAsync();
+        await using var remote = await MonitoringTestHost.StartFleetAgentAsync();
+        await remote.StopSnapshotBroadcastAsync();
+        var manager = new MonitoringApiClient(main.Client);
+        var agent = new MonitoringApiClient(remote.Client);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        var token = timeout.Token;
+        var options = new FleetManagementOptions(true, true, Port: FreePort())
+        {
+            AddressMode = ManagerAddressMode.Custom, AdvertisedHost = "127.0.0.1"
+        };
+        await manager.ConfigureFleetRolesAsync(options, token);
+        await agent.ConfigureFleetRolesAsync(new(true, AgentEnabled: true), token);
+        var invitation = await manager.CreateEnrollmentInvitationAsync(token);
+        await agent.RequestFleetEnrollmentAsync(new(null, 0, invitation.Code), token);
+        var link = (await manager.GetFleetStatusAsync(token)).Agents.Single().LinkId;
+        await manager.ApproveWorkstationAsync(link, token);
+        while ((await agent.GetFleetStatusAsync(token)).Manager?.Connection != FleetConnection.Connected)
+        {
+            await Task.Delay(100, token);
+        }
+
+        await agent.SetManagerPermissionsAsync(link, FleetPermissions.Monitor | FleetPermissions.ManageRetention, token);
+        var policy = await manager.SaveFleetPolicyAsync(new()
+        {
+            Name = "Archive", Mode = PolicyMode.Managed, Settings = [new(PolicySetting.LogDays, 21, true)]
+        }, token);
+
+        async Task<FleetDashboard> WaitFor(Func<FleetDashboard, bool> condition)
+        {
+            FleetDashboard dashboard;
+            do
+            {
+                remote.FleetTelemetry.Observe(Sample(DateTimeOffset.UtcNow));
+                await Task.Delay(150, token);
+                dashboard = await manager.GetFleetDashboardAsync(null, token);
+            } while (!condition(dashboard));
+            return dashboard;
+        }
+
+        var ready = await WaitFor(d => DeploymentPreview.Review(d) is [{ Blocker: null, Changes.Length: 1 }]);
+        var plan = DeploymentPreview.Review(ready).Single();
+        var original = plan.Changes.Single().Before;
+        var request = new DeploymentRequest(DeploymentAction.Publish, [new(link, plan.Changes)], policy.Id);
+        async Task DeniedAsync(Func<Task> operation)
+        {
+            try
+            {
+                await operation();
+                throw new InvalidOperationException("Accepted a change without authorization.");
+            }
+            catch (MonitoringApiException error)
+            {
+                TestAssert.Equal(HttpStatusCode.BadRequest, error.StatusCode);
+            }
+        }
+        await DeniedAsync(() => manager.DeployFleetPoliciesAsync(request with
+        {
+            Selected = [new(link, [plan.Changes[0] with { Value = 30 }])]
+        }, token));
+        await manager.DeployFleetPoliciesAsync(request, token);
+        var applied = await WaitFor(d => d.Deployments.Any(x => x.Status is not (DeploymentStatus.Pending or DeploymentStatus.Sending)));
+        var row = (await manager.GetFleetDeploymentAsync(applied.Deployments.Single().Id, token)).Single();
+        TestAssert.True(row.Status == DeploymentStatus.Applied && row.CanRollback, row.Detail);
+        TestAssert.True(row.Checksum.Length == 64 && row.Id != Guid.Empty, "Missing snapshot identity.");
+        var local = (await agent.GetFleetStatusAsync(token)).AppliedPolicy!;
+        TestAssert.True(local.Id == row.Id && local.Checksum == row.Checksum, "Agent and manager identities differ.");
+        await manager.DeployFleetPoliciesAsync(new(DeploymentAction.Rollback, [new(link, row.Changes)], DeploymentId: row.Id), token);
+        var restored = await WaitFor(d => d.Deployments.Any(x => x.RollbackOf == row.Id && x.Status is not (DeploymentStatus.Pending or DeploymentStatus.Sending)));
+        var undo = restored.Deployments.Single(x => x.RollbackOf == row.Id);
+        TestAssert.True(undo.Status == DeploymentStatus.RolledBack, undo.Detail);
+        await WaitFor(d => DeploymentPreview.Review(d).Single().Changes.Single().Before == original);
+        await manager.DeployFleetPoliciesAsync(request, token);
+        var repeat = await WaitFor(d => d.Deployments.Any(x => x.Id != row.Id && x.Status == DeploymentStatus.Applied));
+        var current = repeat.Deployments.Single(x => x.CanRollback);
+        await agent.EditLocalPolicyAsync(new(current.Id, plan.Changes[0].Target, PolicySetting.LogDays, 14), token);
+        TestAssert.True((await agent.GetFleetStatusAsync(token)).AppliedPolicy?.Settings.Single().LocalValue == 14, "Override missing.");
+        var stored = RTXLens.Service.Configuration.RuntimeJson.Deserialize(await File.ReadAllTextAsync(remote.ConfigurationPath, token));
+        TestAssert.True(stored.InstalledPolicy?.Id == current.Id && stored.Monitoring.EventLogRetentionDays == 14,
+            "Local changes did not survive serialization.");
+        await WaitFor(d => d.Workstations.Single().State?.AppliedPolicy?.Settings.SingleOrDefault()?.LocalValue == 14);
+        await agent.ConfigureFleetRolesAsync(new(), token);
+        await WaitFor(d => d.Workstations.Single().Connection == FleetConnection.Offline);
+        async Task PublishOffline(int days)
+        {
+            await manager.SaveFleetPolicyAsync(policy with { Settings = [new(PolicySetting.LogDays, days)] }, token);
+            var pending = DeploymentPreview.Review(await manager.GetFleetDashboardAsync(null, token)).Single();
+            await manager.DeployFleetPoliciesAsync(new(DeploymentAction.Publish,
+                [new(link, pending.Changes, IncludeOffline: true)]), token);
+        }
+        await DeniedAsync(() => manager.DeployFleetPoliciesAsync(new(DeploymentAction.Publish,
+            [new(link, DeploymentPreview.Review(ready).Single().Changes)]), token));
+        await PublishOffline(24);
+        await PublishOffline(28);
+        var queued = (await manager.GetFleetDashboardAsync(null, token)).Deployments;
+        TestAssert.True(queued.Count(d => d.Status == DeploymentStatus.Superseded) == 1 &&
+            (await manager.GetFleetDeploymentAsync(queued.Single(d => d.Status == DeploymentStatus.Pending).Id, token)).Single().Changes.Single().Value == 28, "Stale offline settings survived.");
+        await manager.ConfigureFleetRolesAsync(new(), token);
+        await manager.ConfigureFleetRolesAsync(options, token);
+        await agent.ConfigureFleetRolesAsync(new(true, AgentEnabled: true), token);
+        var pendingId = queued.Single(d => d.Status == DeploymentStatus.Pending).Id;
+        var latest = await WaitFor(d => d.Deployments.Any(x => x.Status == DeploymentStatus.Applied && x.Id == pendingId));
+        TestAssert.True(latest.Deployments.Count(d => d.CanRollback) == 1 &&
+            remote.FleetTelemetry.Inputs().Settings!.Monitoring.EventLogRetentionDays == 28, "Agent missed reconnect.");
+        await DeniedAsync(() => agent.EditLocalPolicyAsync(new(pendingId, plan.Changes[0].Target, PolicySetting.LogDays, 4), token));
+        await agent.LeaveFleetAsync(link, token, restore: true);
+        TestAssert.True(remote.FleetTelemetry.Inputs().Settings!.Monitoring.EventLogRetentionDays == original, "Leave did not restore original settings.");
     }
 
     public static async Task ReconcilesFleetStorageAsync()

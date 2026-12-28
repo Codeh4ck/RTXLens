@@ -122,23 +122,25 @@ internal sealed partial class WarningPowerService(
         _restore[gpu] = 0;
     }
 
-    public void Observe(DeviceWarningProfile[] profiles, IReadOnlyList<ConfiguredWarning> observations, WarningSnapshot warnings,
-        SensorSnapshot? snapshot = null)
+    public void Observe(DeviceWarningProfile[] profiles, IReadOnlyList<ConfiguredWarning> observations, WarningSnapshot warnings, SensorSnapshot? snapshot = null)
     {
         var states = warnings.States.ToDictionary(w => w.Id);
-
         var demands = new List<Demand>();
-        foreach (var profile in profiles.Where(p => p is { Enabled: true, PowerReduction: not null }))
-        {
-            var reaction = profile.PowerReduction!;
 
-            demands.AddRange(
-                from configured in observations.Where(w => w.Observation.ProfileId == profile.Id)
-                select configured.Observation
-                into observation
-                let state = states.GetValueOrDefault(observation.Id)
-                let phase = state?.Phase ?? (observation is { Available: true, Active: false } ? null : WarningPhase.Unavailable)
-                select new Demand(observation.Id, reaction, phase, new(observation.PluginId, observation.DeviceId, observation.ConnectorId), state?.EpisodeId));
+        foreach (var configured in observations)
+        {
+            var observation = configured.Observation;
+            var profile = configured.EvaluatedProfile ?? profiles.FirstOrDefault(p => p.Id == observation.ProfileId);
+
+            if (profile is not { Enabled: true, PowerReduction: { } reaction })
+            {
+                continue;
+            }
+
+            var state = states.GetValueOrDefault(observation.Id);
+            var phase = state?.Phase ?? (observation is { Available: true, Active: false } ? null : WarningPhase.Unavailable);
+
+            demands.Add(new Demand(observation.Id, reaction, phase, new(observation.PluginId, observation.DeviceId, observation.ConnectorId), state?.EpisodeId));
         }
 
         using (_warningFramesLock.EnterScope())

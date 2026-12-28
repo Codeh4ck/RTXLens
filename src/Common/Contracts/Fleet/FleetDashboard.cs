@@ -6,6 +6,7 @@ namespace RTXLens.Contracts.Fleet;
 
 public sealed record FleetDashboard(string Manager, FleetWorkstation[] Workstations, FleetActivity[] Activity)
 {
+    public WorkstationDeployment[] Deployments { get; init; } = [];
     public FleetPolicy[] Policies { get; init; } = [];
     public FleetGroup[] Groups { get; init; } = [];
     public int RetentionDays { get; init; } = 30;
@@ -87,6 +88,7 @@ public sealed record FleetStationState(
     Configuration.HeldGpuLimit[] HeldLimits,
     DateTimeOffset? ShutdownAt)
 {
+    public AgentPolicyReport? AppliedPolicy { get; init; }
     public PolicyTarget[] PolicyTargets { get; init; } = [];
     public bool WarningStateUnavailable { get; init; }
     public FleetPlugin[] Plugins { get; init; } = [];

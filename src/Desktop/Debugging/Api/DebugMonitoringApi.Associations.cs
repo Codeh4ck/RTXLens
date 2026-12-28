@@ -168,7 +168,7 @@ public sealed partial class DebugMonitoringApi
             void AddCurrent(SensorComponent component, string? connector, string? gpuId)
             {
                 var load = gpuId == address ? watts - 30 : 0;
-                var amps = gpuId is null ? 0 : 1.8 + load * (connector is null ? 0.08 : 0.07) + Math.Sin(second) * 0.1;
+                var amps = gpuId is null ? 0 : 1.8 + (load * (connector is null ? 0.08 : 0.07)) + (Math.Sin(second) * 0.1);
 
                 readings.Add(new(new(device.PluginId, device.DeviceId, component, SensorMetric.Current, ConnectorId: connector),
                     SensorUnit.Amperes, amps, observed));

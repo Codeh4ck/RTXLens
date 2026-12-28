@@ -32,6 +32,8 @@ internal sealed partial class FleetTelemetrySource(
     private long _shutdownTicks;
     private DateTimeOffset _nextDiscovery;
 
+    internal event Action? WarningChanged;
+
     public void Observe(SensorSnapshot snapshot, DeviceWarningProfile[]? profiles = null, HeldGpuLimit[]? limits = null,
         DateTimeOffset? shutdownAt = null)
     {
@@ -50,6 +52,7 @@ internal sealed partial class FleetTelemetrySource(
                 || !previous.States.Select(w => (w.EpisodeId, w.Phase)).SequenceEqual(current.States.Select(w => (w.EpisodeId, w.Phase)))))
         {
             _warningChanged.Set();
+            WarningChanged?.Invoke();
         }
     }
 
@@ -78,7 +81,9 @@ internal sealed partial class FleetTelemetrySource(
         SettingsProfile? Automatic = null,
         IReadOnlyDictionary<string, ConnectorWarningLimits>? AstralDefaults = null);
 
-    private StationInputs Inputs()
+    internal SensorSnapshot? PolicyReadings => _latest;
+
+    internal StationInputs Inputs()
     {
         var snapshot = _latest;
         var overview = hardware.Latest;
@@ -101,6 +106,7 @@ internal sealed partial class FleetTelemetrySource(
             inputs.Limits, inputs.ShutdownTicks == 0 ? null : new DateTimeOffset(inputs.ShutdownTicks, TimeSpan.Zero))
         {
             PolicyTargets = PolicyTargets(inputs, approved),
+            AppliedPolicy = inputs.Settings?.InstalledPolicy is { } installed && installed.Link != Guid.Empty ? installed.Report() : null,
             WarningStateUnavailable = inputs.Notifications is null,
             StreamIntervalMs = inputs.Settings?.Monitoring.StreamIntervalMs,
             Plugins = inputs.Settings is { } settings
@@ -285,7 +291,9 @@ internal sealed partial class FleetTelemetrySource(
     }
 
     internal static bool SameState(FleetStationState a, FleetStationState b) =>
-        a.StreamIntervalMs == b.StreamIntervalMs
+        a.AppliedPolicy?.Id == b.AppliedPolicy?.Id
+        && a.AppliedPolicy?.Applied == b.AppliedPolicy?.Applied
+        && a.StreamIntervalMs == b.StreamIntervalMs
         && a.PolicyTargets.Length == b.PolicyTargets.Length
         && a.PolicyTargets.Zip(b.PolicyTargets).All(pair => (pair.First with { Values = pair.Second.Values }) == pair.Second
                                                             && pair.First.Values.SequenceEqual(pair.Second.Values))

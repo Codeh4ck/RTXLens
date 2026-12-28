@@ -279,6 +279,15 @@ internal sealed partial class FleetNode
                     Plugins.Length: <= 256, Devices.Length: <= 512, UnavailablePlugins.Length: <= 128, Protection.Length: <= 48,
                     HeldLimits.Length: <= 128
                 }
+                || (state.AppliedPolicy is { } applied
+                    && (applied.Id == Guid.Empty || applied.Checksum is not { Length: 64 }
+                                                 || applied.Settings is not { Length: <= 512 }
+                                                 || applied.Settings.Any(s =>
+                                                     s is not { Field: { Target: not null, Policy.Length: > 0 and <= 512, Name.Length: <= 512 } }
+                                                     || !Enum.IsDefined(s.Field.Key)
+                                                     || !Enum.IsDefined(s.Field.Mode)
+                                                     || !PolicyField.For(s.Field.Key).Valid(s.Field.Value)
+                                                     || !PolicyField.For(s.Field.Key).Valid(s.LocalValue ?? s.Field.Value))))
                 || state.PolicyTargets is not { Length: <= 512 }
                 || state.PolicyTargets.Any(t => t is not { Name.Length: > 0 and <= 512 } || t.Values.IsDefault ||
                                                 t.Owner is { Length: > 512 } || t.ApprovedAction is { Length: > 512 } ||

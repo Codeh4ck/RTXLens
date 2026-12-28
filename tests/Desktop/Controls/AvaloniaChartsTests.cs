@@ -357,7 +357,7 @@ internal static class AvaloniaChartsTests
             slowFrames.SelectedIndex = 0;
             AvaloniaControlsTests.InvokeButton(FindButton("Jump to chart"));
             AvaloniaControlsTests.PumpUntil(() => heading.SelectedIndex == 0
-                && Plots().Any(plot => plot.Guides.Any(guide => guide.Axis == XyAxisDirection.Y && Math.Abs(guide.Value - 1000d / 120) < 0.001)
+                && Plots().Any(plot => plot.Guides.Any(guide => guide.Axis == XyAxisDirection.Y && Math.Abs(guide.Value - (1000d / 120)) < 0.001)
                     && plot.Series.Any(series => series.Samples.Span.ToArray().Contains(new XySample(4, 64)))));
             comparison.Close();
 

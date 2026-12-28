@@ -230,6 +230,7 @@ internal sealed partial class FleetView : ProfileRequestView
 
             if (!previous.Agents.SequenceEqual(next.Agents) || !SameManager(previous.Manager, next.Manager)
                 || !previous.Safeguards.SequenceEqual(next.Safeguards)
+                || previous.AppliedPolicy?.Applied != next.AppliedPolicy?.Applied
                 || previous.Options != next.Options || previous.InvitationExpires != next.InvitationExpires
                 || previous.Listening != next.Listening || previous.Issue != next.Issue)
             {

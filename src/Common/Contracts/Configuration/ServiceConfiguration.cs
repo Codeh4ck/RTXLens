@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using RTXLens.Contracts.Monitoring;
 
 namespace RTXLens.Contracts.Configuration;
@@ -6,6 +7,8 @@ public sealed record ServiceConfiguration
 {
     public const int CurrentSchemaVersion = 1;
 
+    [JsonIgnore]
+    public Fleet.AgentPolicy? InstalledPolicy { get; init; }
     public int SchemaVersion { get; init; }
     public FleetManagementOptions FleetManagement { get; init; } = new();
     public Warnings.WarningOptions Warnings { get; init; } = new();

@@ -127,6 +127,25 @@ internal sealed partial class FleetTelemetrySource
             var active = matches.Length == 1 ? matches[0] : null;
             List<PolicyValue> values = [];
 
+            if (active is not null && inputs.Settings?.InstalledPolicy is { } installed)
+            {
+                active = installed.ApplyConnector(active with { ConnectorId = connector }, device.DeviceId,
+                    active.Limits ??
+                    (plugin == "asus-astral" ? inputs.AstralDefaults?.GetValueOrDefault(device.DeviceId) ?? astralDefaults : standard));
+
+                if (plugin == "msi-psu")
+                {
+                    values.Add(new(Safeguard, installed.Settings.Any(s => s.Field.Key == Safeguard
+                                                                          && s.Address == device.DeviceId
+                                                                          && s.Field.Target.Connector == connector &&
+                                                                          Math.Abs(s.Effective - 1) < 0.001) ? 1 : 0));
+                }
+            }
+            else if (active is not null && plugin == "msi-psu")
+            {
+                values.Add(new(Safeguard, 0));
+            }
+
             if (active is not null)
             {
                 var limits = active.Limits ?? (plugin == "asus-astral" ? inputs.AstralDefaults?.GetValueOrDefault(device.DeviceId) ?? astralDefaults : standard);
@@ -140,6 +159,17 @@ internal sealed partial class FleetTelemetrySource
 
                 values.Add(new(ReducePower, active.PowerReduction is null ? 0 : 1));
                 values.Add(new(ShutdownEnabled, active.ShutdownAfterSeconds.HasValue ? 1 : 0));
+
+                var applied = inputs.Settings?.InstalledPolicy;
+
+                if (applied is not null)
+                {
+                    values.AddRange(
+                        from setting in applied.Settings
+                            .Where(s => s.ProfileId == active.Id && s.Address == device.DeviceId && s.Field.Target.Connector == connector && s.Field.Target.Plugin == plugin)
+                        where (setting.Field.Key == ShutdownDelay && active.ShutdownAfterSeconds is null) || (setting.Field.Key is PowerWatts or AutoRestore && active.PowerReduction is null)
+                        select new PolicyValue(setting.Field.Key, setting.Effective));
+                }
 
                 if (active.ShutdownAfterSeconds is { } seconds)
                 {
@@ -157,17 +187,21 @@ internal sealed partial class FleetTelemetrySource
                 ? "ROG Astral · " + overview.GpuName(device)
                 : device.Name + (connector is null ? " · " + device.DeviceId : $" · Connector {connector}");
 
+            Guid? binding = null;
             string? action = null;
 
             if (plugin == "msi-psu" && int.TryParse(connector, out var output)
                                     && overview.Inventory.Devices.Count(d => d.PluginId == plugin) == 1
                                     && approved.Where(a => a.Connector == output).ToArray() is [var match])
             {
+                binding = match.Id;
                 action = match.Name + (match.Simulation ? " · Simulation" : "");
             }
 
             targets.Add(new(plugin, device.HardwareId, connector, gpu?.HardwareId, name, gpu?.Name, gpu?.AdditionalPlugins.Contains("asus-astral") == true, [.. values])
                 {
+                    ProfileId = active?.Id,
+                    ApprovedBinding = binding,
                     ApprovedAction = action,
                     Owner = active?.Name,
                     Ambiguous = matches.Length > 1,

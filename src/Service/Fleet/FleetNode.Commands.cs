@@ -121,7 +121,7 @@ internal sealed partial class FleetNode
 
             EndExchange(heartbeat.LinkId, result is { Message.Length: > 0 and <= 512 }
                 && result.Id == exchange.Command.Id && Enum.IsDefined(result.Outcome)
-                && (result.Options is null || exchange.Command.Action == WorkstationAction.ReadOptions && ValidOptions(result.Options))
+                && (result.Options is null || (exchange.Command.Action == WorkstationAction.ReadOptions && ValidOptions(result.Options)))
                 ? result : null);
 
             return null;

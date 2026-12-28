@@ -102,11 +102,11 @@ internal static class TelemetryTests
                 var b = tied ? a : t % 12 < 6 ? 1 : 0;
                 matcher.Add(new(1, t, now, [
                     new(new("generic-nvidia", "pci1", SensorComponent.GpuCore, SensorMetric.Utilization), SensorUnit.Percent, a * 75, now),
-                    new(new("generic-nvidia", "pci2", SensorComponent.GpuBoard, SensorMetric.Power), SensorUnit.Watts, 60 + b * 90, now),
+                    new(new("generic-nvidia", "pci2", SensorComponent.GpuBoard, SensorMetric.Power), SensorUnit.Watts, 60 + (b * 90), now),
                     new(new("wireview-pro2", "COM7", SensorComponent.GpuConnector, SensorMetric.Current, 1),
-                        SensorUnit.Amperes, 2 + b * (quiet ? 0.01 : 4) + Math.Sin(t) * 0.05, stale ? origin : now.AddSeconds(1)),
+                        SensorUnit.Amperes, 2 + (b * (quiet ? 0.01 : 4)) + (Math.Sin(t) * 0.05), stale ? origin : now.AddSeconds(1)),
                     new(new("msi-psu", "psu", SensorComponent.PsuConnector, SensorMetric.Current, ConnectorId: "1"),
-                        SensorUnit.Amperes, 3 + a * 19, now)
+                        SensorUnit.Amperes, 3 + (a * 19), now)
                 ], [], []), origin);
             }
 
@@ -153,7 +153,7 @@ internal static class TelemetryTests
             {
                 var now = origin.AddSeconds(second);
                 var elapsed = TimeSpan.FromSeconds(second);
-                var watts = 30 + duty * wattsPerPercent;
+                var watts = 30 + (duty * wattsPerPercent);
                 var snapshot = BoardPower(now, watts);
                 var stage = load.Stage;
                 var target = load.TargetWatts;
@@ -213,10 +213,10 @@ internal static class TelemetryTests
         {
             var now = origin.AddSeconds(t);
             var stage = load.Stage;
-            var watts = t < ramp.Length ? ramp[t] : 30 + duty * wattsPerPercent + Math.Sin(t);
+            var watts = t < ramp.Length ? ramp[t] : 30 + (duty * wattsPerPercent) + Math.Sin(t);
             var snapshot = BoardPower(now, watts);
             var current = new SensorReading(new("msi-psu", "psu", SensorComponent.PsuConnector, SensorMetric.Current, ConnectorId: "2"),
-                SensorUnit.Amperes, 2.8 + (previous - 30) * 0.083, now);
+                SensorUnit.Amperes, 2.8 + ((previous - 30) * 0.083), now);
             var unrelated = current with { Identity = current.Identity with { ConnectorId = "1" }, Value = watts > 40 ? 5 : 2 };
             var wireView = new SensorReading(new("wireview-pro2", "COM7", SensorComponent.GpuConnector, SensorMetric.Current, 1),
                 SensorUnit.Amperes, watts * 0.07, now);
@@ -295,7 +295,7 @@ internal static class TelemetryTests
         Next(13, 61);
         for (var tick = 1; tick <= 20; tick++)
         {
-            Next(13 + tick / 4d, tick is 6 or 7 ? 54 : 60);
+            Next(13 + (tick / 4d), tick is 6 or 7 ? 54 : 60);
         }
         TestAssert.Equal(100, load.TargetWatts);
         for (var t = 19; t <= 24; t++)
@@ -411,7 +411,7 @@ internal static class TelemetryTests
         {
             var now = origin.AddSeconds(t);
             var stage = load.Stage;
-            var watts = 57 + duty * 4.2 + Math.Sin(t);
+            var watts = 57 + (duty * 4.2) + Math.Sin(t);
             var snapshot = BoardPower(now, watts);
             duty = load.Update(snapshot, now, TimeSpan.FromSeconds(t));
             readings.Enqueue(watts);
@@ -491,7 +491,7 @@ internal static class TelemetryTests
                     new(new("msi-psu", "psu", SensorComponent.PsuConnector, SensorMetric.Current, ConnectorId: "2"),
                         SensorUnit.Amperes, missing && delayed == 2 ? null : current, now),
                     new(new("wireview-pro2", "COM7", SensorComponent.GpuConnector, SensorMetric.Current, 1),
-                        SensorUnit.Amperes, gpu == 2 ? 1 + power * 0.07 : 3, now)
+                        SensorUnit.Amperes, gpu == 2 ? 1 + (power * 0.07) : 3, now)
                 ], [], []), origin);
                 if (ends.Contains(t))
                 {
